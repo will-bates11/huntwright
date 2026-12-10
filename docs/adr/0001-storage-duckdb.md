@@ -1,6 +1,6 @@
 # ADR 0001: DuckDB file per case
 
-Status: Accepted, owner decision
+Status: Accepted (owner decision, 2026-12-09)
 Date: 2026-12-10
 
 ## Context
@@ -25,4 +25,4 @@ Cases are not trivially diffable. Schema changes need a migration or a rebuild f
 
 ## Confirmation
 
-The on-disk format is hard to reverse once people keep cases and write hunt queries against these columns. Confirm this choice, or replace it with option 2, before calling the storage format stable.
+The owner confirmed option 1 on 2026-12-09. One DuckDB file per case is the storage format. Parquet-as-system-of-record and SQLite were not selected.

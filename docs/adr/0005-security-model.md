@@ -1,6 +1,6 @@
 # ADR 0005: Redact before storage, loopback UI
 
-Status: Accepted, owner decision
+Status: Accepted (owner decision, 2026-12-09)
 Date: 2026-12-10
 
 ## Context
@@ -19,8 +19,8 @@ Exports contain passwords, tokens, cookies, and session material. An investigati
 ## Options
 
 1. Redact before storage and keep a fingerprint. Chosen.
-2. Store raw secrets in the case file and redact only on export. Better for pivoting on a token, worse if the case file leaks. Could be an explicit opt-in later.
-3. Encrypt raw secrets with a local key. Keeps pivot capability if the key is separate from the case. More machinery, and the key-management story is not designed yet.
+2. Store raw secrets in the case file and redact only on export. Better for pivoting on a token, worse if the case file leaks. Not selected.
+3. Encrypt raw secrets with a local key. Keeps pivot capability if the key is separate from the case. More machinery, and the key-management story is not designed. Not selected.
 
 ## Consequences
 
@@ -28,4 +28,4 @@ An analyst cannot recover a token from Tracewright after ingest. Correlation of 
 
 ## Confirmation
 
-Dropping raw secrets is a security-model choice. Confirm it, or specify an opt-in retention mode (option 2 or 3), before anyone depends on the case file for token pivots.
+The owner confirmed option 1 on 2026-12-09. Secrets are redacted before storage. The case file does not keep a reversible copy, and there is no opt-in retention mode. Options 2 and 3 were not selected. The default is covered by the redaction test that plants a password and a JWT and asserts they are absent from the stored case.

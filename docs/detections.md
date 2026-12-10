@@ -1,6 +1,6 @@
 # Detections
 
-Rules ship under `src/tracewright/rules/sigma/`. Native analytics are implemented in `src/tracewright/detect/native.py`. Both write the `alerts` table.
+Rules ship under `src/tracewright/rules/sigma/`. They are original rules. SigmaHQ content is not vendored: the Detection Rule License is not accepted for this repository ([ADR 0003](adr/0003-sigma-engine.md)). Native analytics are implemented in `src/tracewright/detect/native.py`. Both write the `alerts` table.
 
 ## Sigma subset
 

@@ -35,7 +35,7 @@ Records are classified from file name and fields into a provider (`sentinel`, `d
 
 ## Detect
 
-Sigma rules compile to parameterized SQL. Native analytics are SQL plus a small amount of Python for sequence checks. Alerts carry MITRE tactic and technique tags. See [docs/detections.md](detections.md) and [ADR 0003](adr/0003-sigma-engine.md).
+Sigma rules compile to parameterized SQL. The engine is the in-house subset, and the shipped rules are original. SigmaHQ packs are not part of the tree. Native analytics are SQL plus a small amount of Python for sequence checks. Alerts carry MITRE tactic and technique tags. See [docs/detections.md](detections.md) and [ADR 0003](adr/0003-sigma-engine.md). Secret values are removed before insert ([ADR 0005](adr/0005-security-model.md)).
 
 ## Correlate
 

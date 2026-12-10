@@ -10,21 +10,19 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - Malformed records are counted and reported. A bad line does not stop the run. Record buffers are capped.
 - Memory dumps, disk images, triage collections, and packet captures are refused by path so those trees are not parsed by mistake.
 - Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
-- A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus the rules shipped in `src/tracewright/rules/sigma/`.
+- A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus original rules shipped in `src/tracewright/rules/sigma/`. SigmaHQ rules are not included. See [ADR 0003](docs/adr/0003-sigma-engine.md).
 - Native analytics for machine-speed cadence, web and account sprays, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, and web activity followed by a cloud privilege change.
 - Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques.
 - CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, `download-artex`.
 - A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
-- JSON and Markdown reports. Secret-shaped values are redacted before storage and again on export. Redaction markers show the type and original character span, not the value.
+- JSON and Markdown reports. Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
 - An evaluation scorer for a documented label file. It runs without labels and scores when labels are supplied.
 
 ## Planned
 
 - Full Sigma modifier and aggregation parity, including correlation rules and `timeframe`.
-- A reviewed import path for third-party rule packs. SigmaHQ rules use the Detection Rule License, which is not an OSI licence, so they are not vendored.
 - OCSF export alongside the ECS-aligned store.
 - Inventory snapshots (users, roles, Conditional Access, resource graphs) as a baseline, not as events.
-- Optional encrypted retention of secret values for an investigation that must pivot on the raw token.
 - IPv6 CIDR matching.
 - A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
 
@@ -32,7 +30,8 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 - Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check.
 - Ingesting both a Sentinel export and an Elastic export of the same activity stores both copies. Volume analytics (cadence and sprays) count every stored row. Other analytics collapse rows that share a content hash at one-second resolution, which also collapses identical repeated requests inside the same second when no request id is present.
-- The Sigma runner matches the normalized columns, not the original vendor field names.
+- The Sigma runner matches the normalized columns, not the original vendor field names. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
+- A case file cannot be used to recover a password, token, or cookie. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)).
 - State snapshots under paths such as `entra-mizan-state` and `azure-state` are skipped. `mailboxes.json` is skipped as inventory.
 - The web UI has no authentication. It binds to `127.0.0.1` unless `--allow-remote` is set. Remote bind is unauthenticated.
 - Hunt queries are SELECT-only and cannot call readers that open other files. They are not a general SQL sandbox against a hostile analyst.

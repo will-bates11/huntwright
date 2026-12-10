@@ -1,6 +1,6 @@
 # ADR 0002: ECS-aligned event model
 
-Status: Accepted, owner decision
+Status: Accepted (owner decision, 2026-12-09)
 Date: 2026-12-10
 
 ## Context
@@ -23,4 +23,4 @@ Rules written for raw Sentinel columns do not run until someone maps those names
 
 ## Confirmation
 
-The public field names are a compatibility surface. Confirm ECS-aligned names, or switch the public names to OCSF before other people write rules.
+The owner confirmed option 1 on 2026-12-09. Public field names stay ECS-aligned. OCSF and a private field list were not selected.

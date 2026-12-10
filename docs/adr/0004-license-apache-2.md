@@ -1,6 +1,6 @@
 # ADR 0004: Apache-2.0
 
-Status: Accepted, owner decision
+Status: Accepted (owner decision, 2026-12-09)
 Date: 2026-12-10
 
 ## Context
@@ -23,4 +23,4 @@ Copyleft detection engines are out of bounds unless the licence changes. The AIR
 
 ## Confirmation
 
-The product goal already names Apache-2.0. This ADR records it as the owner decision so a later relicensing discussion starts from an explicit choice.
+The owner confirmed option 1 on 2026-12-09. The project licence is Apache-2.0. MIT and the GPL family were not selected.

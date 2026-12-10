@@ -1,6 +1,6 @@
 # ADR 0003: In-house Sigma subset
 
-Status: Accepted, owner decision
+Status: Accepted (owner decision, 2026-12-09)
 Date: 2026-12-10
 
 ## Context
@@ -9,9 +9,11 @@ Tracewright should run Sigma rules. The maintained Sigma library, pySigma, is LG
 
 ## Decision
 
-Ship an original matcher for a documented subset of Sigma YAML: boolean conditions, keyword lists, and the modifiers listed in [docs/detections.md](../detections.md). Compile rules to parameterized SQL. Ship original rules in `src/tracewright/rules/sigma/`. Do not vendor SigmaHQ content.
+Ship an original matcher for a documented subset of Sigma YAML: boolean conditions, keyword lists, and the modifiers listed in [docs/detections.md](../detections.md). Compile rules to parameterized SQL. Ship original rules in `src/tracewright/rules/sigma/`.
 
-Rules that use `timeframe` or an unknown field fail that rule and are listed in the detect report. The rest of the run continues.
+SigmaHQ content is not vendored, and it will not be vendored. Those rules are published under the Detection Rule License, which is not an OSI licence, and that licence is not accepted for this repository. There is no reviewed SigmaHQ snapshot and no plan to add one. Operators can still pass their own rules to `tracewright detect --rules` when those rules fit this subset. Rules copied from SigmaHQ are not part of the project.
+
+Rules that use `timeframe` or an unknown field fail that rule and are listed in the detect report. The rest of the run continues. pySigma (LGPL-2.1) is not a dependency.
 
 ## Options
 
@@ -25,4 +27,6 @@ Some community rules will not load. Aggregation rules are a native-analytic prob
 
 ## Confirmation
 
-Rejecting LGPL is a licensing boundary. Confirm the in-house subset, or accept LGPL and replace this engine, before external contributors send rules that assume pySigma behavior.
+The owner confirmed option 1 on 2026-12-09. The engine stays the in-house Apache-2.0 subset. pySigma and an external converter were not selected.
+
+The same decision rejects SigmaHQ vendoring. The Detection Rule License is not accepted. Shipped rules remain the original files under `src/tracewright/rules/sigma/` only.
