@@ -168,6 +168,12 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
 
 
 def _content_hash(event: Event) -> str:
+    """Identity for collapsing two exports of the same activity.
+
+    Command lines, messages, process and file names, and DNS questions are part of the
+    hash so two different endpoint events in the same second stay distinct. An exact
+    duplicate, including those fields, still collapses.
+    """
     when = event.event_time.strftime("%Y-%m-%dT%H:%M:%S") if event.event_time else ""
     parts = [
         when,
@@ -180,8 +186,16 @@ def _content_hash(event: Event) -> str:
         event.url_path or "",
         event.event_outcome or "",
         event.http_method or "",
+        event.message or "",
+        event.process_name or "",
+        event.process_command_line or "",
+        event.file_path or "",
+        event.destination_ip or "",
+        str(event.destination_port or ""),
+        event.rule_name or "",
+        event.dns_question or "",
     ]
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+    return hashlib.sha256("\n".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _event_id(event: Event) -> str:
