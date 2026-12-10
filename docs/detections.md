@@ -32,7 +32,7 @@ Shipped rules cover privileged Entra role assignment, Azure RBAC role assignment
 | TW-CHAIN-001 | One entity moves through foothold, credential access, and privilege change, or a shorter prefix of that order | Stages within 45 minutes of each other |
 | TW-FOOTHOLD-001 | An address with login or suspicious web requests is later tied to a privileged cloud change, on that address or via a user who signed in from it | Privilege change within 12 hours |
 | TW-GRAPH-001 | Graph POST, PATCH, PUT, or DELETE against directory roles, role management, oauth grants, app role assignments, or addPassword | Any matching call |
-| TW-VENDOR-001 | A normalized record already marked `event.kind = alert` | One alert per source record |
+| TW-VENDOR-001 | A source row already marked as an alert. Rows with a rule name, and high or critical rows, stay individual (repeats inside 15 minutes group together). Untitled medium rows roll up to one info summary per dataset per day. | See the severity split |
 
 Privileged cloud changes include directory role assignment, Azure `roleAssignments/write`, VM run command, Global Administrator and the other privileged directory roles listed in the Entra rule, and Graph directory-role URLs.
 

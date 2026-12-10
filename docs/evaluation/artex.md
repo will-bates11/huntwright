@@ -127,7 +127,7 @@ Synthetic regressions for these defects are in `tests/test_regressions.py` (`5c0
 
 - No native detection for endpoint credential-dump indicators or Active Directory certificate abuse (stages 8 and 11).
 - No analytic for service-principal sign-ins from a new address (stage 7), or for the last sign-in at 00:05:03 by itself (stage 16).
-- Imported vendor alerts can still be numerous when each distinct message is its own group.
+- Untitled medium vendor rows now roll up to one info summary per dataset per day. High and critical rows, and any row with a rule name, are still imported individually.
 - Cadence is still a threshold, so busy addresses outside the foothold produce many alerts. It is now tagged T1595 rather than T1078.
 - Message trace JSON and the Unified Audit Log TSV are not first-class shapes.
 - The UI and the full report are not paged (BUG-12).

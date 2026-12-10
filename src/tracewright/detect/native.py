@@ -364,58 +364,95 @@ def chain_sql() -> str:
 
 
 def vendor_sql() -> str:
-    """Group vendor alerts that share a rule or message and arrive within 15 minutes."""
+    """Import vendor alerts that name a rule. Untitled medium rows roll up per dataset per day.
+
+    High and critical rows without a rule name stay as their own alerts, grouped when they
+    repeat within 15 minutes. A message alone is not enough to create a medium alert.
+    """
     return """
     WITH base AS (
         SELECT
             event_id,
             event_time,
-            coalesce(
-                nullif(rule_name, ''),
-                nullif(left(message, 160), ''),
-                event_dataset
-            ) AS title,
-            coalesce(nullif(severity, ''), 'medium') AS severity,
+            nullif(rule_name, '') AS rule_name,
+            coalesce(nullif(lower(severity), ''), 'medium') AS severity,
             user_name,
             source_ip,
             host_name,
             event_dataset,
-            mitre
+            mitre,
+            nullif(left(message, 160), '') AS message
         FROM events_deduped
         WHERE event_kind = 'alert'
     ),
-    lagged AS (
-        SELECT *,
-            lag(event_time) OVER (PARTITION BY event_dataset, title ORDER BY event_time) AS prev_time
+    titled AS (
+        SELECT
+            *,
+            coalesce(rule_name, message, event_dataset) AS title
         FROM base
+        WHERE rule_name IS NOT NULL OR severity IN ('high', 'critical')
     ),
-    marked AS (
-        SELECT *,
+    titled_lag AS (
+        SELECT
+            *,
+            lag(event_time) OVER (
+                PARTITION BY event_dataset, title ORDER BY event_time
+            ) AS prev_time
+        FROM titled
+    ),
+    titled_marked AS (
+        SELECT
+            *,
             CASE
                 WHEN prev_time IS NULL OR date_diff('minute', prev_time, event_time) > 15 THEN 1
                 ELSE 0
             END AS new_grp
-        FROM lagged
+        FROM titled_lag
     ),
-    sess AS (
-        SELECT *,
-            sum(new_grp) OVER (PARTITION BY event_dataset, title ORDER BY event_time) AS grp
-        FROM marked
+    titled_sess AS (
+        SELECT
+            *,
+            sum(new_grp) OVER (
+                PARTITION BY event_dataset, title ORDER BY event_time
+            ) AS grp
+        FROM titled_marked
+    ),
+    titled_out AS (
+        SELECT
+            arg_min(event_id, event_time) AS event_id,
+            min(event_time) AS t0,
+            max(event_time) AS t1,
+            title,
+            any_value(severity) AS severity,
+            any_value(user_name) AS user_name,
+            any_value(source_ip) AS source_ip,
+            any_value(host_name) AS host_name,
+            event_dataset,
+            any_value(mitre) AS mitre,
+            count(*) AS n
+        FROM titled_sess
+        GROUP BY event_dataset, title, grp
+    ),
+    daily AS (
+        SELECT
+            arg_min(event_id, event_time) AS event_id,
+            min(event_time) AS t0,
+            max(event_time) AS t1,
+            'Imported alerts from ' || coalesce(event_dataset, 'unknown') AS title,
+            'info' AS severity,
+            any_value(user_name) AS user_name,
+            any_value(source_ip) AS source_ip,
+            any_value(host_name) AS host_name,
+            event_dataset,
+            any_value(mitre) AS mitre,
+            count(*) AS n
+        FROM base
+        WHERE rule_name IS NULL AND severity NOT IN ('high', 'critical')
+        GROUP BY event_dataset, date_trunc('day', event_time)
     )
-    SELECT
-        arg_min(event_id, event_time) AS event_id,
-        min(event_time) AS t0,
-        max(event_time) AS t1,
-        title,
-        any_value(severity) AS severity,
-        any_value(user_name) AS user_name,
-        any_value(source_ip) AS source_ip,
-        any_value(host_name) AS host_name,
-        event_dataset,
-        any_value(mitre) AS mitre,
-        count(*) AS n
-    FROM sess
-    GROUP BY event_dataset, title, grp
+    SELECT * FROM titled_out
+    UNION ALL
+    SELECT * FROM daily
     """
 
 

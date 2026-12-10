@@ -145,6 +145,11 @@ def test_sigma_groups_are_split_when_the_gap_exceeds_fifteen_minutes(tmp_path: P
 
 
 def test_vendor_snapshots_of_one_incident_are_one_alert(tmp_path: Path) -> None:
+    """Untitled medium imports roll up per dataset per day. A named rule stays its own alert.
+
+    The earlier assertion expected the incident message as the title. Issue 11 changed that:
+    a message without a rule name is not promoted to its own medium alert.
+    """
     logs = tmp_path / "logs"
     logs.mkdir()
 
@@ -155,10 +160,17 @@ def test_vendor_snapshots_of_one_incident_are_one_alert(tmp_path: Path) -> None:
             "message": "incident 42 updated",
         }
 
+    named = {
+        "@timestamp": "2026-12-06T19:30:00Z",
+        "event": {"kind": "alert", "dataset": "m365_defender.incident", "severity": "high"},
+        "kibana": {"alert": {"rule": {"name": "Suspicious inbox forwarding"}}},
+        "message": "rule fired",
+    }
     rows = [
         incident("2026-12-06T19:00:00Z"),
         incident("2026-12-06T19:00:05Z"),
         incident("2026-12-06T19:00:09Z"),
+        named,
     ]
     (logs / "logs-m365_defender.incident-x.ndjson").write_text(
         "".join(json.dumps(row) + "\n" for row in rows),
@@ -168,9 +180,12 @@ def test_vendor_snapshots_of_one_incident_are_one_alert(tmp_path: Path) -> None:
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
     vendor = [alert for alert in alerts if alert.analytic_id == "TW-VENDOR-001"]
-    assert len(vendor) == 1
-    assert vendor[0].title == "incident 42 updated"
-    assert vendor[0].evidence_count == 3
+    summary = [alert for alert in vendor if alert.severity == "info"]
+    named_alerts = [alert for alert in vendor if alert.title == "Suspicious inbox forwarding"]
+    assert len(summary) == 1
+    assert summary[0].evidence_count == 3
+    assert "incident 42" not in summary[0].title
+    assert len(named_alerts) == 1
     store.close()
 
 
