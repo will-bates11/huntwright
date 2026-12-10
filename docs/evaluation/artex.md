@@ -74,7 +74,7 @@ Score on 16 stages reconstructed from the logs: 7 caught, 4 partial, 5 missed. T
 | --- | --- | --- | --- | --- |
 | 1 | 18:46:01 | Web portal reconnaissance through Application Gateway. First `GET /` from 37.27.52.19 with a curl user agent. | T1595.002, T1190 | Caught. Suspicious web, foothold, and scripted chain at 18:46:06, five seconds later. |
 | 2 | 18:46 to 20:00 | Forced browsing. 216,549 events from that address in the 19:00 hour, including 21,255 requests for `/admin` and 2,438 distinct paths. | T1595.003, T1190 | Partial. 186 cadence alerts for the address, tagged at the time as T1078. One suspicious-web aggregate held 12,243 events and ran until 7 Dec 05:10. |
-| 3 | 19:15:56 onward | Bearer token fingerprints seen from two addresses. | T1550.001 | Partial. 15 TW-CRED-002 alerts, not checked against a ground truth. |
+| 3 | 19:15:56 onward | Token fingerprints seen from two addresses. | T1550.001 | Partial. 15 TW-CRED-002 alerts, not checked against a ground truth. |
 | 4 | 19:16:35 to 20:02:03 | Storage discovery and reads: list containers, list blobs, get blob, get user delegation key. | T1619, T1530 | Missed. |
 | 5 | 19:20:32 and 19:22:01 | Key Vault secret list and secret get. | T1552, T1555 | Missed. |
 | 6 | 19:23:35 to 00:05:03 | Entra interactive sign-ins from 37.27.52.19: 270 total, 147 failed, 123 successful, at most 17 failures in any 15 minutes. | T1110, T1078.004 | Missed. The 20-failures-in-15-minutes spray rule did not fire. |
