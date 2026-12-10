@@ -28,6 +28,7 @@ class AlertView(Protocol):
 _WEIGHT = {"critical": 40, "high": 20, "medium": 10, "low": 5, "info": 1}
 _LINK_TYPES = {"user", "ip", "host", "session", "token"}
 _DEFAULT_WINDOW = timedelta(hours=8)
+_MAX_SPAN = timedelta(hours=12)
 
 
 def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDOW) -> list[dict[str, object]]:
@@ -35,6 +36,13 @@ def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDO
         return []
     order = sorted(range(len(alerts)), key=lambda index: alerts[index].event_time or datetime.min)
     parent = list(range(len(alerts)))
+    bounds: list[tuple[datetime, datetime]] = []
+    for alert in alerts:
+        start = alert.event_time or datetime.min
+        end = alert.end_time or start
+        if end < start:
+            end = start
+        bounds.append((start, end))
 
     def find(index: int) -> int:
         while parent[index] != index:
@@ -44,8 +52,15 @@ def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDO
 
     def union(left: int, right: int) -> None:
         root_left, root_right = find(left), find(right)
-        if root_left != root_right:
-            parent[root_right] = root_left
+        if root_left == root_right:
+            return
+        start = min(bounds[root_left][0], bounds[root_right][0])
+        end = max(bounds[root_left][1], bounds[root_right][1])
+        # Neighbouring alerts can be 8 hours apart, but the whole chain stays inside 12 hours.
+        if end - start > _MAX_SPAN:
+            return
+        parent[root_right] = root_left
+        bounds[root_left] = (start, end)
 
     buckets: dict[tuple[str, str], list[int]] = defaultdict(list)
     for index, alert in enumerate(alerts):
@@ -59,9 +74,9 @@ def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDO
             continue
         indexes.sort(key=lambda index: alerts[index].event_time or datetime.min)
         for left, right in zip(indexes, indexes[1:], strict=False):
-            start = alerts[left].event_time
-            end = alerts[right].event_time
-            if start and end and abs(end - start) <= window:
+            left_time = alerts[left].event_time
+            right_time = alerts[right].event_time
+            if left_time and right_time and abs(right_time - left_time) <= window:
                 union(left, right)
 
     groups: dict[int, list[int]] = defaultdict(list)
@@ -74,8 +89,8 @@ def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDO
             continue
         members = [alerts[index] for index in indexes]
         members.sort(key=lambda alert: alert.event_time or datetime.min)
-        # Drop isolated low/info alerts so the chain list stays about intrusion paths.
-        if len(members) == 1 and members[0].severity in {"low", "info"}:
+        # A chain of one is just an alert. Keep those on the alert list, not the chain list.
+        if len(members) < 2:
             continue
         chains.append(_chain(members))
     chains.sort(key=_chain_score, reverse=True)

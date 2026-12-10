@@ -21,8 +21,8 @@ _SUSPICIOUS_WEB = """
   OR lower(coalesce(url_path, '')) LIKE '%union select%'
   OR lower(coalesce(url_path, '')) LIKE '%'' or %'
   OR lower(coalesce(url_path, '')) LIKE '%<script%'
-  OR lower(coalesce(url_path, '')) LIKE '%.aspx%'
-  OR lower(coalesce(url_path, '')) LIKE '%.php%'
+  OR lower(coalesce(url_path, '')) LIKE '%shell.aspx%'
+  OR lower(coalesce(url_path, '')) LIKE '%webshell%'
   OR lower(coalesce(event_action, '')) LIKE '%webshell%'
 )
 """
@@ -128,6 +128,66 @@ def web_spray_sql() -> str:
     GROUP BY 1
     HAVING count(*) >= 30
        AND date_diff('minute', min(event_time), max(event_time)) <= 10
+    """
+
+
+def auth_spray_spread_sql() -> str:
+    """Failures from one address across several accounts, even when no 15 minute burst hits 20."""
+    return """
+    SELECT source_ip AS entity,
+           count(*) AS n,
+           count(DISTINCT user_name) AS users,
+           min(event_time) AS t0,
+           max(event_time) AS t1
+    FROM events
+    WHERE event_category = 'authentication'
+      AND event_outcome = 'failure'
+      AND source_ip IS NOT NULL AND source_ip <> ''
+      AND user_name IS NOT NULL AND user_name <> ''
+    GROUP BY 1
+    HAVING count(*) >= 25
+       AND count(DISTINCT user_name) >= 3
+       AND date_diff('hour', min(event_time), max(event_time)) <= 6
+    """
+
+
+def key_vault_sql() -> str:
+    return """
+    SELECT source_ip AS entity,
+           count(*) AS n,
+           min(event_time) AS t0,
+           max(event_time) AS t1
+    FROM events
+    WHERE source_ip IS NOT NULL AND source_ip <> ''
+      AND (
+        lower(coalesce(event_action, '')) LIKE '%secretget%'
+        OR lower(coalesce(event_action, '')) LIKE '%secretlist%'
+        OR lower(coalesce(event_action, '')) LIKE '%microsoft.keyvault/%secrets%'
+      )
+    GROUP BY 1
+    HAVING count(*) >= 2
+       AND date_diff('minute', min(event_time), max(event_time)) <= 30
+    """
+
+
+def storage_read_sql() -> str:
+    return """
+    SELECT source_ip AS entity,
+           count(*) AS n,
+           min(event_time) AS t0,
+           max(event_time) AS t1
+    FROM events
+    WHERE source_ip IS NOT NULL AND source_ip <> ''
+      AND (
+        lower(coalesce(event_action, '')) LIKE '%listblobs%'
+        OR lower(coalesce(event_action, '')) LIKE '%listcontainers%'
+        OR lower(coalesce(event_action, '')) LIKE '%getblob%'
+        OR lower(coalesce(event_action, '')) LIKE '%getuserdelegationkey%'
+        OR lower(coalesce(event_action, '')) LIKE '%microsoft.storage/%'
+      )
+    GROUP BY 1
+    HAVING count(*) >= 4
+       AND date_diff('minute', min(event_time), max(event_time)) <= 60
     """
 
 
@@ -257,6 +317,11 @@ def chain_sql() -> str:
     WITH marked AS (
         SELECT
             coalesce(nullif(user_name, ''), nullif(source_ip, ''), host_name) AS entity,
+            CASE
+                WHEN nullif(user_name, '') IS NOT NULL THEN 'user'
+                WHEN nullif(source_ip, '') IS NOT NULL THEN 'ip'
+                ELSE 'host'
+            END AS entity_type,
             event_time,
             {_CLASS} AS class
         FROM events_deduped
@@ -265,44 +330,92 @@ def chain_sql() -> str:
         SELECT * FROM marked WHERE entity IS NOT NULL AND class IS NOT NULL
     ),
     ordered AS (
-        SELECT entity, event_time, class,
+        SELECT entity, entity_type, event_time, class,
                CASE
                    WHEN date_diff(
                        'minute',
-                       lag(event_time) OVER (PARTITION BY entity ORDER BY event_time),
+                       lag(event_time) OVER (PARTITION BY entity, entity_type ORDER BY event_time),
                        event_time
-                   ) > 45 OR lag(event_time) OVER (PARTITION BY entity ORDER BY event_time) IS NULL
+                   ) > 45
+                   OR lag(event_time) OVER (PARTITION BY entity, entity_type ORDER BY event_time) IS NULL
                    THEN 1 ELSE 0
                END AS new_session
         FROM kept
     ),
     sess AS (
-        SELECT entity, event_time, class,
-               sum(new_session) OVER (PARTITION BY entity ORDER BY event_time) AS sess_id
+        SELECT entity, entity_type, event_time, class,
+               sum(new_session) OVER (PARTITION BY entity, entity_type ORDER BY event_time) AS sess_id
         FROM ordered
     ),
     firsts AS (
-        SELECT entity, sess_id, class, min(event_time) AS t0, max(event_time) AS t1
+        SELECT entity, entity_type, sess_id, class, min(event_time) AS t0, max(event_time) AS t1
         FROM sess
-        GROUP BY 1, 2, 3
+        GROUP BY 1, 2, 3, 4
     )
-    SELECT entity, sess_id,
+    SELECT entity, entity_type, sess_id,
            string_agg(class, '>' ORDER BY t0) AS seq,
            min(t0) AS t0,
            max(t1) AS t1,
            count(*) AS classes
     FROM firsts
-    GROUP BY 1, 2
+    GROUP BY 1, 2, 3
     HAVING count(*) >= 2
     """
 
 
 def vendor_sql() -> str:
+    """Group vendor alerts that share a rule or message and arrive within 15 minutes."""
     return """
-    SELECT event_id, event_time, rule_name, message, severity, user_name, source_ip, host_name,
-           event_dataset, mitre
-    FROM events_deduped
-    WHERE event_kind = 'alert'
+    WITH base AS (
+        SELECT
+            event_id,
+            event_time,
+            coalesce(
+                nullif(rule_name, ''),
+                nullif(left(message, 160), ''),
+                event_dataset
+            ) AS title,
+            coalesce(nullif(severity, ''), 'medium') AS severity,
+            user_name,
+            source_ip,
+            host_name,
+            event_dataset,
+            mitre
+        FROM events_deduped
+        WHERE event_kind = 'alert'
+    ),
+    lagged AS (
+        SELECT *,
+            lag(event_time) OVER (PARTITION BY event_dataset, title ORDER BY event_time) AS prev_time
+        FROM base
+    ),
+    marked AS (
+        SELECT *,
+            CASE
+                WHEN prev_time IS NULL OR date_diff('minute', prev_time, event_time) > 15 THEN 1
+                ELSE 0
+            END AS new_grp
+        FROM lagged
+    ),
+    sess AS (
+        SELECT *,
+            sum(new_grp) OVER (PARTITION BY event_dataset, title ORDER BY event_time) AS grp
+        FROM marked
+    )
+    SELECT
+        arg_min(event_id, event_time) AS event_id,
+        min(event_time) AS t0,
+        max(event_time) AS t1,
+        title,
+        any_value(severity) AS severity,
+        any_value(user_name) AS user_name,
+        any_value(source_ip) AS source_ip,
+        any_value(host_name) AS host_name,
+        event_dataset,
+        any_value(mitre) AS mitre,
+        count(*) AS n
+    FROM sess
+    GROUP BY event_dataset, title, grp
     """
 
 
@@ -344,6 +457,7 @@ def entities_for(**values: str | None) -> list[Entity]:
     return found
 
 
-def make_alert_id(analytic: str, entity: str, when: datetime | None) -> str:
-    stamp = when.strftime("%Y-%m-%dT%H:%M:%S") if when else ""
-    return stable_id(analytic, entity, stamp)
+def make_alert_id(analytic: str, entity: str, when: datetime | None, extra: str = "") -> str:
+    # Microseconds keep two alerts that start in the same second from sharing an id.
+    stamp = when.strftime("%Y-%m-%dT%H:%M:%S.%f") if when else ""
+    return stable_id(analytic, entity, stamp, extra)

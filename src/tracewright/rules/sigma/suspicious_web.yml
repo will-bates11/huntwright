@@ -15,7 +15,8 @@ detection:
       - "union select"
       - "' or "
       - "<script"
-      - ".aspx"
+      - "shell.aspx"
+      - "webshell"
   condition: selection
 level: high
 tags:
