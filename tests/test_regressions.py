@@ -1,0 +1,455 @@
+"""Synthetic regressions for defects found while evaluating a large export.
+
+Every value in this module is invented. Nothing here is copied from a dataset.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from tracewright.correlate import build_chains
+from tracewright.detect.native import make_alert_id
+from tracewright.detect.run import StoredAlert, _insert_alerts, packaged_rules_dir, run_detections
+from tracewright.ingest.normalize import normalize
+from tracewright.ingest.run import ingest_paths
+from tracewright.models import Entity, Event
+from tracewright.store import CaseStore
+
+
+def _events(count: int):
+    for index in range(count):
+        yield Event(
+            event_time=datetime(2026, 12, 6, 18, 0, 0),
+            event_action=f"act{index % 50}",
+            user_name=f"user{index % 200}",
+            source_ip=f"198.51.100.{index % 250}",
+            message=f"synthetic message {index}",
+            event_provider="test",
+        ).seal("synthetic.jsonl", index)
+
+
+def test_bulk_insert_is_fast_and_idempotent(tmp_path: Path) -> None:
+    store = CaseStore(tmp_path / "case.duckdb")
+    started = time.time()
+    stored = store.insert_events(_events(6000))
+    rate = 6000 / (time.time() - started)
+    assert stored == 6000
+    assert rate > 1000, rate
+    again = store.insert_events(_events(6000))
+    assert again == 0
+    total = store.execute("SELECT count(*) FROM events").fetchone()
+    assert total is not None and total[0] == 6000
+    lone = Event(
+        event_time=datetime(2026, 12, 6, 18, 1, 0),
+        event_action="note",
+        message="bad \ud800 tail",
+        event_provider="test",
+    ).seal("synthetic.jsonl", 99999)
+    assert store.insert_events([lone]) == 1
+    saved = store.execute("SELECT message FROM events WHERE event_action = 'note'").fetchone()
+    assert saved is not None
+    assert "\ud800" not in str(saved[0])
+    store.close()
+
+
+def test_elasticsearch_hit_envelope_is_unwrapped() -> None:
+    hit = {
+        "_index": ".ds-logs-iis.access-test-2026.12.06-000001",
+        "_id": "abc123",
+        "_source": {
+            "@timestamp": "2026-12-06T18:46:01.000Z",
+            "event": {"dataset": "iis.access", "category": ["web"], "kind": "event"},
+            "source": {"ip": "203.0.113.9"},
+            "url": {"path": "/login"},
+            "http": {"request": {"method": "POST"}, "response": {"status_code": 200}},
+            "host": {"name": "web01"},
+        },
+    }
+    path = Path("logs-iis.access-test.ndjson.gz")
+    flat = normalize(hit["_source"], path, 1)
+    wrapped = normalize(hit, path, 1)
+    assert flat is not None and wrapped is not None
+    assert (wrapped.source_ip, wrapped.url_path) == ("203.0.113.9", "/login")
+    literal = {"_source": {"note": "not a hit"}, "message": "keep me", "TimeGenerated": "2026-12-06T18:46:01Z"}
+    kept = normalize(literal, Path("notes.jsonl"), 1)
+    assert kept is not None
+    assert kept.message == "keep me"
+
+
+def test_distinct_script_blocks_are_not_collapsed(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def script(when: str, text: str) -> dict[str, object]:
+        return {
+            "@timestamp": when,
+            "event": {"code": "4104", "dataset": "windows.powershell_operational", "kind": "event"},
+            "host": {"name": "hostA"},
+            "powershell": {"file": {"script_block_text": text}},
+        }
+
+    rows = [
+        script("2026-12-06T19:00:00.100Z", "Get-Date"),
+        script("2026-12-06T19:00:00.700Z", "powershell -enc AAAA"),
+    ]
+    (logs / "logs-windows.powershell_operational-test.ndjson").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    # The same script block exported a second time collapses.
+    (logs / "logs-windows.powershell_operational-copy.ndjson").write_text(
+        json.dumps(rows[0]) + "\n",
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    store.rebuild_deduped(force=True)
+    raw = store.execute("SELECT count(*) FROM events").fetchone()
+    deduped = store.execute("SELECT count(*) FROM events_deduped").fetchone()
+    assert raw is not None and deduped is not None
+    assert raw[0] == 3
+    assert deduped[0] == 2
+    store.close()
+
+
+def test_sigma_groups_are_split_when_the_gap_exceeds_fifteen_minutes(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def encoded(when: str, host: str, text: str) -> dict[str, object]:
+        return {
+            "@timestamp": when,
+            "event": {"code": "4104", "dataset": "windows.powershell_operational", "kind": "event"},
+            "host": {"name": host},
+            "powershell": {"file": {"script_block_text": text}},
+        }
+
+    rows = [
+        encoded("2026-12-04T10:00:00Z", "hostA", "powershell -enc AAAA"),
+        encoded("2026-12-04T14:00:01Z", "hostB", "powershell -enc BBBB"),
+        encoded("2026-12-06T09:00:02Z", "hostA", "powershell -enc CCCC"),
+    ]
+    (logs / "logs-windows.powershell_operational-test.ndjson").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    matched = [alert for alert in alerts if alert.analytic_id == "sigma:tw-powershell-encoded"]
+    assert len(matched) == 3
+    store.close()
+
+
+def test_vendor_snapshots_of_one_incident_are_one_alert(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def incident(when: str) -> dict[str, object]:
+        return {
+            "@timestamp": when,
+            "event": {"kind": "alert", "dataset": "m365_defender.incident"},
+            "message": "incident 42 updated",
+        }
+
+    rows = [
+        incident("2026-12-06T19:00:00Z"),
+        incident("2026-12-06T19:00:05Z"),
+        incident("2026-12-06T19:00:09Z"),
+    ]
+    (logs / "logs-m365_defender.incident-x.ndjson").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    vendor = [alert for alert in alerts if alert.analytic_id == "TW-VENDOR-001"]
+    assert len(vendor) == 1
+    assert vendor[0].title == "incident 42 updated"
+    assert vendor[0].evidence_count == 3
+    store.close()
+
+
+def test_chain_entity_uses_the_source_column_and_plain_pages_are_not_suspicious(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    web = {
+        "@timestamp": "2026-12-06T19:00:00Z",
+        "event": {"category": ["web"], "dataset": "test.web", "kind": "event"},
+        "user": {"name": "svc_acct"},
+        "url": {"path": "/Orders/List.aspx"},
+        "source": {"ip": "198.51.100.7"},
+        "http": {"request": {"method": "GET"}, "response": {"status_code": 200}},
+    }
+    role = {
+        "@timestamp": "2026-12-06T19:10:00Z",
+        "event": {
+            "category": ["iam"],
+            "dataset": "test.audit",
+            "action": "Add member to role",
+            "kind": "event",
+        },
+        "user": {"name": "svc_acct"},
+        "group": {"name": "Global Administrator"},
+    }
+    (logs / "logs-test.web-x.ndjson").write_text(json.dumps(web) + "\n", encoding="utf-8")
+    (logs / "logs-test.audit-x.ndjson").write_text(json.dumps(role) + "\n", encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    assert not any(alert.analytic_id == "sigma:tw-suspicious-web" for alert in alerts)
+    store.close()
+
+    shell = dict(web)
+    shell["url"] = {"path": "/uploads/shell.aspx?cmd=whoami"}
+    shell["@timestamp"] = "2026-12-06T19:05:00Z"
+    (logs / "logs-test.web-x.ndjson").write_text(
+        json.dumps(web) + "\n" + json.dumps(shell) + "\n",
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case2.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    chains = [alert for alert in alerts if alert.analytic_id == "TW-CHAIN-001"]
+    assert chains
+    assert any(entity.type == "user" and entity.value == "svc_acct" for entity in chains[0].entities)
+    assert not any(entity.type == "ip" and entity.value == "svc_acct" for entity in chains[0].entities)
+    store.close()
+
+
+def test_activity_identity_object_is_not_stored_as_the_user_name() -> None:
+    record = {
+        "time": "2026-12-06T19:43:33.0000000Z",
+        "operationName": "MICROSOFT.COMPUTE/VIRTUALMACHINES/RUNCOMMAND/ACTION",
+        "category": "Administrative",
+        "resultType": "Success",
+        "callerIpAddress": "203.0.113.9",
+        "identity": {
+            "authorization": {
+                "scope": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg1",
+                "action": "Microsoft.Compute/virtualMachines/runCommand/action",
+            },
+            "claims": {"name": "Test User", "appid": "11111111-1111-1111-1111-111111111111"},
+        },
+        "resourceId": (
+            "/SUBSCRIPTIONS/00000000-0000-0000-0000-000000000000/RESOURCEGROUPS/RG1/"
+            "PROVIDERS/MICROSOFT.COMPUTE/VIRTUALMACHINES/VM1"
+        ),
+    }
+    event = normalize(record, Path("PT1H.json"), 1)
+    assert event is not None
+    assert event.user_name == "Test User"
+    assert event.source_ip == "203.0.113.9"
+    listed = normalize(
+        {"TimeGenerated": "2026-12-06T19:00:00Z", "OperationName": "Sign-in", "UserId": ["ada@example.com"]},
+        Path("SigninLogs.jsonl"),
+        1,
+    )
+    assert listed is not None
+    assert listed.user_name == "ada@example.com"
+
+
+def test_alert_ids_do_not_collide_inside_one_second(tmp_path: Path) -> None:
+    first = datetime(2026, 12, 6, 19, 0, 0, 100000)
+    second = datetime(2026, 12, 6, 19, 0, 0, 900000)
+
+    def build(when: datetime, evidence: int) -> StoredAlert:
+        return StoredAlert(
+            make_alert_id("sigma:x", "user1", when),
+            "sigma:x",
+            "T",
+            "high",
+            when,
+            when,
+            "d",
+            [],
+            [],
+            [],
+            evidence,
+            [],
+            "native",
+        )
+
+    store = CaseStore(tmp_path / "case.duckdb")
+    _insert_alerts(store, [build(first, 1), build(second, 2)])
+    stored = store.execute("SELECT count(*) FROM alerts").fetchone()
+    assert stored is not None and stored[0] == 2
+    store.close()
+
+
+def test_kubernetes_audit_and_graph_vendor_fields_map() -> None:
+    k8s = {
+        "@timestamp": "2026-12-06T20:00:00Z",
+        "event": {"dataset": "k8s.audit"},
+        "k8s": {
+            "audit": {
+                "verb": "get",
+                "requestURI": "/api/v1/namespaces/demo/secrets/db",
+                "objectRef": {"resource": "secrets", "name": "db", "namespace": "demo"},
+                "user": {"username": "system:serviceaccount:demo:app"},
+                "sourceIPs": ["198.51.100.20"],
+                "responseStatus": {"code": 200},
+            }
+        },
+    }
+    event = normalize(k8s, Path("logs-k8s.audit-test.ndjson.gz"), 1)
+    assert event is not None
+    assert event.event_action == "get"
+    assert event.user_name == "system:serviceaccount:demo:app"
+    assert event.source_ip == "198.51.100.20"
+    assert event.url_path == "/api/v1/namespaces/demo/secrets/db"
+    assert event.target_resource == "demo/secrets/db"
+    graph = {
+        "@timestamp": "2026-12-06T20:00:00Z",
+        "event": {"dataset": "azure.graphactivitylogs"},
+        "azure": {
+            "graphactivitylogs": {
+                "ipaddress": "198.51.100.21",
+                "request_method": "POST",
+                "request_uri": "https://graph.example.test/v1.0/directoryRoles/role/members/$ref",
+                "response_status_code": 204,
+                "app_id": "11111111-1111-1111-1111-111111111111",
+            }
+        },
+    }
+    mapped = normalize(graph, Path("logs-azure.graphactivitylogs-test.ndjson.gz"), 1)
+    assert mapped is not None
+    assert mapped.http_method == "POST"
+    assert mapped.source_ip == "198.51.100.21"
+    assert mapped.url_path is not None and "directoryRoles" in mapped.url_path
+    assert mapped.http_status == 204
+    assert mapped.log_service == "graph"
+
+
+def test_chain_span_does_not_glue_alerts_fourteen_hours_apart() -> None:
+    start = datetime(2026, 12, 6, 10, 0, 0)
+
+    def alert(index: int, minutes: int, entities: list[tuple[str, str]]) -> StoredAlert:
+        when = start + timedelta(minutes=minutes)
+        return StoredAlert(
+            f"a{index}",
+            "sigma:x",
+            "T",
+            "high",
+            when,
+            when,
+            "d",
+            [],
+            [],
+            [Entity(kind, value) for kind, value in entities],
+            1,
+            [],
+            "native",
+        )
+
+    alerts = [
+        alert(1, 0, [("ip", "198.51.100.1")]),
+        alert(2, 420, [("ip", "198.51.100.1"), ("user", "u1")]),
+        alert(3, 840, [("user", "u1")]),
+    ]
+    chains = build_chains(alerts)
+    assert len(chains) == 1
+    start = chains[0]["event_time"]
+    end = chains[0]["end_time"]
+    assert isinstance(start, datetime) and isinstance(end, datetime)
+    assert end - start <= timedelta(hours=12)
+
+
+def test_slow_spray_key_vault_and_storage_reads(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    rows = []
+    start = datetime(2026, 12, 6, 19, 0, 0)
+    for index in range(30):
+        when = (start + timedelta(minutes=5 * index)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows.append(
+            {
+                "createdDateTime": when,
+                "userPrincipalName": f"user{index % 4}@example.com",
+                "ipAddress": "198.51.100.40",
+                "status": {"errorCode": 50126},
+            }
+        )
+    rows.append(
+        {
+            "TimeGenerated": "2026-12-06T19:20:00Z",
+            "OperationName": "SecretList",
+            "CallerIpAddress": "198.51.100.40",
+            "ActivityStatusValue": "Success",
+        }
+    )
+    rows.append(
+        {
+            "TimeGenerated": "2026-12-06T19:21:00Z",
+            "OperationName": "SecretGet",
+            "CallerIpAddress": "198.51.100.40",
+            "ActivityStatusValue": "Success",
+        }
+    )
+    for name in ("ListContainers", "ListBlobs", "GetBlob", "GetUserDelegationKey"):
+        rows.append(
+            {
+                "TimeGenerated": "2026-12-06T19:30:00Z",
+                "OperationName": name,
+                "CallerIpAddress": "198.51.100.40",
+                "ActivityStatusValue": "Success",
+            }
+        )
+    (logs / "signIns-interactiveUser.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows if "createdDateTime" in row),
+        encoding="utf-8",
+    )
+    # Put the sign-ins under a path the Entra classifier recognizes.
+    entra = logs / "entra-lab"
+    entra.mkdir()
+    (logs / "signIns-interactiveUser.jsonl").replace(entra / "signIns-interactiveUser.jsonl")
+    (logs / "AzureActivity.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows if "OperationName" in row),
+        encoding="utf-8",
+    )
+    # Storage delegation also lives on the storage service so the Sigma rule can see it.
+    (logs / "StorageBlobLogs.jsonl").write_text(
+        json.dumps(
+            {
+                "TimeGenerated": "2026-12-06T19:30:00Z",
+                "OperationName": "GetUserDelegationKey",
+                "CallerIpAddress": "198.51.100.40",
+                "ActivityStatusValue": "Success",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    ids = {alert.analytic_id for alert in alerts}
+    assert "TW-SPRAY-003" in ids
+    assert "TW-VAULT-001" in ids
+    assert "TW-STORAGE-001" in ids
+    assert "sigma:tw-storage-delegation-key" in ids
+    store.close()
+
+
+def test_envelope_file_is_not_reported_as_empty(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    hit = {
+        "_index": "logs-iis",
+        "_id": "1",
+        "_source": {
+            "@timestamp": "2026-12-06T18:46:01Z",
+            "event": {"dataset": "iis.access", "action": "request"},
+            "source": {"ip": "203.0.113.9"},
+        },
+    }
+    (logs / "logs-iis.access-test.ndjson").write_text(json.dumps(hit) + "\n", encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    report = ingest_paths(store, [logs])
+    assert report.stored == 1
+    assert report.empty_files == []
+    store.close()
