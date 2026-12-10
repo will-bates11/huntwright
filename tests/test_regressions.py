@@ -79,6 +79,49 @@ def test_elasticsearch_hit_envelope_is_unwrapped() -> None:
     assert kept.message == "keep me"
 
 
+def test_same_second_requests_stay_in_the_richer_file(tmp_path: Path) -> None:
+    primary = tmp_path / "primary"
+    copy = tmp_path / "copy"
+    primary.mkdir()
+    copy.mkdir()
+
+    def request(index: int, session: str | None = None) -> dict[str, object]:
+        when = datetime(2026, 12, 6, 18, 0, 0) + timedelta(milliseconds=400 * index)
+        record: dict[str, object] = {
+            "@timestamp": when.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "event": {"dataset": "app.access", "action": "request", "category": ["web"]},
+            "source": {"ip": "198.51.100.50"},
+            "user": {"name": "ada"},
+            "url": {"path": "/login"},
+        }
+        if session:
+            record["session"] = {"id": session}
+        return record
+
+    lines = [json.dumps(request(index)) for index in range(30)]
+    (primary / "access.ndjson").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (copy / "access.ndjson").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (primary / "sessions.ndjson").write_text(
+        json.dumps(request(0, "req-1")) + "\n" + json.dumps(request(0, "req-2")) + "\n",
+        encoding="utf-8",
+    )
+    (copy / "sessions.ndjson").write_text(json.dumps(request(0, "req-1")) + "\n", encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [primary, copy])
+    store.rebuild_deduped(force=True)
+    raw = store.execute("SELECT count(*) FROM events").fetchone()
+    deduped = store.execute("SELECT count(*) FROM events_deduped").fetchone()
+    sessions = store.execute("SELECT count(*) FROM events_deduped WHERE session_id IN ('req-1', 'req-2')").fetchone()
+    assert raw is not None and deduped is not None and sessions is not None
+    assert raw[0] == 63
+    assert deduped[0] == 32
+    assert sessions[0] == 2
+    store.rebuild_deduped(force=True)
+    again = store.execute("SELECT count(*) FROM events_deduped").fetchone()
+    assert again is not None and again[0] == 32
+    store.close()
+
+
 def test_distinct_script_blocks_are_not_collapsed(tmp_path: Path) -> None:
     logs = tmp_path / "logs"
     logs.mkdir()

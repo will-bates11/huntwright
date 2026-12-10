@@ -1,7 +1,7 @@
 """DuckDB case store.
 
-One file per case. events holds every normalized row. events_deduped keeps one row per
-content hash so overlapping Sentinel and Elastic exports do not double-count detections.
+One file per case. events holds every normalized row. events_deduped collapses overlapping
+exports without collapsing distinct requests inside the file that holds the most copies.
 """
 
 from __future__ import annotations
@@ -31,12 +31,59 @@ _INSERT = (
     "ON CONFLICT (event_id) DO NOTHING"
 )
 
+# A session or correlation id collapses that id across files. Without one, keep every
+# row from the single file that has the most copies of the content hash. Other files
+# add nothing, so a second export does not inflate a count, and repeated requests
+# inside the richest file stay distinct even when they share a one-second timestamp.
 _DEDUPE = """
 CREATE TABLE events_deduped AS
-SELECT * EXCLUDE (_dedupe_rn) FROM (
-    SELECT *, row_number() OVER (PARTITION BY content_hash ORDER BY event_id) AS _dedupe_rn
-    FROM events
-) WHERE _dedupe_rn = 1
+WITH plain AS (
+    SELECT * FROM events
+    WHERE session_id IS NULL OR session_id = ''
+),
+file_counts AS (
+    SELECT content_hash, coalesce(src_file, '') AS src_file, count(*) AS n
+    FROM plain
+    GROUP BY 1, 2
+),
+best AS (
+    SELECT content_hash, src_file
+    FROM (
+        SELECT
+            content_hash,
+            src_file,
+            row_number() OVER (
+                PARTITION BY content_hash
+                ORDER BY n DESC, src_file ASC
+            ) AS rn
+        FROM file_counts
+    )
+    WHERE rn = 1
+),
+kept_plain AS (
+    SELECT plain.*
+    FROM plain
+    JOIN best
+      ON plain.content_hash = best.content_hash
+     AND coalesce(plain.src_file, '') = best.src_file
+),
+kept_session AS (
+    SELECT * EXCLUDE (_dedupe_rn)
+    FROM (
+        SELECT
+            *,
+            row_number() OVER (
+                PARTITION BY content_hash, session_id
+                ORDER BY src_file, src_line, event_id
+            ) AS _dedupe_rn
+        FROM events
+        WHERE session_id IS NOT NULL AND session_id <> ''
+    )
+    WHERE _dedupe_rn = 1
+)
+SELECT * FROM kept_plain
+UNION ALL
+SELECT * FROM kept_session
 """
 
 

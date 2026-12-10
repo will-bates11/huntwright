@@ -171,8 +171,9 @@ def _content_hash(event: Event) -> str:
     """Identity for collapsing two exports of the same activity.
 
     Command lines, messages, process and file names, and DNS questions are part of the
-    hash so two different endpoint events in the same second stay distinct. An exact
-    duplicate, including those fields, still collapses.
+    hash so two different endpoint events in the same second stay distinct. The source
+    line is not part of the hash. Deduped retention of repeated requests is decided in
+    the store, so two exports of one action can still collapse.
     """
     when = event.event_time.strftime("%Y-%m-%dT%H:%M:%S") if event.event_time else ""
     parts = [

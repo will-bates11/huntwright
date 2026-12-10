@@ -9,7 +9,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | Dotted name | Column | Meaning |
 | --- | --- | --- |
 | event.id | event_id | Stable id from provider, dataset, file, line, and content hash |
-| | content_hash | Identity used to collapse duplicate exports |
+| | content_hash | Activity identity at one-second resolution. The source line is not included. |
 | @timestamp | event_time | Event time |
 | | ingested_at | When Tracewright stored the row |
 | event.kind | event_kind | `event` or `alert` |
@@ -56,6 +56,14 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | | src_file | Source path |
 | | src_line | Line or element number |
 | | extra | Small JSON object of non-secret scalars |
+
+## Deduped rows
+
+`events` keeps every ingested row. `events_deduped` is rebuilt for detection.
+
+When `session_id` is present, the dedupe key is `content_hash` plus that id. The same id from two files becomes one row. A different id stays, even when the rest of the activity matches.
+
+When `session_id` is absent, every row from the one file that contains the most copies of that content hash is kept. A tie keeps the file path that sorts first. Other files contribute no extra row for that hash. Thirty identical requests in one export stay thirty rows. A second export of those requests does not raise the count.
 
 ## Log source catalog
 
