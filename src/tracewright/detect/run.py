@@ -21,6 +21,7 @@ from tracewright.detect.native import (
     interesting_sequence,
     key_vault_sql,
     make_alert_id,
+    service_principal_web_sql,
     storage_read_sql,
     token_reuse_sql,
     vendor_sql,
@@ -296,6 +297,25 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 evidence_ids=[],
                 source="native",
                 entity_key=str(entity),
+            )
+        )
+    for row in store.execute(service_principal_web_sql()).fetchall():
+        source_ip, user_name, t0, t1, count, event_id = row
+        alerts.append(
+            _alert(
+                analytic_id="TW-SPN-001",
+                title="Service principal sign-in from a web address",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description="Service principal sign-in from an address seen on the web edge within six hours.",
+                tactics=["initial-access", "credential-access"],
+                techniques=["T1078.004"],
+                entities=entities_for(user=user_name, ip=source_ip),
+                evidence_count=int(count),
+                evidence_ids=[event_id] if event_id else [],
+                source="native",
+                entity_key=str(source_ip),
             )
         )
     for row in store.execute(certificate_issued_sql()).fetchall():

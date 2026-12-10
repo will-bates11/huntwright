@@ -450,6 +450,85 @@ def test_slow_spray_key_vault_and_storage_reads(tmp_path: Path) -> None:
     store.close()
 
 
+def test_service_principal_signin_after_web_request(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "app.ndjson").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "@timestamp": "2026-12-06T18:00:00Z",
+                        "event": {"dataset": "app.access", "action": "request", "category": ["web"]},
+                        "source": {"ip": "198.51.100.50"},
+                        "url": {"path": "/health"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "@timestamp": "2026-12-06T18:10:00Z",
+                        "event": {"dataset": "app.access", "action": "request", "category": ["web"]},
+                        "source": {"ip": "198.51.100.77"},
+                        "url": {"path": "/health"},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (logs / "AADServicePrincipalSignInLogs.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "TimeGenerated": "2026-12-06T19:40:00Z",
+                        "ServicePrincipalName": "sync-app",
+                        "IPAddress": "198.51.100.50",
+                        "ResultType": 0,
+                        "AppDisplayName": "sync-app",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "TimeGenerated": "2026-12-06T19:41:00Z",
+                        "ServicePrincipalName": "sync-app",
+                        "IPAddress": "198.51.100.50",
+                        "ResultType": 0,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "TimeGenerated": "2026-12-06T19:42:00Z",
+                        "ServicePrincipalName": "other-app",
+                        "IPAddress": "198.51.100.99",
+                        "ResultType": 0,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "TimeGenerated": "2026-12-07T06:00:00Z",
+                        "ServicePrincipalName": "late-app",
+                        "IPAddress": "198.51.100.77",
+                        "ResultType": 0,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    hits = [alert for alert in alerts if alert.analytic_id == "TW-SPN-001"]
+    assert len(hits) == 1
+    assert hits[0].evidence_count == 2
+    assert any(entity.value == "198.51.100.50" for entity in hits[0].entities)
+    assert any(entity.value == "sync-app" for entity in hits[0].entities)
+    store.close()
+
+
 def test_credential_dump_and_certificate_issued_for_another_account(tmp_path: Path) -> None:
     logs = tmp_path / "logs"
     logs.mkdir()

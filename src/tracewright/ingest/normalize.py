@@ -353,6 +353,14 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         verb = _text(view.get("verb"))
         if verb:
             event.event_action = verb
+    if event.event_category == "authentication" and _person_name(
+        view.get("ServicePrincipalName", "servicePrincipalName")
+    ):
+        # A display name alone does not say this was a service principal.
+        # The sign-in export names the principal, so later analytics can join it.
+        event.event_action = "service principal sign-in"
+        if not event.user_name:
+            event.user_name = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
     return event
 
 
@@ -530,6 +538,9 @@ def _user(view: _View) -> str | None:
     identifier = _person_name(view.get("UserId", "userId"))
     if identifier and "@" in identifier:
         return identifier
+    principal = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
+    if principal:
+        return principal
     nested = _as_obj(view.get("user"))
     if isinstance(nested, dict):
         return _person_name(nested.get("username") or nested.get("userPrincipalName"))

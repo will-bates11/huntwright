@@ -266,6 +266,40 @@ def graph_sql() -> str:
     """
 
 
+def service_principal_web_sql() -> str:
+    """Successful service-principal sign-in from an address that made a web request within six hours."""
+    return """
+    WITH web AS (
+        SELECT source_ip,
+               min(event_time) AS t0,
+               max(event_time) AS t1
+        FROM events_deduped
+        WHERE event_category = 'web'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+        GROUP BY 1
+    ),
+    sp AS (
+        SELECT source_ip,
+               min(event_time) AS t0,
+               max(event_time) AS t1,
+               count(*) AS n,
+               any_value(user_name) AS user_name,
+               arg_min(event_id, event_time) AS event_id
+        FROM events_deduped
+        WHERE event_category = 'authentication'
+          AND event_outcome = 'success'
+          AND lower(coalesce(event_action, '')) = 'service principal sign-in'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+        GROUP BY 1
+    )
+    SELECT sp.source_ip, sp.user_name, sp.t0, sp.t1, sp.n, sp.event_id
+    FROM sp
+    JOIN web ON web.source_ip = sp.source_ip
+    WHERE sp.t0 >= web.t0
+      AND sp.t0 <= web.t1 + INTERVAL '6 hours'
+    """
+
+
 def foothold_sql() -> str:
     return f"""
     WITH web AS (
