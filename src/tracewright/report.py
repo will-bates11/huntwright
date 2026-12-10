@@ -9,14 +9,51 @@ from typing import Any
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
 
+DEFAULT_CHAIN_LIMIT = 50
+DEFAULT_ALERT_LIMIT = 200
+_MAX_PAGE = 500
+_MAX_OFFSET = 10_000_000
 
-def build_report(store: CaseStore) -> dict[str, Any]:
+
+def build_report(
+    store: CaseStore,
+    *,
+    full: bool = False,
+    chain_limit: int | None = None,
+    alert_limit: int | None = None,
+) -> dict[str, Any]:
+    """Build a case report.
+
+    The default report keeps the highest-scoring chains and the earliest alerts.
+    ``full`` writes every row. Scoring passes ``full`` so a page size cannot hide a match.
+    """
     store.rebuild_deduped()
-    ingest_raw = store.meta_get("ingest_report")
-    try:
-        ingest = json.loads(ingest_raw) if ingest_raw else {}
-    except json.JSONDecodeError:
-        ingest = {}
+    if full:
+        chain_limit = None
+        alert_limit = None
+    else:
+        if chain_limit is None:
+            chain_limit = DEFAULT_CHAIN_LIMIT
+        if alert_limit is None:
+            alert_limit = DEFAULT_ALERT_LIMIT
+    counts = case_counts(store)
+    chains, chain_total = list_chains(store, limit=chain_limit, offset=0, include_timeline=True)
+    alerts, alert_total = list_alerts(store, limit=alert_limit, offset=0)
+    truncated = chain_total > len(chains) or alert_total > len(alerts)
+    report = {
+        "generator": "tracewright",
+        **counts,
+        "ingest": load_ingest(store),
+        "attack_chains": chains,
+        "alert_list": alerts,
+        "chains_shown": len(chains),
+        "alerts_shown": len(alerts),
+        "report_truncated": truncated,
+    }
+    return _redact(report)
+
+
+def case_counts(store: CaseStore) -> dict[str, Any]:
     counts = store.execute(
         """
         SELECT
@@ -29,38 +66,105 @@ def build_report(store: CaseStore) -> dict[str, Any]:
         """
     ).fetchone()
     assert counts is not None
-    chains = []
-    for row in store.execute(
+    return {
+        "events": counts[0],
+        "deduped_events": counts[1],
+        "alerts": counts[2],
+        "chains": counts[3],
+        "first_event": _iso(counts[4]),
+        "last_event": _iso(counts[5]),
+    }
+
+
+def list_chains(
+    store: CaseStore,
+    *,
+    limit: int | None,
+    offset: int = 0,
+    include_timeline: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    total = _count(store, "chains")
+    limit, offset = _clamp_page(limit, offset)
+    columns = "chain_id, title, event_time, end_time, score, tactics, techniques, summary, entities"
+    if include_timeline:
+        columns += ", timeline"
+    sql = f"SELECT {columns} FROM chains ORDER BY score DESC, event_time, chain_id"
+    params: list[Any] = []
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params = [limit, offset]
+    chains: list[dict[str, Any]] = []
+    for row in store.execute(sql, params).fetchall():
+        item = {
+            "chain_id": row[0],
+            "title": row[1],
+            "start": _iso(row[2]),
+            "end": _iso(row[3]),
+            "score": row[4],
+            "tactics": _split(row[5]),
+            "techniques": _split(row[6]),
+            "summary": row[7],
+            "entities": _load(row[8]),
+        }
+        if include_timeline:
+            item["timeline"] = _load(row[9])
+        chains.append(item)
+    redacted = _redact(chains)
+    assert isinstance(redacted, list)
+    return redacted, total
+
+
+def chain_by_id(store: CaseStore, chain_id: str) -> dict[str, Any] | None:
+    if not chain_id or len(chain_id) > 200:
+        return None
+    row = store.execute(
         """
         SELECT chain_id, title, event_time, end_time, score, tactics, techniques,
                summary, entities, timeline
         FROM chains
-        ORDER BY score DESC, event_time
-        """
-    ).fetchall():
-        chains.append(
-            {
-                "chain_id": row[0],
-                "title": row[1],
-                "start": _iso(row[2]),
-                "end": _iso(row[3]),
-                "score": row[4],
-                "tactics": _split(row[5]),
-                "techniques": _split(row[6]),
-                "summary": row[7],
-                "entities": _load(row[8]),
-                "timeline": _load(row[9]),
-            }
-        )
-    alerts = []
-    for row in store.execute(
-        """
+        WHERE chain_id = ?
+        """,
+        [chain_id],
+    ).fetchone()
+    if row is None:
+        return None
+    item = {
+        "chain_id": row[0],
+        "title": row[1],
+        "start": _iso(row[2]),
+        "end": _iso(row[3]),
+        "score": row[4],
+        "tactics": _split(row[5]),
+        "techniques": _split(row[6]),
+        "summary": row[7],
+        "entities": _load(row[8]),
+        "timeline": _load(row[9]),
+    }
+    redacted = _redact(item)
+    assert isinstance(redacted, dict)
+    return redacted
+
+
+def list_alerts(
+    store: CaseStore,
+    *,
+    limit: int | None,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    total = _count(store, "alerts")
+    limit, offset = _clamp_page(limit, offset)
+    sql = """
         SELECT alert_id, analytic_id, title, severity, event_time, end_time, description,
                tactics, techniques, entities, evidence_count, source
         FROM alerts
-        ORDER BY event_time, severity
-        """
-    ).fetchall():
+        ORDER BY event_time, severity, alert_id
+    """
+    params: list[Any] = []
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params = [limit, offset]
+    alerts: list[dict[str, Any]] = []
+    for row in store.execute(sql, params).fetchall():
         alerts.append(
             {
                 "alert_id": row[0],
@@ -77,19 +181,39 @@ def build_report(store: CaseStore) -> dict[str, Any]:
                 "source": row[11],
             }
         )
-    report = {
-        "generator": "tracewright",
-        "events": counts[0],
-        "deduped_events": counts[1],
-        "alerts": counts[2],
-        "chains": counts[3],
-        "first_event": _iso(counts[4]),
-        "last_event": _iso(counts[5]),
-        "ingest": ingest,
-        "attack_chains": chains,
-        "alert_list": alerts,
-    }
-    return _redact(report)
+    redacted = _redact(alerts)
+    assert isinstance(redacted, list)
+    return redacted, total
+
+
+def _clamp_page(limit: int | None, offset: int) -> tuple[int | None, int]:
+    if limit is None:
+        return None, 0
+    if limit < 1:
+        limit = 1
+    if limit > _MAX_PAGE:
+        limit = _MAX_PAGE
+    if offset < 0:
+        offset = 0
+    if offset > _MAX_OFFSET:
+        offset = _MAX_OFFSET
+    return limit, offset
+
+
+def _count(store: CaseStore, table: str) -> int:
+    if table not in {"chains", "alerts"}:
+        raise ValueError("unsupported table")
+    row = store.execute(f"SELECT count(*) FROM {table}").fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def load_ingest(store: CaseStore) -> dict[str, Any]:
+    ingest_raw = store.meta_get("ingest_report")
+    try:
+        ingest = json.loads(ingest_raw) if ingest_raw else {}
+    except json.JSONDecodeError:
+        return {}
+    return ingest if isinstance(ingest, dict) else {}
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -101,9 +225,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Chains: {report['chains']}",
         f"- Time span: {report['first_event']} to {report['last_event']}",
         "",
-        "## Attack chains",
-        "",
     ]
+    if report.get("report_truncated"):
+        lines.append(
+            f"Showing {report.get('chains_shown', 0)} of {report['chains']} chains "
+            f"and {report.get('alerts_shown', 0)} of {report['alerts']} alerts, highest score first. "
+            "Pass --full to export every chain and alert."
+        )
+        lines.append("")
+    lines.extend(
+        [
+            "## Attack chains",
+            "",
+        ]
+    )
     chains = report.get("attack_chains") or []
     if not chains:
         lines.append("No chains were built.")

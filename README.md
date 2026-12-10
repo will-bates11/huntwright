@@ -32,7 +32,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - The Sigma runner matches the normalized columns, not the original vendor field names. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
 - A case file cannot be used to recover a password, token, or cookie. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)).
 - Two exports of the same action collapse in `events_deduped`. Two different script blocks do not. Identical requests inside the richer file do not collapse just because they share a second.
-- The web UI and the full report are not paged.
+- The default report and the UI show a page of chains and alerts. `tracewright report --full` writes every chain and alert.
 - State snapshots under paths such as `entra-mizan-state` and `azure-state` are skipped. `mailboxes.json` is skipped as inventory.
 - The web UI has no authentication. It binds to `127.0.0.1` unless `--allow-remote` is set. Remote bind is unauthenticated.
 - Hunt queries are SELECT-only and cannot call readers that open other files. They are not a general SQL sandbox against a hostile analyst.
@@ -55,6 +55,7 @@ tracewright ingest --case lab --input ./exports
 tracewright detect --case lab
 tracewright hunt --case lab --query "SELECT event_time, event_action, user_name, source_ip FROM events_deduped ORDER BY event_time LIMIT 20"
 tracewright report --case lab --format md --output case-report.md
+tracewright report --case lab --format json --output case-report.json --full
 tracewright serve --case lab
 ```
 

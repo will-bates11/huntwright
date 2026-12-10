@@ -6,11 +6,16 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from tracewright.hunt import HuntError, run_hunt
-from tracewright.report import build_report
+from tracewright.report import case_counts, chain_by_id, list_alerts, list_chains, load_ingest
 from tracewright.store import CaseStore
+
+_CHAIN_PAGE = 50
+_ALERT_PAGE = 50
+_GRAPH_ROW = 28
+_GRAPH_MAX = 40
 
 _STATIC = Path(__file__).resolve().parent / "static"
 _FILES = {
@@ -58,26 +63,29 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
             if parsed.path in _FILES:
                 self._static(parsed.path)
                 return
+            query = parse_qs(parsed.query)
             if parsed.path == "/api/summary":
                 self._json({"case": case, **_summary(store)})
                 return
             if parsed.path == "/api/chains":
-                self._json({"chains": _chains(store, full=False)})
+                limit, offset = _page_args(query, _CHAIN_PAGE)
+                chains, total = list_chains(store, limit=limit, offset=offset, include_timeline=False)
+                self._json({"chains": chains, "total": total, "limit": limit, "offset": offset})
                 return
             if parsed.path.startswith("/api/chains/"):
-                chain_id = parsed.path.removeprefix("/api/chains/")
-                found = _chain(store, chain_id)
+                chain_id = unquote(parsed.path.removeprefix("/api/chains/"))
+                found = chain_by_id(store, chain_id)
                 if found is None:
                     self._error(404, "chain not found")
                     return
                 self._json(found)
                 return
             if parsed.path == "/api/alerts":
-                report = build_report(store)
-                self._json({"alerts": report["alert_list"]})
+                limit, offset = _page_args(query, _ALERT_PAGE)
+                alerts, total = list_alerts(store, limit=limit, offset=offset)
+                self._json({"alerts": alerts, "total": total, "limit": limit, "offset": offset})
                 return
             if parsed.path == "/api/graph":
-                query = parse_qs(parsed.query)
                 chain_id = (query.get("chain") or [""])[0]
                 self._json(_graph(store, chain_id))
                 return
@@ -145,64 +153,67 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
     return Handler
 
 
+def _page_args(query: dict[str, list[str]], default_limit: int) -> tuple[int, int]:
+    try:
+        limit = int((query.get("limit") or [str(default_limit)])[0])
+    except (TypeError, ValueError):
+        limit = default_limit
+    try:
+        offset = int((query.get("offset") or ["0"])[0])
+    except (TypeError, ValueError):
+        offset = 0
+    if limit < 1:
+        limit = 1
+    if limit > 500:
+        limit = 500
+    if offset < 0:
+        offset = 0
+    if offset > 10_000_000:
+        offset = 10_000_000
+    return limit, offset
+
+
 def _summary(store: CaseStore) -> dict[str, Any]:
-    report = build_report(store)
-    chains = report["attack_chains"]
-    first_id = chains[0]["chain_id"] if chains else ""
+    store.rebuild_deduped()
+    counts = case_counts(store)
+    selected_rows, _total = list_chains(store, limit=1, offset=0, include_timeline=True)
+    selected = selected_rows[0] if selected_rows else None
     return {
-        "events": report["events"],
-        "deduped_events": report["deduped_events"],
-        "alerts": report["alerts"],
-        "chains": report["chains"],
-        "first_event": report["first_event"],
-        "last_event": report["last_event"],
-        "ingest": report["ingest"],
-        "attack_chains": chains,
-        "alert_list": report["alert_list"],
-        "graph": _graph(store, first_id) if first_id else {"nodes": [], "edges": []},
+        **counts,
+        "ingest": load_ingest(store),
+        "selected": selected,
+        "graph": _graph_for(selected) if selected else {"nodes": [], "edges": []},
     }
 
 
-def _chains(store: CaseStore, full: bool) -> list[dict[str, Any]]:
-    report = build_report(store)
-    chains = report["attack_chains"]
-    if full:
-        return chains
-    slim = []
-    for chain in chains:
-        item = dict(chain)
-        item.pop("timeline", None)
-        slim.append(item)
-    return slim
-
-
-def _chain(store: CaseStore, chain_id: str) -> dict[str, Any] | None:
-    for chain in _chains(store, full=True):
-        if chain.get("chain_id") == chain_id:
-            return chain
-    return None
-
-
 def _graph(store: CaseStore, chain_id: str) -> dict[str, Any]:
-    chain = _chain(store, chain_id) if chain_id else None
+    chain = chain_by_id(store, chain_id) if chain_id else None
+    return _graph_for(chain)
+
+
+def _graph_for(chain: dict[str, Any] | None) -> dict[str, Any]:
     entities = chain.get("entities", []) if chain else []
     nodes = []
+    drawn = 0
     for index, entity in enumerate(entities):
         if not isinstance(entity, dict):
             continue
-        nodes.append(
-            {
-                "id": f"n{index}",
-                "type": entity.get("type"),
-                "label": str(entity.get("value", ""))[:80],
-            }
-        )
+        node: dict[str, Any] = {
+            "id": f"n{index}",
+            "type": entity.get("type"),
+            "label": str(entity.get("value", ""))[:80],
+        }
+        # One row per entity. A second row of labels would sit on the same y.
+        if drawn < _GRAPH_MAX:
+            node["x"] = 28
+            node["y"] = 20 + drawn * _GRAPH_ROW
+            drawn += 1
+        nodes.append(node)
     edges = []
-    # Alerts in the chain already co-mention these entities. Connect each node to the next
-    # of a different type so the graph shows the path without a second heavy query.
-    for left, right in zip(nodes, nodes[1:], strict=False):
+    positioned = [node for node in nodes if "y" in node]
+    for left, right in zip(positioned, positioned[1:], strict=False):
         if left["type"] != right["type"]:
             edges.append({"source": left["id"], "target": right["id"]})
-    if len(nodes) > 2 and not edges:
-        edges.append({"source": nodes[0]["id"], "target": nodes[1]["id"]})
+    if len(positioned) > 2 and not edges:
+        edges.append({"source": positioned[0]["id"], "target": positioned[1]["id"]})
     return {"nodes": nodes, "edges": edges}

@@ -61,7 +61,7 @@ def load_labels(path: Path) -> tuple[list[LabelStep], bool]:
 
 def score_case(store: CaseStore, labels: Path, slack: timedelta = timedelta(minutes=30)) -> dict[str, Any]:
     steps, exhaustive = load_labels(labels)
-    report = build_report(store)
+    report = build_report(store, full=True)
     alerts = report.get("alert_list") or []
     matched: list[dict[str, str]] = []
     missed: list[str] = []

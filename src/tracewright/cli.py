@@ -57,6 +57,11 @@ def main(argv: list[str] | None = None) -> int:
     report.add_argument("--case", required=True)
     report.add_argument("--format", choices=("json", "md"), default="md")
     report.add_argument("--output", required=True)
+    report.add_argument(
+        "--full",
+        action="store_true",
+        help="export every chain and alert; the default report keeps the top chains and alerts",
+    )
 
     serve_parser = sub.add_parser("serve", parents=[pre], allow_abbrev=False, help="open the local investigation UI")
     serve_parser.add_argument("--case", required=True)
@@ -144,7 +149,7 @@ def _hunt(args: argparse.Namespace) -> int:
 
 def _report(args: argparse.Namespace) -> int:
     with _open(args) as store:
-        report = build_report(store)
+        report = build_report(store, full=bool(args.full))
     text = json.dumps(report, indent=2, default=_json_default) if args.format == "json" else render_markdown(report)
     Path(args.output).write_text(text, encoding="utf-8")
     print(f"wrote {args.output}")

@@ -57,14 +57,21 @@ function renderTimeline(chain) {
 
 function renderGraph(graph) {
   const ctx = canvas.getContext("2d");
+  const source = graph.nodes || [];
+  const row = 28;
+  const placed = source
+    .filter((node) => Number.isFinite(node.y))
+    .map((node) => ({
+      ...node,
+      x: Number.isFinite(node.x) ? node.x : 28,
+      y: node.y,
+    }));
+  const height = Math.max(280, 36 + placed.length * row);
+  canvas.width = 880;
+  canvas.height = height;
   const width = canvas.width;
-  const height = canvas.height;
   ctx.clearRect(0, 0, width, height);
-  const nodes = (graph.nodes || []).map((node, index) => ({
-    ...node,
-    x: 80 + ((index * 140) % (width - 120)),
-    y: 50 + (index % 3) * 80,
-  }));
+  const nodes = placed;
   const byId = Object.fromEntries(nodes.map((node) => [node.id, node]));
   ctx.strokeStyle = "#3d516b";
   ctx.lineWidth = 2;
@@ -86,7 +93,7 @@ function renderGraph(graph) {
     ctx.font = "13px sans-serif";
     ctx.fillText(`${node.type}: ${node.label}`, node.x + 12, node.y + 4);
   }
-  entityList.innerHTML = nodes.map((node) => `<li>${node.type}: ${node.label}</li>`).join("");
+  entityList.innerHTML = source.map((node) => `<li>${node.type}: ${node.label}</li>`).join("");
 }
 
 async function selectChain(chainId, button) {
@@ -113,19 +120,69 @@ function fillChains(chains) {
   });
 }
 
+const chainState = { offset: 0, limit: 50, total: 0 };
+const alertState = { offset: 0, limit: 50, total: 0 };
+
+function pageText(state) {
+  if (!state.total) return "0";
+  const start = state.offset + 1;
+  const end = Math.min(state.offset + state.limit, state.total);
+  return `${start}-${end} of ${state.total}`;
+}
+
+async function loadChains() {
+  const payload = await getJson(`/api/chains?limit=${chainState.limit}&offset=${chainState.offset}`);
+  chainState.total = payload.total || 0;
+  fillChains(payload.chains || []);
+  document.querySelector("#chains-page").textContent = pageText(chainState);
+  document.querySelector("#chains-prev").disabled = chainState.offset <= 0;
+  document.querySelector("#chains-next").disabled = chainState.offset + chainState.limit >= chainState.total;
+}
+
+async function loadAlerts() {
+  const payload = await getJson(`/api/alerts?limit=${alertState.limit}&offset=${alertState.offset}`);
+  alertState.total = payload.total || 0;
+  renderAlerts(payload.alerts || []);
+  document.querySelector("#alerts-page").textContent = pageText(alertState);
+  document.querySelector("#alerts-prev").disabled = alertState.offset <= 0;
+  document.querySelector("#alerts-next").disabled = alertState.offset + alertState.limit >= alertState.total;
+}
+
 async function init() {
   const summary = await getJson("/api/summary");
   renderStats(summary);
-  const chains = summary.attack_chains || [];
-  fillChains(chains);
-  if (chains.length) {
-    renderTimeline(chains[0]);
-    const first = chainsEl.querySelector("button");
-    if (first) first.classList.add("active");
+  if (summary.selected) {
+    renderTimeline(summary.selected);
     renderGraph(summary.graph || { nodes: [], edges: [] });
   }
-  renderAlerts(summary.alert_list || []);
+  await loadChains();
+  await loadAlerts();
+  if (summary.selected) {
+    const open = chainsEl.querySelector(`button[data-id="${CSS.escape(summary.selected.chain_id)}"]`);
+    if (open) open.classList.add("active");
+  }
 }
+
+document.querySelector("#chains-prev").addEventListener("click", () => {
+  chainState.offset = Math.max(0, chainState.offset - chainState.limit);
+  loadChains();
+});
+document.querySelector("#chains-next").addEventListener("click", () => {
+  if (chainState.offset + chainState.limit < chainState.total) {
+    chainState.offset += chainState.limit;
+    loadChains();
+  }
+});
+document.querySelector("#alerts-prev").addEventListener("click", () => {
+  alertState.offset = Math.max(0, alertState.offset - alertState.limit);
+  loadAlerts();
+});
+document.querySelector("#alerts-next").addEventListener("click", () => {
+  if (alertState.offset + alertState.limit < alertState.total) {
+    alertState.offset += alertState.limit;
+    loadAlerts();
+  }
+});
 
 document.querySelector("#hunt-form").addEventListener("submit", async (event) => {
   event.preventDefault();

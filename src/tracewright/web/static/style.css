@@ -121,9 +121,18 @@ textarea, button {
 textarea { width: 100%; padding: 8px; }
 button[type="submit"] { margin-top: 8px; padding: 8px 14px; cursor: pointer; }
 
+.pager {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+
+.pager button { padding: 4px 10px; cursor: pointer; }
+
 canvas {
   width: 100%;
-  height: 280px;
+  height: auto;
   background: #101821;
   border-radius: 8px;
 }

@@ -33,6 +33,8 @@ Records are classified from file name and fields into a provider (`sentinel`, `d
 
 `events` is the system of record. Inserts go through the DuckDB appender into a fixed staging table, then a merge that names only schema columns. `events_deduped` collapses a second export of the same activity. A row with a session or correlation id is keyed by the content hash plus that id. A row without one is kept when it comes from the file that holds the most copies of that hash, including repeated requests that share a one-second timestamp. The hash includes the command line, message, process, and file fields, so different endpoint events in the same second stay separate. The source line is not part of the hash. Volume analytics read `events`. See [ADR 0001](adr/0001-storage-duckdb.md) and [ADR 0002](adr/0002-schema-ecs.md).
 
+The UI and the default report list a page of chains and alerts. `tracewright report --full` writes every chain and alert. Entity graph labels are stacked on separate rows so a chain with many entities does not draw them on top of each other.
+
 ## Detect
 
 Sigma rules compile to parameterized SQL. The engine is the in-house subset, and the shipped rules are original. SigmaHQ packs are not part of the tree. Native analytics are SQL plus a small amount of Python for sequence checks. Alerts carry MITRE tactic and technique tags. See [docs/detections.md](detections.md) and [ADR 0003](adr/0003-sigma-engine.md). Secret values are removed before insert ([ADR 0005](adr/0005-security-model.md)).
