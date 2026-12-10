@@ -91,6 +91,7 @@ _IP_KEYS = (
     "clientIP_s",
     "cIP_s",
     "ClientIp_s",
+    "FromIP",
 )
 _USER_KEYS = (
     "UserPrincipalName",
@@ -112,6 +113,7 @@ _TIME_KEYS = (
     "createdDateTime",
     "activityDateTime",
     "CreationDate",
+    "Received",
     "eventTimestamp",
     "time",
     "Time",
@@ -353,6 +355,12 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         verb = _text(view.get("verb"))
         if verb:
             event.event_action = verb
+    if (view.get("SenderAddress") or view.get("Received")) and event.event_category in {"", "other"}:
+        event.event_category = "email"
+        event.log_product = "m365"
+        event.log_service = "messagetrace"
+        if not event.event_action:
+            event.event_action = _text(view.get("Status")) or "message trace"
     if event.event_category == "authentication" and _person_name(
         view.get("ServicePrincipalName", "servicePrincipalName")
     ):
@@ -538,6 +546,9 @@ def _user(view: _View) -> str | None:
     identifier = _person_name(view.get("UserId", "userId"))
     if identifier and "@" in identifier:
         return identifier
+    sender = _person_name(view.get("SenderAddress"))
+    if sender:
+        return sender
     principal = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
     if principal:
         return principal
@@ -575,7 +586,7 @@ def _person_name(value: object) -> str | None:
 
 
 def _targets(view: _View) -> tuple[str | None, str | None]:
-    user = _text(view.get("TargetUserName", "TargetAccount", "TargetAccountUpn", "ObjectId"))
+    user = _text(view.get("TargetUserName", "TargetAccount", "TargetAccountUpn", "RecipientAddress", "ObjectId"))
     resource = _text(view.get("ResourceId", "ResourceDisplayName", "OfficeObjectId", "ObjectName"))
     targets = _as_obj(view.get("TargetResources", "targetResources"))
     if isinstance(targets, list):

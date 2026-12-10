@@ -150,8 +150,18 @@ def _iter_tsv(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadError]
         try:
             text = io.TextIOWrapper(cast(BinaryIO, raw), encoding="utf-8", errors="replace", newline="")
             reader = csv.DictReader(text, delimiter="\t")
+            fieldnames = [name for name in (reader.fieldnames or []) if name]
+            width = len(fieldnames)
             for index, row in enumerate(reader, start=2):
-                yield index, {key: value for key, value in row.items() if key}
+                if row is None:
+                    yield ReadError(index, "truncated")
+                    continue
+                filled = sum(1 for key in fieldnames if row.get(key) not in (None, ""))
+                # A row that lost most of its columns is not a usable record.
+                if width >= 2 and filled * 2 < width:
+                    yield ReadError(index, "truncated")
+                    continue
+                yield index, {key: value for key, value in row.items() if key and value not in (None, "")}
         except (OSError, csv.Error, gzip.BadGzipFile) as exc:
             yield ReadError(1, type(exc).__name__)
 

@@ -450,6 +450,59 @@ def test_slow_spray_key_vault_and_storage_reads(tmp_path: Path) -> None:
     store.close()
 
 
+def test_message_trace_json_and_ual_tsv(tmp_path: Path) -> None:
+    logs = tmp_path / "logs" / "m365-exchange"
+    ual = tmp_path / "logs" / "m365-ual"
+    logs.mkdir(parents=True)
+    ual.mkdir()
+    (logs / "message-trace.json").write_text(
+        json.dumps(
+            [
+                {
+                    "Received": "2026-12-06T19:00:00Z",
+                    "SenderAddress": "sender@example.com",
+                    "RecipientAddress": "recipient@example.com",
+                    "FromIP": "203.0.113.10",
+                    "Status": "Delivered",
+                },
+                {
+                    "Received": "2026-12-06T19:05:00Z",
+                    "SenderAddress": "other@example.com",
+                    "RecipientAddress": "recipient@example.com",
+                    "FromIP": "203.0.113.11",
+                    "Status": "Failed",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    header = "CreationDate\tUserId\tOperation\tClientIP\tWorkload\tRecordType\n"
+    good = "2026-12-06T20:00:00Z\tada@example.com\tNew-InboxRule\t198.51.100.20\tExchange\t1\n"
+    truncated = "2026-12-06T20:01:00Z\tpartial-only\n"
+    (ual / "AuditLog.tsv").write_text(header + good + truncated, encoding="utf-8")
+    (tmp_path / "logs" / "broken.json").write_text("this is not json\n", encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    report = ingest_paths(store, [tmp_path / "logs"])
+    rows = store.execute(
+        """
+        SELECT user_name, source_ip, event_action, event_time IS NOT NULL
+        FROM events
+        WHERE user_name IN ('sender@example.com', 'ada@example.com', 'other@example.com')
+        """
+    ).fetchall()
+    by_user = {row[0]: row for row in rows}
+    assert by_user["sender@example.com"] == ("sender@example.com", "203.0.113.10", "Delivered", True)
+    assert by_user["other@example.com"][1] == "203.0.113.11"
+    assert by_user["ada@example.com"] == ("ada@example.com", "198.51.100.20", "New-InboxRule", True)
+    assert report.malformed >= 1
+    empty = {item["path"]: item for item in report.empty_files}
+    assert "broken.json" in empty
+    assert empty["broken.json"]["reason"] == "malformed"
+    stored_users = {row[0] for row in store.execute("SELECT user_name FROM events").fetchall()}
+    assert "partial-only" not in stored_users
+    store.close()
+
+
 def test_service_principal_signin_after_web_request(tmp_path: Path) -> None:
     logs = tmp_path / "logs"
     logs.mkdir()

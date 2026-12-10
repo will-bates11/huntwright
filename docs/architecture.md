@@ -21,7 +21,7 @@ exports -> reader -> normalizer -> events table
 
 ## Ingest
 
-Readers stream JSONL, NDJSON, gzip, JSON arrays, `{records: [...]}` / `{value: [...]}` wrappers, and TSV. Each record is normalized independently. Failures increment a counter and store the path, line, and error class. The original line is not stored.
+Readers stream JSONL, NDJSON, gzip, JSON arrays, `{records: [...]}` / `{value: [...]}` wrappers, and TSV. Exchange message-trace objects (`Received`, `SenderAddress`, `RecipientAddress`, `FromIP`) and Unified Audit Log TSV columns (`CreationDate`, `UserId`, `Operation`, `ClientIP`) become events. A TSV row that is missing most of its header columns counts as malformed and does not stop the file. A file that stores nothing is listed on the ingest report with a reason. Each record is normalized independently. Failures increment a counter and store the path, line, and error class. The original line is not stored.
 
 Paths under memory-dump, disk-image, triage, or packet-capture directory names are refused before a file is opened.
 

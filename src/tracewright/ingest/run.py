@@ -132,7 +132,17 @@ def _load_file(
     stored += flush()
     seen = stored + malformed + skipped
     if stored == 0 and seen > 0 and len(report.empty_files) < 50:
-        report.empty_files.append({"path": path.name, "records": seen, "malformed": malformed, "skipped": skipped})
+        if malformed and skipped:
+            reason = "malformed_and_skipped"
+        elif malformed:
+            reason = "malformed"
+        elif skipped:
+            reason = "no_timestamp_no_action"
+        else:
+            reason = "unparsed"
+        report.empty_files.append(
+            {"path": path.name, "records": seen, "malformed": malformed, "skipped": skipped, "reason": reason}
+        )
         log.warning("stored no rows from %s (%s records)", path.name, seen)
     return stored, malformed, skipped, providers
 

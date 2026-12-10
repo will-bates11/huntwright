@@ -6,7 +6,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Implemented
 
-- Streaming ingest of Microsoft Sentinel / Log Analytics `.jsonl` and `.jsonl.gz` tables, Defender XDR advanced hunting tables, Entra ID sign-in and directory audit exports, Microsoft 365 Unified Audit Log JSONL and TSV, Azure Activity Log JSON, and Elastic NDJSON (Windows Security, Sysmon, PowerShell, Linux auth, auditd, syslog, IIS, Kubernetes audit, Falco, and other ECS documents in the same files).
+- Streaming ingest of Microsoft Sentinel / Log Analytics `.jsonl` and `.jsonl.gz` tables, Defender XDR advanced hunting tables, Entra ID sign-in and directory audit exports, Microsoft 365 Unified Audit Log JSONL and TSV, Exchange message-trace JSON, Azure Activity Log JSON, and Elastic NDJSON (Windows Security, Sysmon, PowerShell, Linux auth, auditd, syslog, IIS, Kubernetes audit, Falco, and other ECS documents in the same files).
 - Malformed records are counted and reported. A bad line does not stop the run. Record buffers are capped.
 - Memory dumps, disk images, triage collections, and packet captures are refused by path so those trees are not parsed by mistake.
 - Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
