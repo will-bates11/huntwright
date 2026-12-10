@@ -15,6 +15,17 @@ import duckdb
 from tracewright.models import Event
 from tracewright.schema import COLUMN_NAMES, create_events_sql
 
+
+def _sanitize_row(row: tuple[object, ...]) -> tuple[object, ...]:
+    return tuple(_sanitize_value(value) for value in row)
+
+
+def _sanitize_value(value: object) -> object:
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    return value
+
+
 _INSERT = (
     f"INSERT INTO events ({', '.join(COLUMN_NAMES)}) VALUES ({', '.join('?' for _ in COLUMN_NAMES)}) "
     "ON CONFLICT (event_id) DO NOTHING"
@@ -92,18 +103,53 @@ class CaseStore:
         )
 
     def insert_events(self, events: Iterable[Event], batch_size: int = 4000) -> int:
+        self._ensure_stage()
         batch: list[tuple[object, ...]] = []
         written = 0
         for event in events:
             batch.append(event.as_tuple())
             if len(batch) >= batch_size:
-                self.con.executemany(_INSERT, batch)
-                written += len(batch)
+                written += self._insert_batch(batch)
                 batch.clear()
         if batch:
-            self.con.executemany(_INSERT, batch)
-            written += len(batch)
+            written += self._insert_batch(batch)
         return written
+
+    def _ensure_stage(self) -> None:
+        self.con.execute("CREATE TEMP TABLE IF NOT EXISTS _tw_event_stage AS SELECT * FROM events WHERE false")
+
+    def _event_count(self) -> int:
+        row = self.con.execute("SELECT count(*) FROM events").fetchone()
+        return 0 if row is None else int(row[0])
+
+    def _insert_batch(self, batch: list[tuple[object, ...]]) -> int:
+        """Load a batch through the appender, then merge with a fixed statement.
+
+        The merge SQL names only columns from the schema constant. Row values are bound
+        by the appender, never interpolated. A batch that DuckDB cannot encode (for
+        example a lone surrogate) is sanitized and retried, then falls back to
+        executemany if the appender still rejects it.
+        """
+        before = self._event_count()
+        try:
+            self._stage_and_merge(batch)
+        except (duckdb.Error, UnicodeError):
+            safe = [_sanitize_row(row) for row in batch]
+            try:
+                self._stage_and_merge(safe)
+            except (duckdb.Error, UnicodeError):
+                self.con.executemany(_INSERT, safe)
+        return self._event_count() - before
+
+    def _stage_and_merge(self, batch: Sequence[tuple[object, ...]]) -> None:
+        self.con.execute("DELETE FROM _tw_event_stage")
+        appender = self.con.appender("_tw_event_stage")
+        appender.append_rows(list(batch))
+        appender.flush()
+        columns = ", ".join(COLUMN_NAMES)
+        self.con.execute(
+            f"INSERT INTO events ({columns}) SELECT {columns} FROM _tw_event_stage ON CONFLICT (event_id) DO NOTHING"
+        )
 
     def delete_source(self, src_file: str) -> None:
         self.con.execute("DELETE FROM events WHERE src_file = ?", [src_file])
