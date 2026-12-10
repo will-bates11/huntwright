@@ -9,9 +9,9 @@ Supported:
 - `logsource.product`, `logsource.service`, `logsource.category`
 - Selections as field maps or keyword lists
 - Condition tokens `and`, `or`, `not`, parentheses, `1 of <pattern>`, `all of <pattern>`, and `them`
-- Modifiers `contains`, `startswith`, `endswith`, `re`, `all`, `gt`, `gte`, `lt`, `lte`, `cidr` (IPv4)
+- Modifiers `contains`, `startswith`, `endswith`, `re`, `all`, `gt`, `gte`, `lt`, `lte`, `cidr` (IPv4 and IPv6)
 
-String comparison is case-insensitive. Values are bound as parameters. Field names must be in the schema map. `timeframe` is rejected and the rule is skipped. Sigma hits are split when the gap between events for the same user, address, and host is longer than 15 minutes, so one alert does not cover a multi-day span.
+String comparison is case-insensitive. Values are bound as parameters. Field names must be in the schema map. `timeframe` is accepted only with a condition of the form `selection | count() > N` (also `>=`, `<`, `<=`). The count is a tumbling `time_bucket` over that duration, grouped by user, address, and host. Any other `timeframe` or aggregation fails that rule and is skipped. Sigma hits that are not counts are split when the gap between events for the same user, address, and host is longer than 15 minutes, so one alert does not cover a multi-day span.
 
 Ordinary `.aspx` and `.php` paths are not suspicious. The web rule looks for command, traversal, injection, and `shell.aspx` markers.
 

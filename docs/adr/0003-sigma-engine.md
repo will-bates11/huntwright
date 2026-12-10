@@ -13,7 +13,7 @@ Ship an original matcher for a documented subset of Sigma YAML: boolean conditio
 
 SigmaHQ content is not vendored, and it will not be vendored. Those rules are published under the Detection Rule License, which is not an OSI licence, and that licence is not accepted for this repository. There is no reviewed SigmaHQ snapshot and no plan to add one. Operators can still pass their own rules to `tracewright detect --rules` when those rules fit this subset. Rules copied from SigmaHQ are not part of the project.
 
-Rules that use `timeframe` or an unknown field fail that rule and are listed in the detect report. The rest of the run continues. pySigma (LGPL-2.1) is not a dependency.
+An unknown field fails that rule and is listed in the detect report. The rest of the run continues. A `timeframe` is compiled only when the condition is one selection and `count()`. Other aggregations fail that rule the same way. pySigma (LGPL-2.1) is not a dependency.
 
 ## Options
 
@@ -23,7 +23,7 @@ Rules that use `timeframe` or an unknown field fail that rule and are listed in 
 
 ## Consequences
 
-Some community rules will not load. Aggregation rules are a native-analytic problem, not a Sigma `timeframe`, until the subset grows. IPv6 CIDR is not implemented.
+Some community rules will not load. `timeframe` with `count()` and IPv6 CIDR are in the subset. Correlation rules and other aggregations are not. Those still fail the individual rule.
 
 ## Confirmation
 

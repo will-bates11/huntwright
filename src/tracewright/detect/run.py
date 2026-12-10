@@ -93,6 +93,8 @@ def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, lis
 
 
 def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
+    if rule.timeframe is not None:
+        return _sigma_count_hits(store, rule)
     sql = f"""
         WITH hits AS (
             SELECT
@@ -180,6 +182,69 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
                 evidence_ids=[event_id] if event_id else [],
                 source="sigma",
                 entity_key=str(entity_key),
+            )
+        )
+    return found
+
+
+def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
+    op = rule.count_op
+    if op not in {">", ">=", "<", "<="} or rule.count_value is None or rule.timeframe is None:
+        raise RuleFailureError(rule.title, "bad count")
+    sql = f"""
+        SELECT
+            coalesce(user_name, '') AS user_name,
+            coalesce(source_ip, '') AS source_ip,
+            coalesce(host_name, '') AS host_name,
+            min(event_time) AS t0,
+            max(event_time) AS t1,
+            count(*) AS n,
+            any_value(target_user_name) AS target_user,
+            any_value(target_resource) AS target_resource,
+            arg_min(event_id, event_time) AS event_id
+        FROM events_deduped
+        WHERE {rule.where_sql}
+          AND event_time IS NOT NULL
+        GROUP BY 1, 2, 3, time_bucket(?::INTERVAL, event_time)
+        HAVING count(*) {op} ?
+        ORDER BY t0
+        LIMIT 500
+    """
+    try:
+        rows = store.execute(sql, [*rule.params, rule.timeframe, rule.count_value]).fetchall()
+    except Exception as exc:
+        raise RuleFailureError(rule.title, type(exc).__name__) from exc
+    found: list[StoredAlert] = []
+    for user_name, source_ip, host, t0, t1, count, target_user, target_resource, event_id in rows:
+        start = _as_dt(t0)
+        entity_key = "|".join(
+            [
+                user_name or "",
+                source_ip or "",
+                host or "",
+                start.strftime("%Y-%m-%dT%H:%M:%S.%f") if start else "",
+            ]
+        )
+        found.append(
+            _alert(
+                analytic_id=f"sigma:{rule.rule_id}",
+                title=rule.title,
+                severity=rule.level,
+                start=start,
+                end=_as_dt(t1),
+                description=rule.description or rule.title,
+                tactics=rule.tactics,
+                techniques=rule.techniques,
+                entities=entities_for(
+                    user=user_name or None,
+                    ip=source_ip or None,
+                    host=host,
+                    resource=target_resource or target_user,
+                ),
+                evidence_count=int(count),
+                evidence_ids=[event_id] if event_id else [],
+                source="sigma",
+                entity_key=entity_key,
             )
         )
     return found

@@ -2,8 +2,9 @@
 
 This is an original implementation of a practical subset: selections, keyword lists,
 boolean conditions, and the modifiers contains, startswith, endswith, re, all, gt,
-gte, lt, lte, and cidr (IPv4). It exists so Tracewright can ship Apache-2.0 rules
-without a copyleft Sigma engine. Aggregation timeframes are rejected with a rule error.
+gte, lt, lte, and cidr (IPv4 and IPv6). It exists so Tracewright can ship Apache-2.0
+rules without a copyleft Sigma engine. A timeframe is accepted only as a count() over one
+selection. Any other aggregation is rejected with a rule error.
 """
 
 from __future__ import annotations
@@ -17,6 +18,14 @@ from typing import Any
 import yaml
 
 from tracewright.schema import FIELD_MAP, INT_COLUMNS, KEYWORD_COLUMNS
+
+_COUNT = re.compile(
+    r"^(?P<sel>[A-Za-z_][A-Za-z0-9_]*)\s*\|\s*count\(\s*\)\s*(?P<op>>=|<=|>|<)\s*(?P<n>\d+)\s*$",
+    re.IGNORECASE,
+)
+_TIMEFRAME = re.compile(r"^(?P<n>\d+)\s*(?P<unit>[smhd])$", re.IGNORECASE)
+_COUNT_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<="}
+_TIMEFRAME_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 _TACTIC = {
     "attack.reconnaissance": "reconnaissance",
@@ -51,6 +60,11 @@ class CompiledRule:
     where_sql: str
     params: list[Any]
     path: str
+    # Set together when the rule is `selection | count() > N` inside a timeframe.
+    # timeframe is an interval literal built from a parsed integer, never raw rule text.
+    timeframe: str | None = None
+    count_op: str | None = None
+    count_value: int | None = None
 
 
 @dataclass
@@ -106,25 +120,49 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
     detection = raw.get("detection")
     if not isinstance(detection, dict) or "condition" not in detection:
         raise RuleError(f"{title}: detection.condition is required")
-    if "timeframe" in detection:
-        raise RuleError(f"{title}: timeframe aggregation is not supported")
     selections = {key: value for key, value in detection.items() if key not in {"condition", "timeframe"}}
     if not selections:
         raise RuleError(f"{title}: no selections")
+    condition = str(detection["condition"]).strip()
+    count = _COUNT.fullmatch(condition)
+    timeframe = _timeframe_interval(title, detection.get("timeframe")) if "timeframe" in detection else None
+    if timeframe is not None and count is None:
+        raise RuleError(f"{title}: timeframe requires one selection and count()")
+    if count is not None and timeframe is None:
+        raise RuleError(f"{title}: count() requires a timeframe")
+    tactics, techniques = _tags(raw.get("tags") or [])
+    level = _level(raw.get("level"))
+    if count is not None and timeframe is not None:
+        sel_name = count.group("sel")
+        if sel_name not in selections:
+            raise RuleError(f"{title}: unknown selection {sel_name}")
+        sql, params = _selection_sql(sel_name, selections[sel_name])
+        count_value = int(count.group("n"))
+        if count_value > 1_000_000:
+            raise RuleError(f"{title}: count threshold is too large")
+        source_sql, source_params = _logsource_sql(raw.get("logsource") or {})
+        where = f"({source_sql}) AND ({sql})" if source_sql else sql
+        return CompiledRule(
+            rule_id=str(raw.get("id") or title),
+            title=title,
+            level=level,
+            description=str(raw.get("description") or "").strip(),
+            tactics=tactics,
+            techniques=techniques,
+            where_sql=where,
+            params=[*source_params, *params],
+            path=source,
+            timeframe=timeframe,
+            count_op=_COUNT_OPS[count.group("op")],
+            count_value=count_value,
+        )
     fragments: dict[str, tuple[str, list[Any]]] = {}
     for name, body in selections.items():
         fragments[name] = _selection_sql(name, body)
-    condition = str(detection["condition"])
     tree = _parse_condition(condition, list(selections))
     sql, params = _emit(tree, fragments)
     source_sql, source_params = _logsource_sql(raw.get("logsource") or {})
     where = f"({source_sql}) AND ({sql})" if source_sql else sql
-    tactics, techniques = _tags(raw.get("tags") or [])
-    level = str(raw.get("level") or "medium").lower()
-    if level not in {"critical", "high", "medium", "low", "informational"}:
-        level = "medium"
-    if level == "informational":
-        level = "info"
     return CompiledRule(
         rule_id=str(raw.get("id") or title),
         title=title,
@@ -136,6 +174,28 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
         params=[*source_params, *params],
         path=source,
     )
+
+
+def _level(value: object) -> str:
+    level = str(value or "medium").lower()
+    if level not in {"critical", "high", "medium", "low", "informational"}:
+        level = "medium"
+    if level == "informational":
+        return "info"
+    return level
+
+
+def _timeframe_interval(title: str, value: object) -> str:
+    if not isinstance(value, str):
+        raise RuleError(f"{title}: timeframe must be a duration such as 5m")
+    match = _TIMEFRAME.fullmatch(value.strip())
+    if match is None:
+        raise RuleError(f"{title}: timeframe must be a duration such as 5m")
+    amount = int(match.group("n"))
+    if amount < 1 or amount > 100_000:
+        raise RuleError(f"{title}: timeframe is out of range")
+    seconds = amount * _TIMEFRAME_UNIT[match.group("unit").lower()]
+    return f"{seconds} seconds"
 
 
 def _tags(tags: object) -> tuple[list[str], list[str]]:
@@ -241,14 +301,9 @@ def _predicate(column: str, match: str, value: object) -> tuple[str, list[Any]]:
         _compile_regex(pattern)
         return f"regexp_matches(coalesce({column}, ''), ?)", [pattern]
     if match == "cidr":
-        start, end = _cidr_bounds(str(value))
-        expr = (
-            f"(try_cast(split_part({column}, '.', 1) AS BIGINT) * 16777216 + "
-            f"try_cast(split_part({column}, '.', 2) AS BIGINT) * 65536 + "
-            f"try_cast(split_part({column}, '.', 3) AS BIGINT) * 256 + "
-            f"try_cast(split_part({column}, '.', 4) AS BIGINT)) BETWEEN ? AND ?"
-        )
-        return expr, [start, end]
+        network = _cidr_network(str(value))
+        # try_cast rejects a bad address as NULL, so one bad row does not fail the query.
+        return f"try_cast({column} AS INET) <<= try_cast(? AS INET)", [network]
     if match in {"gt", "gte", "lt", "lte"}:
         op = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[match]
         number = _number(value)
@@ -284,14 +339,12 @@ def _number(value: object) -> float:
         raise RuleError(f"not a number: {value!r}") from exc
 
 
-def _cidr_bounds(cidr: str) -> tuple[int, int]:
+def _cidr_network(cidr: str) -> str:
     try:
         network = ipaddress.ip_network(cidr, strict=False)
     except ValueError as exc:
         raise RuleError(f"bad cidr {cidr}") from exc
-    if network.version != 4:
-        raise RuleError("only IPv4 CIDR is supported")
-    return int(network.network_address), int(network.broadcast_address)
+    return str(network)
 
 
 def _compile_regex(pattern: str) -> None:

@@ -20,10 +20,9 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Planned
 
-- Full Sigma modifier and aggregation parity, including correlation rules and `timeframe`.
+- Full Sigma modifier and aggregation parity, including correlation rules. `timeframe` with `count()` is implemented. Other aggregations are not.
 - OCSF export alongside the ECS-aligned store.
 - Inventory snapshots (users, roles, Conditional Access, resource graphs) as a baseline, not as events.
-- IPv6 CIDR matching.
 - A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
 
 ## Limitations
