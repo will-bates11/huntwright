@@ -31,7 +31,7 @@ Records are classified from file name and fields into a provider (`sentinel`, `d
 
 ## Store
 
-`events` is the system of record. `events_deduped` keeps one row per content hash so overlapping exports do not each produce an alert. The hash uses the timestamp truncated to a second plus the action, actor, address, host, URL, and outcome. Volume analytics read `events` so repeated requests in the same second are not collapsed. See [ADR 0001](adr/0001-storage-duckdb.md) and [ADR 0002](adr/0002-schema-ecs.md).
+`events` is the system of record. Inserts go through the DuckDB appender into a fixed staging table, then a merge that names only schema columns. `events_deduped` keeps one row per content hash so two exports of the same activity do not each produce an alert. The hash includes the command line, message, process, and file fields, so different endpoint events in the same second stay separate. Volume analytics read `events`. See [ADR 0001](adr/0001-storage-duckdb.md) and [ADR 0002](adr/0002-schema-ecs.md).
 
 ## Detect
 
@@ -39,7 +39,7 @@ Sigma rules compile to parameterized SQL. The engine is the in-house subset, and
 
 ## Correlate
 
-Alerts that share a user, host, address, session, or token fingerprint, and whose times fall within eight hours, are unioned into a chain. Entity values that appear on more than 40 alerts are not used as links. The chain timeline is the member alerts in time order, with tactics in first-seen order.
+Alerts that share a user, host, address, session, or token fingerprint, and whose times fall within eight hours, are unioned into a chain. A chain is not allowed to span more than twelve hours, and a single alert is not listed as a chain. Entity values that appear on more than 40 alerts are not used as links. The chain timeline is the member alerts in time order, with tactics in first-seen order.
 
 ## Interfaces
 
