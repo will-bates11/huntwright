@@ -122,6 +122,11 @@ _TIME_KEYS = (
 def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
     if not isinstance(record, dict):
         return None
+    # Elasticsearch search hits wrap the ECS document. A field named _source without
+    # hit metadata is left alone.
+    source = record.get("_source")
+    if isinstance(source, dict) and ("_index" in record or "_id" in record):
+        record = source
     merged = _unwrap_audit(record)
     if _is_elastic(merged, path):
         event = _from_elastic(merged, path)
@@ -214,6 +219,7 @@ def _from_elastic(record: dict[str, Any], path: Path) -> Event:
     )
     if event.http_status and event.event_category == "web" and event.event_outcome == "unknown":
         event.event_outcome = "success" if event.http_status < 400 else "failure"
+    _apply_vendor_shapes(event, record)
     return event
 
 
@@ -500,31 +506,61 @@ def _user(view: _View) -> str | None:
         app_obj = initiated.get("app")
         user = user_obj if isinstance(user_obj, dict) else {}
         app = app_obj if isinstance(app_obj, dict) else {}
-        found = _text(user.get("userPrincipalName") or app.get("displayName") or app.get("servicePrincipalName"))
+        found = _person_name(user.get("userPrincipalName") or app.get("displayName") or app.get("servicePrincipalName"))
         if found:
             return found
-    value = _text(
-        view.get(
-            "UserPrincipalName",
-            "userPrincipalName",
-            "AccountUpn",
-            "AccountName",
-            "UserDisplayName",
-            "Identity",
-            "Caller",
-            "SubjectUserName",
-            "Account",
-        )
-    )
-    if value and value.lower() not in {"not available", "unknown"}:
-        return value
-    identifier = _text(view.get("UserId", "userId"))
+    caller = _person_name(view.get("Caller", "caller"))
+    if caller:
+        return caller
+    identity = _person_name(view.get("identity", "Identity"))
+    if identity:
+        return identity
+    for key in (
+        "UserPrincipalName",
+        "userPrincipalName",
+        "AccountUpn",
+        "AccountName",
+        "UserDisplayName",
+        "SubjectUserName",
+        "Account",
+    ):
+        found = _person_name(view.get(key))
+        if found and found.lower() not in {"not available", "unknown"}:
+            return found
+    identifier = _person_name(view.get("UserId", "userId"))
     if identifier and "@" in identifier:
         return identifier
     nested = _as_obj(view.get("user"))
     if isinstance(nested, dict):
-        return _text(nested.get("username") or nested.get("userPrincipalName"))
+        return _person_name(nested.get("username") or nested.get("userPrincipalName"))
+    if isinstance(nested, list) and len(nested) == 1:
+        return _person_name(nested[0])
     return None
+
+
+def _person_name(value: object) -> str | None:
+    """A display name or principal. Dicts and multi-value lists are not stored as names."""
+    value = _as_obj(value)
+    if isinstance(value, list):
+        if len(value) == 1:
+            return _person_name(value[0])
+        return None
+    if isinstance(value, dict):
+        claims = value.get("claims")
+        if isinstance(claims, dict):
+            for key in ("upn", "unique_name", "preferred_username", "name"):
+                found = _person_name(claims.get(key))
+                if found:
+                    return found
+        for key in ("userPrincipalName", "displayName", "username", "name"):
+            found = _person_name(value.get(key))
+            if found:
+                return found
+        return None
+    text = _text(value, 200)
+    if not text or text[0] in "{[":
+        return None
+    return text
 
 
 def _targets(view: _View) -> tuple[str | None, str | None]:
@@ -688,6 +724,104 @@ def _ecs(record: dict[str, Any], dotted: str) -> Any:
         return current
     flat = record.get(dotted)
     return flat if flat not in (None, "") else None
+
+
+def _apply_vendor_shapes(event: Event, record: dict[str, Any]) -> None:
+    """Fill columns from vendor objects that are not already ECS."""
+    audit = _nested_dict(record, "k8s", "audit")
+    if audit is not None:
+        event.log_product = "k8s"
+        event.log_service = "audit"
+        if event.event_category in {"", "other"}:
+            event.event_category = "iam"
+        verb = _text(audit.get("verb"))
+        if verb:
+            event.event_action = verb
+        user = audit.get("user")
+        if isinstance(user, dict):
+            name = _person_name(user.get("username"))
+            if name:
+                event.user_name = name
+        address = _ip(audit.get("sourceIPs"))
+        if address:
+            event.source_ip = address
+        uri = _text(audit.get("requestURI"), 1500)
+        if uri:
+            event.url_path = uri
+        ref = audit.get("objectRef")
+        if isinstance(ref, dict):
+            parts = [
+                _text(ref.get("namespace")) or "",
+                _text(ref.get("resource")) or "",
+                _text(ref.get("name")) or "",
+            ]
+            target = "/".join(part for part in parts if part)
+            if target:
+                event.target_resource = target
+        status = audit.get("responseStatus")
+        if isinstance(status, dict):
+            code = _port(status.get("code"))
+            if code is not None:
+                event.http_status = code
+    graph = _nested_dict(record, "azure", "graphactivitylogs")
+    if graph is not None:
+        event.log_product = "azure"
+        event.log_service = "graph"
+        event.event_category = "cloud"
+        method = _text(graph.get("request_method"))
+        if method:
+            event.http_method = method.upper()
+        address = _ip(graph.get("ipaddress"))
+        if address:
+            event.source_ip = address
+        uri = _text(graph.get("request_uri"), 1500)
+        if uri:
+            event.url_path = uri
+        code = _port(graph.get("response_status_code"))
+        if code is not None:
+            event.http_status = code
+        if method and uri:
+            event.event_action = f"{method.upper()} {uri}"[:300]
+        app_id = _text(graph.get("app_id"))
+        if app_id:
+            event.service_name = app_id
+    directory = _nested_dict(record, "azure", "auditlogs")
+    if directory is not None:
+        event.log_product = "entra"
+        event.log_service = "auditlogs"
+        if event.event_category in {"", "other"}:
+            event.event_category = "iam"
+        initiated = directory.get("InitiatedBy") or directory.get("initiatedBy")
+        if isinstance(initiated, dict):
+            user_obj = initiated.get("user")
+            app_obj = initiated.get("app")
+            actor = user_obj if isinstance(user_obj, dict) else {}
+            app = app_obj if isinstance(app_obj, dict) else {}
+            name = _person_name(
+                actor.get("userPrincipalName") or app.get("displayName") or app.get("servicePrincipalName")
+            )
+            if name:
+                event.user_name = name
+            address = _ip(actor.get("ipAddress") or app.get("ipAddress"))
+            if address:
+                event.source_ip = address
+        identity = _person_name(directory.get("Identity") or directory.get("identity"))
+        if identity and not event.user_name:
+            event.user_name = identity
+        resource = _text(directory.get("Resource") or directory.get("resource"), 300)
+        if resource and not event.target_resource:
+            event.target_resource = resource
+
+
+def _nested_dict(record: dict[str, Any], *path: str) -> dict[str, Any] | None:
+    current: object = record
+    for part in path:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(part)
+    if isinstance(current, dict):
+        return current
+    return None
 
 
 def _ecs_category(value: object) -> str | None:

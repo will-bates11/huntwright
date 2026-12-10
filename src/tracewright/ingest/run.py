@@ -28,6 +28,8 @@ class IngestReport:
     skipped_files: list[dict[str, str]] = field(default_factory=list)
     errors: list[dict[str, object]] = field(default_factory=list)
     by_provider: dict[str, int] = field(default_factory=dict)
+    skip_reasons: dict[str, int] = field(default_factory=dict)
+    empty_files: list[dict[str, object]] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(
@@ -42,6 +44,8 @@ class IngestReport:
                 "skipped_files": self.skipped_files[:200],
                 "errors": self.errors[:200],
                 "by_provider": self.by_provider,
+                "skip_reasons": self.skip_reasons,
+                "empty_files": self.empty_files[:50],
             },
             indent=2,
         )
@@ -119,12 +123,17 @@ def _load_file(
             continue
         if event is None:
             skipped += 1
+            report.skip_reasons["no_timestamp_no_action"] = report.skip_reasons.get("no_timestamp_no_action", 0) + 1
             continue
         providers[event.event_provider] = providers.get(event.event_provider, 0) + 1
         batch.append(event)
         if len(batch) >= 4000:
             stored += flush()
     stored += flush()
+    seen = stored + malformed + skipped
+    if stored == 0 and seen > 0 and len(report.empty_files) < 50:
+        report.empty_files.append({"path": path.name, "records": seen, "malformed": malformed, "skipped": skipped})
+        log.warning("stored no rows from %s (%s records)", path.name, seen)
     return stored, malformed, skipped, providers
 
 
