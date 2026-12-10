@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tracewright.files import PathRefusal, iter_log_files
+from tracewright.ingest.inventory import load_inventory_files
 from tracewright.ingest.normalize import normalize
 from tracewright.ingest.read import ReadError, iter_records
 from tracewright.models import Event
@@ -30,6 +31,9 @@ class IngestReport:
     by_provider: dict[str, int] = field(default_factory=dict)
     skip_reasons: dict[str, int] = field(default_factory=dict)
     empty_files: list[dict[str, object]] = field(default_factory=list)
+    inventory_files: int = 0
+    inventory_stored: int = 0
+    inventory_unrecognized: int = 0
 
     def to_json(self) -> str:
         return json.dumps(
@@ -46,6 +50,9 @@ class IngestReport:
                 "by_provider": self.by_provider,
                 "skip_reasons": self.skip_reasons,
                 "empty_files": self.empty_files[:50],
+                "inventory_files": self.inventory_files,
+                "inventory_stored": self.inventory_stored,
+                "inventory_unrecognized": self.inventory_unrecognized,
             },
             indent=2,
         )
@@ -54,11 +61,17 @@ class IngestReport:
 def ingest_paths(store: CaseStore, inputs: list[Path], *, limit_errors: int = 50) -> IngestReport:
     report = IngestReport()
     try:
-        files, skipped = iter_log_files(inputs)
+        files, skipped, inventory = iter_log_files(inputs)
     except PathRefusal:
         raise
     report.skipped_files = [{"path": path, "reason": reason} for path, reason in skipped]
-    report.files_seen = len(files) + len(skipped)
+    report.files_seen = len(files) + len(skipped) + len(inventory)
+    if inventory:
+        stored, unrecognized, malformed = load_inventory_files(store, inventory)
+        report.inventory_files = len(inventory)
+        report.inventory_stored = stored
+        report.inventory_unrecognized = unrecognized
+        report.malformed += malformed
     for path in files:
         try:
             stored, malformed, skipped_records, provider_counts = _load_file(store, path, report, limit_errors)

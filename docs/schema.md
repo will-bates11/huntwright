@@ -57,6 +57,18 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | | src_line | Line or element number |
 | | extra | Small JSON object of non-secret scalars |
 
+## Inventory
+
+Snapshots are stored beside events. They are not a timeline.
+
+| Table | Key | Contents |
+| --- | --- | --- |
+| inventory_principals | object_id | User, group, service principal, or mailbox. `privileged` is true when a stored role assignment grants a privileged role. |
+| inventory_roles | object_id | Role assignment or directory role, the role name, and up to 200 member ids. |
+| inventory_applications | object_id | Application id and display name. |
+
+A record that matches none of those shapes is counted and not stored. Re-ingesting a snapshot file replaces the rows from that file.
+
 ## Deduped rows
 
 `events` keeps every ingested row. `events_deduped` is rebuilt for detection.

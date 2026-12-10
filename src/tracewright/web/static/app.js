@@ -91,9 +91,15 @@ function renderGraph(graph) {
     ctx.fill();
     ctx.fillStyle = "#e8eef6";
     ctx.font = "13px sans-serif";
-    ctx.fillText(`${node.type}: ${node.label}`, node.x + 12, node.y + 4);
+    const marker = node.privileged ? " (privileged)" : "";
+    ctx.fillText(`${node.type}: ${node.label}${marker}`, node.x + 12, node.y + 4);
   }
-  entityList.innerHTML = source.map((node) => `<li>${node.type}: ${node.label}</li>`).join("");
+  entityList.innerHTML = source
+    .map((node) => {
+      const marker = node.privileged ? " (privileged in snapshot)" : "";
+      return `<li>${node.type}: ${node.label}${marker}</li>`;
+    })
+    .join("");
 }
 
 async function selectChain(chainId, button) {

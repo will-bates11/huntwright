@@ -28,6 +28,7 @@ from tracewright.detect.native import (
     web_spray_sql,
 )
 from tracewright.detect.sigma import CompiledRule, load_rules
+from tracewright.ingest.inventory import annotate_alerts
 from tracewright.models import Entity
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
@@ -78,6 +79,7 @@ def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, lis
     native = _native_hits(store)
     report.native_alerts = len(native)
     alerts.extend(native)
+    annotate_alerts(store, alerts)
     _insert_alerts(store, alerts)
     chains = build_chains(alerts)
     rows = chain_rows(chains)
@@ -172,11 +174,14 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
                 description=description,
                 tactics=rule.tactics,
                 techniques=rule.techniques,
-                entities=entities_for(
-                    user=user_name or None,
-                    ip=source_ip or None,
-                    host=host,
-                    resource=target_resource or target_user,
+                entities=_with_target(
+                    entities_for(
+                        user=user_name or None,
+                        ip=source_ip or None,
+                        host=host,
+                        resource=target_resource or target_user,
+                    ),
+                    target_user,
                 ),
                 evidence_count=int(count),
                 evidence_ids=[event_id] if event_id else [],
@@ -235,11 +240,14 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
                 description=rule.description or rule.title,
                 tactics=rule.tactics,
                 techniques=rule.techniques,
-                entities=entities_for(
-                    user=user_name or None,
-                    ip=source_ip or None,
-                    host=host,
-                    resource=target_resource or target_user,
+                entities=_with_target(
+                    entities_for(
+                        user=user_name or None,
+                        ip=source_ip or None,
+                        host=host,
+                        resource=target_resource or target_user,
+                    ),
+                    target_user,
                 ),
                 evidence_count=int(count),
                 evidence_ids=[event_id] if event_id else [],
@@ -574,6 +582,18 @@ def _simple_count(
             )
         )
     return found
+
+
+def _with_target(entities: list[Entity], target_user: object) -> list[Entity]:
+    """Keep the principal a role change applied to, as well as the actor."""
+    if not target_user:
+        return entities
+    value = str(target_user).strip()
+    if not value:
+        return entities
+    if any(entity.type == "user" and entity.value.lower() == value.lower() for entity in entities):
+        return entities
+    return [*entities, Entity("user", value[:200])]
 
 
 def _alert(

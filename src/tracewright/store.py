@@ -148,6 +148,43 @@ class CaseStore:
             )
             """
         )
+        # Snapshots are not events. They are replaced per source file on ingest.
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory_principals (
+                object_id VARCHAR PRIMARY KEY,
+                display_name VARCHAR,
+                user_principal_name VARCHAR,
+                object_type VARCHAR,
+                privileged BOOLEAN,
+                snapshot_time TIMESTAMP,
+                src_file VARCHAR
+            )
+            """
+        )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory_roles (
+                object_id VARCHAR PRIMARY KEY,
+                display_name VARCHAR,
+                privileged BOOLEAN,
+                member_ids VARCHAR,
+                snapshot_time TIMESTAMP,
+                src_file VARCHAR
+            )
+            """
+        )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory_applications (
+                object_id VARCHAR PRIMARY KEY,
+                display_name VARCHAR,
+                app_id VARCHAR,
+                snapshot_time TIMESTAMP,
+                src_file VARCHAR
+            )
+            """
+        )
 
     def insert_events(self, events: Iterable[Event], batch_size: int = 4000) -> int:
         self._ensure_stage()

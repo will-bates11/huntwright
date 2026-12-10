@@ -33,9 +33,11 @@ def test_forbidden_tree_and_inventory(tmp_path: Path) -> None:
     snapshot.mkdir(parents=True)
     (snapshot / "users.jsonl").write_text("{}\n", encoding="utf-8")
     (parent / "SigninLogs.jsonl").write_text("{}\n", encoding="utf-8")
-    files, skipped = iter_log_files([parent])
+    files, skipped, inventory = iter_log_files([parent])
     assert any(path.name == "SigninLogs.jsonl" for path in files)
-    assert any(reason == "inventory_snapshot" for _path, reason in skipped)
+    assert any(path.name == "users.jsonl" for path in inventory)
+    assert not any(path.name == "users.jsonl" for path in files)
+    assert not any("users.jsonl" in path for path, _reason in skipped)
 
 
 def test_download_allowlist(tmp_path: Path) -> None:

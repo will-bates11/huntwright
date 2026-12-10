@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from tracewright.hunt import HuntError, run_hunt
+from tracewright.ingest.inventory import privileged_names
 from tracewright.report import case_counts, chain_by_id, list_alerts, list_chains, load_ingest
 from tracewright.store import CaseStore
 
@@ -182,16 +183,16 @@ def _summary(store: CaseStore) -> dict[str, Any]:
         **counts,
         "ingest": load_ingest(store),
         "selected": selected,
-        "graph": _graph_for(selected) if selected else {"nodes": [], "edges": []},
+        "graph": _graph_for(store, selected) if selected else {"nodes": [], "edges": []},
     }
 
 
 def _graph(store: CaseStore, chain_id: str) -> dict[str, Any]:
     chain = chain_by_id(store, chain_id) if chain_id else None
-    return _graph_for(chain)
+    return _graph_for(store, chain)
 
 
-def _graph_for(chain: dict[str, Any] | None) -> dict[str, Any]:
+def _graph_for(store: CaseStore, chain: dict[str, Any] | None) -> dict[str, Any]:
     entities = chain.get("entities", []) if chain else []
     nodes = []
     drawn = 0
@@ -216,4 +217,8 @@ def _graph_for(chain: dict[str, Any] | None) -> dict[str, Any]:
             edges.append({"source": left["id"], "target": right["id"]})
     if len(positioned) > 2 and not edges:
         edges.append({"source": positioned[0]["id"], "target": positioned[1]["id"]})
+    known = privileged_names(store)
+    for node in nodes:
+        label = str(node.get("label") or "").strip().lower()
+        node["privileged"] = bool(label) and label in known
     return {"nodes": nodes, "edges": edges}

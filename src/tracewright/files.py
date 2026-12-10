@@ -104,10 +104,11 @@ def case_db_path(case: str, root: Path) -> Path:
     return directory / "case.duckdb"
 
 
-def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]]]:
-    """Return files to read and (path, reason) skips. Raise if an input root is forbidden."""
+def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]], list[Path]]:
+    """Return event files, skips, and inventory snapshots. Raise if an input root is forbidden."""
     files: list[Path] = []
     skipped: list[tuple[str, str]] = []
+    inventory: list[Path] = []
     seen: set[Path] = set()
 
     def consider(path: Path) -> None:
@@ -126,7 +127,13 @@ def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]
                     skipped.append((str(child), "forbidden_tree"))
                     continue
                 if is_inventory(child):
-                    skipped.append((str(child), "inventory_snapshot"))
+                    if is_log_file(child):
+                        resolved_child = child.resolve()
+                        if resolved_child not in seen:
+                            seen.add(resolved_child)
+                            inventory.append(child)
+                    else:
+                        skipped.append((str(child), "inventory_snapshot"))
                     continue
                 if is_log_file(child):
                     resolved_child = child.resolve()
@@ -142,7 +149,11 @@ def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]
             skipped.append((str(path), "missing"))
             return
         if is_inventory(path):
-            skipped.append((str(path), "inventory_snapshot"))
+            if is_log_file(path):
+                seen.add(resolved)
+                inventory.append(path)
+            else:
+                skipped.append((str(path), "inventory_snapshot"))
             return
         if not is_log_file(path):
             skipped.append((str(path), "unsupported_type"))
@@ -152,4 +163,4 @@ def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]
 
     for item in inputs:
         consider(item)
-    return files, skipped
+    return files, skipped, inventory

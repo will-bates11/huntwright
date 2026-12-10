@@ -10,6 +10,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - Malformed records are counted and reported. A bad line does not stop the run. Record buffers are capped.
 - Memory dumps, disk images, triage collections, and packet captures are refused by path so those trees are not parsed by mistake.
 - Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
+- Directory snapshots under `entra-mizan-state`, `azure-state`, and `mailboxes.json` load into inventory tables (principals, roles, applications). They are not events. A role-assignment alert notes when the target was already privileged in that snapshot.
 - A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus original rules shipped in `src/tracewright/rules/sigma/`. SigmaHQ rules are not included. See [ADR 0003](docs/adr/0003-sigma-engine.md).
 - Native analytics for machine-speed cadence, web and account sprays, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, and web activity followed by a cloud privilege change.
 - Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques.
@@ -22,7 +23,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 - Full Sigma modifier and aggregation parity, including correlation rules. `timeframe` with `count()` is implemented. Other aggregations are not.
 - OCSF export alongside the ECS-aligned store.
-- Inventory snapshots (users, roles, Conditional Access, resource graphs) as a baseline, not as events.
+- Conditional Access policies and resource-graph documents as inventory. Records that are not principals, roles, or applications are counted and not stored.
 - A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
 
 ## Limitations
@@ -33,7 +34,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - A case file cannot be used to recover a password, token, or cookie. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)).
 - Two exports of the same action collapse in `events_deduped`. Two different script blocks do not. Identical requests inside the richer file do not collapse just because they share a second.
 - The default report and the UI show a page of chains and alerts. `tracewright report --full` writes every chain and alert.
-- State snapshots under paths such as `entra-mizan-state` and `azure-state` are skipped. `mailboxes.json` is skipped as inventory.
+- Inventory records that are not a principal, a role assignment, or an application are counted and not stored. A role keeps at most 200 member ids.
 - The web UI has no authentication. It binds to `127.0.0.1` unless `--allow-remote` is set. Remote bind is unauthenticated.
 - Hunt queries are SELECT-only and cannot call readers that open other files. They are not a general SQL sandbox against a hostile analyst.
 - Redaction is pattern based. An unusual secret format can be missed, and a non-secret string can be masked.
