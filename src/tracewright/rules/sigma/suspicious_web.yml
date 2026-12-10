@@ -1,0 +1,23 @@
+title: Suspicious web request
+id: tw-suspicious-web
+description: A web request contains command, traversal, or injection markers.
+status: stable
+logsource:
+  product: web
+detection:
+  selection:
+    url.path|contains:
+      - "../"
+      - "..%2f"
+      - "cmd.exe"
+      - "powershell"
+      - "/bin/sh"
+      - "union select"
+      - "' or "
+      - "<script"
+      - ".aspx"
+  condition: selection
+level: high
+tags:
+  - attack.initial_access
+  - attack.t1190

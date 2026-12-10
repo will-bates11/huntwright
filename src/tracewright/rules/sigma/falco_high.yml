@@ -1,0 +1,17 @@
+title: Falco high severity alert
+id: tw-falco-high
+description: Falco reported a high or critical priority event.
+status: stable
+logsource:
+  product: falco
+  service: events
+detection:
+  selection:
+    event.severity:
+      - high
+      - critical
+  condition: selection
+level: high
+tags:
+  - attack.execution
+  - attack.t1204

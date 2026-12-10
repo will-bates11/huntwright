@@ -1,0 +1,95 @@
+# Tracewright
+
+Tracewright is a local tool for detecting and investigating intrusions in Azure, Entra ID, and Microsoft 365. It is aimed at defenders who already have log exports, including activity that looks like an automated or agent-driven operator: machine-speed request cadence, scripted tool chains, rapid credential reuse, and a path from a web foothold to a cloud role assignment.
+
+It is not tied to one tenant or one sample dataset. Point it at your own exports.
+
+## Implemented
+
+- Streaming ingest of Microsoft Sentinel / Log Analytics `.jsonl` and `.jsonl.gz` tables, Defender XDR advanced hunting tables, Entra ID sign-in and directory audit exports, Microsoft 365 Unified Audit Log JSONL and TSV, Azure Activity Log JSON, and Elastic NDJSON (Windows Security, Sysmon, PowerShell, Linux auth, auditd, syslog, IIS, Kubernetes audit, Falco, and other ECS documents in the same files).
+- Malformed records are counted and reported. A bad line does not stop the run. Record buffers are capped.
+- Memory dumps, disk images, triage collections, and packet captures are refused by path so those trees are not parsed by mistake.
+- Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
+- A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus the rules shipped in `src/tracewright/rules/sigma/`.
+- Native analytics for machine-speed cadence, web and account sprays, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, and web activity followed by a cloud privilege change.
+- Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques.
+- CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, `download-artex`.
+- A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
+- JSON and Markdown reports. Secret-shaped values are redacted before storage and again on export. Redaction markers show the type and original character span, not the value.
+- An evaluation scorer for a documented label file. It runs without labels and scores when labels are supplied.
+
+## Planned
+
+- Full Sigma modifier and aggregation parity, including correlation rules and `timeframe`.
+- A reviewed import path for third-party rule packs. SigmaHQ rules use the Detection Rule License, which is not an OSI licence, so they are not vendored.
+- OCSF export alongside the ECS-aligned store.
+- Inventory snapshots (users, roles, Conditional Access, resource graphs) as a baseline, not as events.
+- Optional encrypted retention of secret values for an investigation that must pivot on the raw token.
+- IPv6 CIDR matching.
+- A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
+
+## Limitations
+
+- Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check.
+- Ingesting both a Sentinel export and an Elastic export of the same activity stores both copies. Volume analytics (cadence and sprays) count every stored row. Other analytics collapse rows that share a content hash at one-second resolution, which also collapses identical repeated requests inside the same second when no request id is present.
+- The Sigma runner matches the normalized columns, not the original vendor field names.
+- State snapshots under paths such as `entra-mizan-state` and `azure-state` are skipped. `mailboxes.json` is skipped as inventory.
+- The web UI has no authentication. It binds to `127.0.0.1` unless `--allow-remote` is set. Remote bind is unauthenticated.
+- Hunt queries are SELECT-only and cannot call readers that open other files. They are not a general SQL sandbox against a hostile analyst.
+- Redaction is pattern based. An unusual secret format can be missed, and a non-secret string can be masked.
+
+## Install
+
+Python 3.12 or newer.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Quick start
+
+```bash
+tracewright ingest --case lab --input ./exports
+tracewright detect --case lab
+tracewright hunt --case lab --query "SELECT event_time, event_action, user_name, source_ip FROM events_deduped ORDER BY event_time LIMIT 20"
+tracewright report --case lab --format md --output case-report.md
+tracewright serve --case lab
+```
+
+The UI listens on `http://127.0.0.1:8765/`. Cases are stored under `./cases/`, which is gitignored.
+
+## Dataset
+
+AIR-DS-2026-001 is optional and gated. The downloader refuses every tree except Azure Logs and ELK Logs, and it will not place the token on the command line.
+
+```bash
+export HF_TOKEN=...   # account that has accepted the dataset terms
+python scripts/download_artex.py --dest data/artex --i-accept-cc-by-nc
+tracewright ingest --case artex --input data/artex
+```
+
+`data/` is gitignored. Do not commit dataset files, excerpts, or derived records. The corpus is CC BY-NC 4.0. Credit and the evaluation notes are in [docs/evaluation/artex.md](docs/evaluation/artex.md).
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Event schema](docs/schema.md)
+- [Detections](docs/detections.md)
+- [Evaluation labels](docs/evaluation/labels.md)
+- [ADRs](docs/adr/)
+- [Contributing](CONTRIBUTING.md)
+- [Security](SECURITY.md)
+
+## Development
+
+```bash
+bash scripts/check.sh
+```
+
+The script runs formatting, lint, type checking, tests, and `pip-audit`. CI runs the same script.
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE).

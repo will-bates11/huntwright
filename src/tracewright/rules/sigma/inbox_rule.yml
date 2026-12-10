@@ -1,0 +1,16 @@
+title: Mailbox inbox rule changed
+id: tw-inbox-rule
+description: An inbox rule was created or updated.
+status: stable
+logsource:
+  product: m365
+detection:
+  selection:
+    event.action|contains:
+      - New-InboxRule
+      - Set-InboxRule
+  condition: selection
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1564.008

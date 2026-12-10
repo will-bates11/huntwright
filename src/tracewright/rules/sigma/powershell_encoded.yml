@@ -1,0 +1,18 @@
+title: Encoded PowerShell command
+id: tw-powershell-encoded
+description: A PowerShell command line uses an encoded payload.
+status: stable
+logsource:
+  product: windows
+  service: powershell
+detection:
+  selection:
+    process.command_line|contains:
+      - " -enc"
+      - " -encodedcommand"
+      - "FromBase64String"
+  condition: selection
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.001

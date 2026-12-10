@@ -1,0 +1,50 @@
+# Architecture
+
+Tracewright is a single-process pipeline. A case is a directory with one DuckDB file.
+
+```
+exports -> reader -> normalizer -> events table
+                                      |
+                                      v
+                              events_deduped
+                                      |
+                    sigma SQL + native SQL
+                                      |
+                                      v
+                                 alerts
+                                      |
+                                      v
+                              entity chains
+                                      |
+                    CLI report / loopback UI / eval
+```
+
+## Ingest
+
+Readers stream JSONL, NDJSON, gzip, JSON arrays, `{records: [...]}` / `{value: [...]}` wrappers, and TSV. Each record is normalized independently. Failures increment a counter and store the path, line, and error class. The original line is not stored.
+
+Paths under memory-dump, disk-image, triage, or packet-capture directory names are refused before a file is opened.
+
+## Normalize
+
+Records are classified from file name and fields into a provider (`sentinel`, `defender`, `entra`, `ual`, `azure_activity`, `elastic`) and a Sigma log source (`log_product`, `log_service`). Vendor-specific objects such as Entra `initiatedBy`, Activity Log `operationName`, Kubernetes `objectRef`, and nested ECS documents are flattened into the common columns.
+
+## Store
+
+`events` is the system of record. `events_deduped` keeps one row per content hash so overlapping exports do not each produce an alert. The hash uses the timestamp truncated to a second plus the action, actor, address, host, URL, and outcome. Volume analytics read `events` so repeated requests in the same second are not collapsed. See [ADR 0001](adr/0001-storage-duckdb.md) and [ADR 0002](adr/0002-schema-ecs.md).
+
+## Detect
+
+Sigma rules compile to parameterized SQL. Native analytics are SQL plus a small amount of Python for sequence checks. Alerts carry MITRE tactic and technique tags. See [docs/detections.md](detections.md) and [ADR 0003](adr/0003-sigma-engine.md).
+
+## Correlate
+
+Alerts that share a user, host, address, session, or token fingerprint, and whose times fall within eight hours, are unioned into a chain. Entity values that appear on more than 40 alerts are not used as links. The chain timeline is the member alerts in time order, with tactics in first-seen order.
+
+## Interfaces
+
+The CLI opens the case, runs one command, and exits. `serve` binds a small HTTP server. Static files are a fixed map. The hunt endpoint requires the header `X-Tracewright-Client: local` and reads the request body before it decides, so a keep-alive connection cannot desynchronize. See [ADR 0005](adr/0005-security-model.md).
+
+## Evaluate
+
+`tracewright eval` writes an unlabelled summary, or scores a `tracewright.eval.v1` label file. Scoring is technique overlap with a time slack, optional entity overlap, and a tactic-order score against the best chain.

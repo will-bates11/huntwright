@@ -1,0 +1,15 @@
+title: Azure RBAC role assignment written
+id: tw-azure-role-assignment
+description: A control-plane role assignment was created or updated.
+status: stable
+logsource:
+  product: azure
+  service: activitylogs
+detection:
+  selection:
+    event.action|contains: roleAssignments/write
+  condition: selection
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.t1098.003

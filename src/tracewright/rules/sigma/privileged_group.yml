@@ -1,0 +1,24 @@
+title: Member added to a privileged Windows group
+id: tw-privileged-group
+description: A security event records a new member of a privileged group.
+status: stable
+logsource:
+  product: windows
+  service: security
+detection:
+  selection_event:
+    event.code:
+      - "4732"
+      - "4728"
+      - "4756"
+  selection_group:
+    target.resource|contains:
+      - Administrators
+      - Domain Admins
+      - Enterprise Admins
+      - Schema Admins
+  condition: selection_event and selection_group
+level: high
+tags:
+  - attack.persistence
+  - attack.t1098

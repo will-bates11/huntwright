@@ -1,0 +1,197 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+from tracewright import __version__
+from tracewright.corpus import CorpusError, assert_destination, download
+from tracewright.detect.run import packaged_rules_dir, run_detections
+from tracewright.evaluate import score_case
+from tracewright.files import PathRefusal, case_db_path
+from tracewright.hunt import HuntError, run_hunt
+from tracewright.ingest.run import ingest_paths
+from tracewright.report import build_report, render_markdown
+from tracewright.store import CaseStore
+from tracewright.timeutil import parse_time
+from tracewright.web.server import serve
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # Accept --case-dir before or after the subcommand.
+    pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    pre.add_argument("--case-dir", default="cases", help="directory that holds case databases")
+    pre_args, remaining = pre.parse_known_args(raw)
+    parser = argparse.ArgumentParser(
+        prog="tracewright",
+        allow_abbrev=False,
+        description=(
+            "Investigate Azure, Entra ID, and Microsoft 365 intrusions. "
+            "--case-dir may appear before or after the command."
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"tracewright {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    ingest = sub.add_parser("ingest", parents=[pre], allow_abbrev=False, help="normalize log exports into a case")
+    ingest.add_argument("--case", required=True)
+    ingest.add_argument("--input", action="append", required=True, dest="inputs")
+
+    detect = sub.add_parser("detect", parents=[pre], allow_abbrev=False, help="run Sigma rules and native analytics")
+    detect.add_argument("--case", required=True)
+    detect.add_argument("--rules", default="")
+
+    hunt = sub.add_parser("hunt", parents=[pre], allow_abbrev=False, help="run a read-only SQL query")
+    hunt.add_argument("--case", required=True)
+    hunt.add_argument("--query", required=True)
+    hunt.add_argument("--limit", type=int, default=100)
+
+    report = sub.add_parser(
+        "report", parents=[pre], allow_abbrev=False, help="write a redacted JSON or Markdown report"
+    )
+    report.add_argument("--case", required=True)
+    report.add_argument("--format", choices=("json", "md"), default="md")
+    report.add_argument("--output", required=True)
+
+    serve_parser = sub.add_parser("serve", parents=[pre], allow_abbrev=False, help="open the local investigation UI")
+    serve_parser.add_argument("--case", required=True)
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=int, default=8765)
+    serve_parser.add_argument("--allow-remote", action="store_true")
+
+    evaluate = sub.add_parser(
+        "eval", parents=[pre], allow_abbrev=False, help="score alerts against a label file when one exists"
+    )
+    evaluate.add_argument("--case", required=True)
+    evaluate.add_argument("--labels", default="")
+    evaluate.add_argument("--output", default="")
+
+    fetch = sub.add_parser(
+        "download-artex", parents=[pre], allow_abbrev=False, help="download the AIR-DS-2026-001 log trees"
+    )
+    fetch.add_argument("--dest", required=True)
+    fetch.add_argument("--only", choices=("all", "azure", "elk"), default="all")
+    fetch.add_argument("--i-accept-cc-by-nc", action="store_true")
+
+    args = parser.parse_args(remaining)
+    args.case_dir = pre_args.case_dir
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    try:
+        if args.command == "ingest":
+            return _ingest(args)
+        if args.command == "detect":
+            return _detect(args)
+        if args.command == "hunt":
+            return _hunt(args)
+        if args.command == "report":
+            return _report(args)
+        if args.command == "serve":
+            return _serve(args)
+        if args.command == "eval":
+            return _eval(args)
+        if args.command == "download-artex":
+            return _download(args)
+    except (HuntError, PathRefusal, CorpusError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 2
+
+
+def _open(args: argparse.Namespace) -> CaseStore:
+    path = case_db_path(args.case, Path(args.case_dir))
+    return CaseStore(path)
+
+
+def _ingest(args: argparse.Namespace) -> int:
+    inputs = [Path(item) for item in args.inputs]
+    with _open(args) as store:
+        report = ingest_paths(store, inputs)
+    print(report.to_json())
+    return 0
+
+
+def _detect(args: argparse.Namespace) -> int:
+    rules = Path(args.rules) if args.rules else packaged_rules_dir()
+    with _open(args) as store:
+        report, _alerts = run_detections(store, rules)
+    print(
+        json.dumps(
+            {
+                "rules_loaded": report.rules_loaded,
+                "rule_errors": report.rule_errors,
+                "alerts": report.alerts,
+                "sigma_alerts": report.sigma_alerts,
+                "native_alerts": report.native_alerts,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _hunt(args: argparse.Namespace) -> int:
+    with _open(args) as store:
+        store.rebuild_deduped()
+        result = run_hunt(store, args.query, args.limit)
+    print(json.dumps(result, indent=2, default=_json_default))
+    return 0
+
+
+def _report(args: argparse.Namespace) -> int:
+    with _open(args) as store:
+        report = build_report(store)
+    text = json.dumps(report, indent=2, default=_json_default) if args.format == "json" else render_markdown(report)
+    Path(args.output).write_text(text, encoding="utf-8")
+    print(f"wrote {args.output}")
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    with _open(args) as store:
+        store.rebuild_deduped()
+        serve(store, args.case, args.host, args.port, allow_remote=args.allow_remote)
+    return 0
+
+
+def _eval(args: argparse.Namespace) -> int:
+    with _open(args) as store:
+        if not args.labels:
+            report = build_report(store)
+            payload = {
+                "mode": "unlabelled",
+                "alerts": report["alerts"],
+                "chains": report["chains"],
+                "note": "No label file was provided. Pass --labels when a tracewright.eval.v1 file exists.",
+            }
+        else:
+            payload = score_case(store, Path(args.labels))
+            payload["mode"] = "labelled"
+    text = json.dumps(payload, indent=2, default=_json_default)
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+    print(text)
+    return 0
+
+
+def _download(args: argparse.Namespace) -> int:
+    dest = Path(args.dest)
+    repo_root = Path.cwd()
+    if (repo_root / ".git").is_dir():
+        assert_destination(dest, repo_root)
+    else:
+        assert_destination(dest, None)
+    download(dest, args.only, accept_terms=args.i_accept_cc_by_nc)
+    print(f"downloaded into {dest}")
+    return 0
+
+
+def _json_default(value: object) -> str:
+    parsed = parse_time(value)
+    if parsed is not None and not isinstance(value, str):
+        return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(value)

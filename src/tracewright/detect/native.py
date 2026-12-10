@@ -1,0 +1,349 @@
+"""Detections aimed at agent-speed and cloud-control-plane intrusion patterns.
+
+Thresholds are heuristics. They are documented in docs/detections.md and will both
+miss slow operators and fire on legitimate automation.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from tracewright.models import Entity, stable_id
+
+# Shared SQL fragments. Column names are fixed; values are not interpolated from logs.
+_SUSPICIOUS_WEB = """
+(
+  lower(coalesce(url_path, '')) LIKE '%../%'
+  OR lower(coalesce(url_path, '')) LIKE '%..%2f%'
+  OR lower(coalesce(url_path, '')) LIKE '%cmd.exe%'
+  OR lower(coalesce(url_path, '')) LIKE '%powershell%'
+  OR lower(coalesce(url_path, '')) LIKE '%/bin/sh%'
+  OR lower(coalesce(url_path, '')) LIKE '%union select%'
+  OR lower(coalesce(url_path, '')) LIKE '%'' or %'
+  OR lower(coalesce(url_path, '')) LIKE '%<script%'
+  OR lower(coalesce(url_path, '')) LIKE '%.aspx%'
+  OR lower(coalesce(url_path, '')) LIKE '%.php%'
+  OR lower(coalesce(event_action, '')) LIKE '%webshell%'
+)
+"""
+
+_PRIV = """
+(
+  lower(coalesce(event_action, '')) LIKE '%add member to role%'
+  OR lower(coalesce(event_action, '')) LIKE '%roleassignments/write%'
+  OR lower(coalesce(event_action, '')) LIKE '%runcommand%'
+  OR lower(coalesce(event_action, '')) LIKE '%run command%'
+  OR lower(coalesce(target_resource, '')) LIKE '%global administrator%'
+  OR lower(coalesce(target_resource, '')) LIKE '%privileged role administrator%'
+  OR lower(coalesce(target_resource, '')) LIKE '%privileged authentication administrator%'
+  OR lower(coalesce(url_path, '')) LIKE '%/directoryroles/%'
+  OR lower(coalesce(url_path, '')) LIKE '%/rolemanagement/directory%'
+)
+"""
+
+_CRED = """
+(
+  lower(coalesce(url_path, '')) LIKE '%/secrets%'
+  OR lower(coalesce(event_action, '')) LIKE '%secret%'
+  OR lower(coalesce(event_action, '')) LIKE '%credential%'
+  OR lower(coalesce(event_action, '')) LIKE '%password%'
+  OR lower(coalesce(process_command_line, '')) LIKE '%lsass%'
+  OR lower(coalesce(target_resource, '')) LIKE '%key vault%'
+  OR lower(coalesce(url_path, '')) LIKE '%/security/informationprotection%'
+)
+"""
+
+_CLASS = f"""
+CASE
+  WHEN event_category = 'web' AND {_SUSPICIOUS_WEB} THEN 'foothold'
+  WHEN {_PRIV} THEN 'priv_esc'
+  WHEN {_CRED} THEN 'credential'
+  WHEN lower(coalesce(url_path, '')) LIKE '%/users%'
+    OR lower(coalesce(url_path, '')) LIKE '%/groups%'
+    OR lower(coalesce(event_action, '')) LIKE '%list users%' THEN 'recon'
+  WHEN lower(coalesce(process_command_line, '')) LIKE '% -enc%'
+    OR lower(coalesce(process_command_line, '')) LIKE '%encodedcommand%'
+    OR lower(coalesce(process_command_line, '')) LIKE '%frombase64string%'
+    OR lower(coalesce(parent_process_name, '')) IN ('w3wp.exe', 'httpd', 'nginx', 'php-cgi')
+      AND process_command_line IS NOT NULL THEN 'execution'
+  WHEN lower(coalesce(event_action, '')) LIKE '%inboxrule%'
+    OR lower(coalesce(event_action, '')) LIKE '%add service principal credentials%'
+    OR lower(coalesce(event_action, '')) LIKE '%certificates and secrets%' THEN 'persistence'
+  WHEN event_category = 'email' THEN 'collection'
+  ELSE NULL
+END
+"""
+
+
+def cadence_sql() -> str:
+    return """
+    WITH base AS (
+        SELECT source_ip AS entity, event_time
+        FROM events
+        WHERE source_ip IS NOT NULL AND source_ip <> ''
+          AND event_category IN ('web', 'authentication', 'iam', 'cloud')
+          AND log_service NOT IN ('dns', 'heartbeat', 'metrics', 'syslog', 'flow')
+    ),
+    uniq AS (
+        SELECT entity, event_time FROM base GROUP BY 1, 2
+    ),
+    gaps AS (
+        SELECT entity, event_time,
+               date_diff(
+                   'millisecond',
+                   lag(event_time) OVER (PARTITION BY entity ORDER BY event_time),
+                   event_time
+               ) AS gap_ms
+        FROM uniq
+    )
+    SELECT entity,
+           time_bucket(INTERVAL '1 minute', event_time) AS bucket,
+           count(*) AS n_times,
+           min(event_time) AS t0,
+           max(event_time) AS t1,
+           median(CASE WHEN gap_ms IS NOT NULL THEN gap_ms END) AS med_gap
+    FROM gaps
+    GROUP BY 1, 2
+    HAVING count(*) >= 12
+       AND date_diff('second', min(event_time), max(event_time)) BETWEEN 5 AND 60
+       AND median(CASE WHEN gap_ms IS NOT NULL THEN gap_ms END) BETWEEN 0 AND 1200
+    """
+
+
+def web_spray_sql() -> str:
+    return """
+    SELECT source_ip AS entity,
+           count(*) AS n,
+           min(event_time) AS t0,
+           max(event_time) AS t1
+    FROM events
+    WHERE event_category = 'web'
+      AND source_ip IS NOT NULL AND source_ip <> ''
+      AND (
+        lower(coalesce(url_path, '')) LIKE '%login%'
+        OR lower(coalesce(url_path, '')) LIKE '%signin%'
+        OR lower(coalesce(url_path, '')) LIKE '%oauth%'
+        OR lower(coalesce(url_path, '')) LIKE '%wp-login%'
+      )
+    GROUP BY 1
+    HAVING count(*) >= 30
+       AND date_diff('minute', min(event_time), max(event_time)) <= 10
+    """
+
+
+def auth_spray_sql() -> str:
+    return """
+    SELECT source_ip AS entity,
+           count(*) AS n,
+           count(DISTINCT user_name) AS users,
+           min(event_time) AS t0,
+           max(event_time) AS t1
+    FROM events
+    WHERE event_category = 'authentication'
+      AND event_outcome = 'failure'
+      AND source_ip IS NOT NULL AND source_ip <> ''
+    GROUP BY 1
+    HAVING count(*) >= 20
+       AND date_diff('minute', min(event_time), max(event_time)) <= 15
+    """
+
+
+def credential_burst_sql() -> str:
+    return f"""
+    SELECT coalesce(nullif(user_name, ''), source_ip) AS entity,
+           count(*) AS n,
+           min(event_time) AS t0,
+           max(event_time) AS t1,
+           any_value(source_ip) AS source_ip,
+           any_value(user_name) AS user_name
+    FROM events_deduped
+    WHERE {_CRED}
+      AND coalesce(nullif(user_name, ''), source_ip) IS NOT NULL
+    GROUP BY 1
+    HAVING count(*) >= 8
+       AND date_diff('minute', min(event_time), max(event_time)) <= 15
+    """
+
+
+def token_reuse_sql() -> str:
+    return """
+    SELECT token_hash AS entity,
+           count(DISTINCT source_ip) AS ips,
+           min(event_time) AS t0,
+           max(event_time) AS t1,
+           any_value(user_name) AS user_name
+    FROM events_deduped
+    WHERE token_hash IS NOT NULL AND token_hash <> ''
+      AND source_ip IS NOT NULL AND source_ip <> ''
+    GROUP BY 1
+    HAVING count(DISTINCT source_ip) >= 2
+       AND date_diff('hour', min(event_time), max(event_time)) <= 6
+    """
+
+
+def graph_sql() -> str:
+    return """
+    SELECT coalesce(nullif(user_name, ''), nullif(source_ip, ''), 'unknown') AS entity,
+           count(*) AS n,
+           min(event_time) AS t0,
+           max(event_time) AS t1,
+           any_value(user_name) AS user_name,
+           any_value(source_ip) AS source_ip,
+           any_value(url_path) AS url_path,
+           any_value(event_id) AS event_id
+    FROM events_deduped
+    WHERE log_service = 'graph'
+      AND (
+        lower(coalesce(url_path, '')) LIKE '%/directoryroles%'
+        OR lower(coalesce(url_path, '')) LIKE '%/rolemanagement/%'
+        OR lower(coalesce(url_path, '')) LIKE '%oauth2permissiongrant%'
+        OR lower(coalesce(url_path, '')) LIKE '%/approleassignments%'
+        OR lower(coalesce(url_path, '')) LIKE '%addpassword%'
+        OR lower(coalesce(event_action, '')) LIKE '%directory role%'
+      )
+      AND upper(coalesce(http_method, '')) IN ('POST', 'PATCH', 'PUT', 'DELETE', '')
+    GROUP BY 1
+    """
+
+
+def foothold_sql() -> str:
+    return f"""
+    WITH web AS (
+        SELECT source_ip,
+               min(event_time) AS t0,
+               max(event_time) AS t1,
+               count(*) AS n
+        FROM events_deduped
+        WHERE event_category = 'web'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND ({_SUSPICIOUS_WEB} OR lower(coalesce(url_path, '')) LIKE '%login%')
+        GROUP BY 1
+    ),
+    auth AS (
+        SELECT user_name, source_ip, min(event_time) AS t
+        FROM events_deduped
+        WHERE event_category = 'authentication'
+          AND event_outcome = 'success'
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND source_ip IS NOT NULL AND source_ip <> ''
+        GROUP BY 1, 2
+    ),
+    priv AS (
+        SELECT event_id, event_time, user_name, source_ip, event_action, target_resource
+        FROM events_deduped
+        WHERE {_PRIV}
+          AND event_outcome IN ('success', 'unknown')
+    )
+    SELECT DISTINCT
+        priv.event_id,
+        priv.event_time,
+        priv.user_name,
+        priv.source_ip AS priv_ip,
+        priv.event_action,
+        priv.target_resource,
+        web.source_ip AS web_ip,
+        web.t0 AS web_t0
+    FROM priv
+    JOIN web ON priv.event_time >= web.t0
+            AND priv.event_time <= web.t1 + INTERVAL '12 hours'
+    LEFT JOIN auth ON auth.user_name = priv.user_name AND auth.source_ip = web.source_ip
+    WHERE priv.source_ip = web.source_ip
+       OR (auth.user_name IS NOT NULL AND auth.t <= priv.event_time)
+    """
+
+
+def chain_sql() -> str:
+    return f"""
+    WITH marked AS (
+        SELECT
+            coalesce(nullif(user_name, ''), nullif(source_ip, ''), host_name) AS entity,
+            event_time,
+            {_CLASS} AS class
+        FROM events_deduped
+    ),
+    kept AS (
+        SELECT * FROM marked WHERE entity IS NOT NULL AND class IS NOT NULL
+    ),
+    ordered AS (
+        SELECT entity, event_time, class,
+               CASE
+                   WHEN date_diff(
+                       'minute',
+                       lag(event_time) OVER (PARTITION BY entity ORDER BY event_time),
+                       event_time
+                   ) > 45 OR lag(event_time) OVER (PARTITION BY entity ORDER BY event_time) IS NULL
+                   THEN 1 ELSE 0
+               END AS new_session
+        FROM kept
+    ),
+    sess AS (
+        SELECT entity, event_time, class,
+               sum(new_session) OVER (PARTITION BY entity ORDER BY event_time) AS sess_id
+        FROM ordered
+    ),
+    firsts AS (
+        SELECT entity, sess_id, class, min(event_time) AS t0, max(event_time) AS t1
+        FROM sess
+        GROUP BY 1, 2, 3
+    )
+    SELECT entity, sess_id,
+           string_agg(class, '>' ORDER BY t0) AS seq,
+           min(t0) AS t0,
+           max(t1) AS t1,
+           count(*) AS classes
+    FROM firsts
+    GROUP BY 1, 2
+    HAVING count(*) >= 2
+    """
+
+
+def vendor_sql() -> str:
+    return """
+    SELECT event_id, event_time, rule_name, message, severity, user_name, source_ip, host_name,
+           event_dataset, mitre
+    FROM events_deduped
+    WHERE event_kind = 'alert'
+    """
+
+
+def interesting_sequence(sequence: str) -> bool:
+    parts = [part for part in sequence.split(">") if part]
+    if "foothold" in parts and "priv_esc" in parts and parts.index("foothold") < parts.index("priv_esc"):
+        return True
+    if {"recon", "credential", "priv_esc"}.issubset(parts):
+        return parts.index("recon") < parts.index("credential") < parts.index("priv_esc")
+    if "credential" in parts and "priv_esc" in parts and parts.index("credential") < parts.index("priv_esc"):
+        return True
+    if "foothold" in parts and "credential" in parts and parts.index("foothold") < parts.index("credential"):
+        return True
+    return False
+
+
+def entities_for(**values: str | None) -> list[Entity]:
+    found: list[Entity] = []
+    seen: set[tuple[str, str]] = set()
+    mapping = {
+        "user": values.get("user"),
+        "ip": values.get("ip"),
+        "host": values.get("host"),
+        "session": values.get("session"),
+        "token": values.get("token"),
+        "resource": values.get("resource"),
+    }
+    for kind, value in mapping.items():
+        if not value:
+            continue
+        cleaned = value.strip()
+        if not cleaned or cleaned.lower() in {"-", "unknown", "not available", "system"}:
+            continue
+        key = (kind, cleaned.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(Entity(kind, cleaned[:200]))
+    return found
+
+
+def make_alert_id(analytic: str, entity: str, when: datetime | None) -> str:
+    stamp = when.strftime("%Y-%m-%dT%H:%M:%S") if when else ""
+    return stable_id(analytic, entity, stamp)

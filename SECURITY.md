@@ -1,0 +1,24 @@
+# Security
+
+## Reporting
+
+Report vulnerabilities privately to william.bates11@outlook.com. Please include the version, the command you ran, and the impact. Do not include live secrets from a case file in the report. A redacted marker or a description of the field is enough.
+
+## Model
+
+Tracewright is a local investigation tool. The person who can read the case file and the process can see the investigation.
+
+- The UI binds to loopback unless `--allow-remote` is passed. Remote mode has no authentication and should not be exposed beyond a trusted network.
+- Hunt accepts one `SELECT` or `WITH` statement. Writes and readers that open other files are rejected.
+- Ingest refuses paths whose components are memory dumps, disk images, triage collections, or packet captures.
+- Secret-shaped values (JWTs, bearer tokens, password assignments, cookies, SAS signatures, private key banners, cloud access keys) are replaced before they are written to DuckDB. Reports and API responses are redacted again.
+- A short SHA-256 prefix of a redacted value is kept so the same secret can be correlated. The value itself is not stored.
+- Logs from this process record file names, counts, and exception class names. They do not record record bodies.
+
+## Case files
+
+A case database is sensitive even after redaction: it contains account names, addresses, and actions. Treat `cases/` like evidence. Do not commit it.
+
+## Dependencies
+
+Runtime dependencies are DuckDB, orjson, and PyYAML. `bash scripts/check.sh` runs `pip-audit`. Do not disable that check to make a build pass.

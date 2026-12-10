@@ -1,0 +1,31 @@
+# ADR 0005: Redact before storage, loopback UI
+
+Status: Accepted, owner decision
+Date: 2026-12-10
+
+## Context
+
+Exports contain passwords, tokens, cookies, and session material. An investigation tool can keep those values so an analyst can pivot, or it can drop them so a stolen case file is less useful to an attacker. The UI is a local viewer, not a multi-user service.
+
+## Decision
+
+- Replace secret-shaped substrings before insert. The marker records the type and the original span. A 16 character SHA-256 prefix is stored in `token_hash` when a secret was removed.
+- Redact again when writing reports, hunt results, and API responses.
+- Bind the UI to loopback unless the operator passes `--allow-remote`. There is no login.
+- Hunt is a single read-only statement and cannot call file readers.
+- Ingest refuses memory dumps, disk images, triage collections, and packet captures by directory name.
+- Do not retain a reversible copy of the secret in the case file.
+
+## Options
+
+1. Redact before storage and keep a fingerprint. Chosen.
+2. Store raw secrets in the case file and redact only on export. Better for pivoting on a token, worse if the case file leaks. Could be an explicit opt-in later.
+3. Encrypt raw secrets with a local key. Keeps pivot capability if the key is separate from the case. More machinery, and the key-management story is not designed yet.
+
+## Consequences
+
+An analyst cannot recover a token from Tracewright after ingest. Correlation of the same secret still works through the fingerprint. Unusual secret formats can pass through. Pattern redaction can also mask a harmless string.
+
+## Confirmation
+
+Dropping raw secrets is a security-model choice. Confirm it, or specify an opt-in retention mode (option 2 or 3), before anyone depends on the case file for token pivots.

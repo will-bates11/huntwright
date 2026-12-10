@@ -1,0 +1,443 @@
+"""Run Sigma and native analytics and write alerts."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from tracewright.correlate import build_chains, chain_rows
+from tracewright.detect.native import (
+    auth_spray_sql,
+    cadence_sql,
+    chain_sql,
+    credential_burst_sql,
+    entities_for,
+    foothold_sql,
+    graph_sql,
+    interesting_sequence,
+    make_alert_id,
+    token_reuse_sql,
+    vendor_sql,
+    web_spray_sql,
+)
+from tracewright.detect.sigma import CompiledRule, load_rules
+from tracewright.models import Entity
+from tracewright.redact import redact_text
+from tracewright.store import CaseStore
+
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+@dataclass
+class StoredAlert:
+    alert_id: str
+    analytic_id: str
+    title: str
+    severity: str
+    event_time: datetime | None
+    end_time: datetime | None
+    description: str
+    tactics: list[str]
+    techniques: list[str]
+    entities: list[Entity]
+    evidence_count: int
+    evidence_ids: list[str]
+    source: str
+
+
+@dataclass
+class DetectReport:
+    rules_loaded: int = 0
+    rule_errors: list[dict[str, str]] = field(default_factory=list)
+    alerts: int = 0
+    sigma_alerts: int = 0
+    native_alerts: int = 0
+
+
+def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, list[StoredAlert]]:
+    store.rebuild_deduped()
+    store.clear_findings()
+    report = DetectReport()
+    rules, failures = load_rules(rules_dir)
+    report.rules_loaded = len(rules)
+    report.rule_errors = [{"path": item.path, "error": item.error} for item in failures]
+    alerts: list[StoredAlert] = []
+    for rule in rules:
+        try:
+            alerts.extend(_sigma_hits(store, rule))
+        except RuleFailureError as exc:
+            report.rule_errors.append({"path": rule.path, "error": exc.error})
+    report.sigma_alerts = len(alerts)
+    native = _native_hits(store)
+    report.native_alerts = len(native)
+    alerts.extend(native)
+    _insert_alerts(store, alerts)
+    chains = build_chains(alerts)
+    rows = chain_rows(chains)
+    if rows:
+        store.con.executemany(
+            "INSERT INTO chains VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (chain_id) DO NOTHING",
+            rows,
+        )
+    report.alerts = len(alerts)
+    store.meta_set("detect_alerts", str(len(alerts)))
+    store.meta_set("detect_chains", str(len(chains)))
+    return report, alerts
+
+
+def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
+    sql = f"""
+        SELECT
+            coalesce(user_name, '') AS user_name,
+            coalesce(source_ip, '') AS source_ip,
+            min(event_time) AS t0,
+            max(event_time) AS t1,
+            count(*) AS n,
+            any_value(host_name) AS host_name,
+            any_value(target_user_name) AS target_user,
+            any_value(target_resource) AS target_resource,
+            arg_min(event_id, event_time) AS event_id
+        FROM events_deduped
+        WHERE {rule.where_sql}
+        GROUP BY 1, 2
+        ORDER BY n DESC
+        LIMIT 200
+    """
+    try:
+        rows = store.execute(sql, rule.params).fetchall()
+    except Exception as exc:
+        # A bad rule should not abort the rest of the run.
+        raise RuleFailureError(rule.title, type(exc).__name__) from exc
+    found: list[StoredAlert] = []
+    for user_name, source_ip, t0, t1, count, host, target_user, target_resource, event_id in rows:
+        entity_key = user_name or source_ip or "event"
+        description = rule.description or rule.title
+        found.append(
+            _alert(
+                analytic_id=f"sigma:{rule.rule_id}",
+                title=rule.title,
+                severity=rule.level,
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=description,
+                tactics=rule.tactics,
+                techniques=rule.techniques,
+                entities=entities_for(
+                    user=user_name or None,
+                    ip=source_ip or None,
+                    host=host,
+                    resource=target_resource or target_user,
+                ),
+                evidence_count=int(count),
+                evidence_ids=[event_id] if event_id else [],
+                source="sigma",
+                entity_key=str(entity_key),
+            )
+        )
+    return found
+
+
+class RuleFailureError(Exception):
+    def __init__(self, title: str, error: str) -> None:
+        super().__init__(f"{title}: {error}")
+        self.title = title
+        self.error = error
+
+
+def _native_hits(store: CaseStore) -> list[StoredAlert]:
+    alerts: list[StoredAlert] = []
+    alerts.extend(
+        _simple_count(
+            store,
+            cadence_sql(),
+            analytic="TW-CADENCE-001",
+            title="Machine-speed request cadence",
+            severity="high",
+            tactics=["execution"],
+            techniques=["T1078"],
+            description=(
+                "One source address produced a burst of web, identity, or cloud events "
+                "with sub-second spacing. Human operators do not sustain that cadence."
+            ),
+        )
+    )
+    alerts.extend(
+        _simple_count(
+            store,
+            web_spray_sql(),
+            analytic="TW-SPRAY-001",
+            title="High-volume authentication attempts against a web login",
+            severity="high",
+            tactics=["credential-access"],
+            techniques=["T1110"],
+            description="Many login requests from one address in a short window.",
+        )
+    )
+    for row in store.execute(auth_spray_sql()).fetchall():
+        entity, count, users, t0, t1 = row
+        alerts.append(
+            _alert(
+                analytic_id="TW-SPRAY-002",
+                title="Password spray against many accounts",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=f"{int(count)} failed sign-ins for {int(users)} accounts from one address.",
+                tactics=["credential-access"],
+                techniques=["T1110.003"],
+                entities=entities_for(ip=str(entity)),
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for row in store.execute(credential_burst_sql()).fetchall():
+        entity, count, t0, t1, source_ip, user_name = row
+        alerts.append(
+            _alert(
+                analytic_id="TW-CRED-001",
+                title="Rapid credential discovery",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description="Many secret, credential, or password reads by one principal in a short window.",
+                tactics=["credential-access"],
+                techniques=["T1552"],
+                entities=entities_for(user=user_name, ip=source_ip),
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for row in store.execute(token_reuse_sql()).fetchall():
+        token_hash, ips, t0, t1, user_name = row
+        alerts.append(
+            _alert(
+                analytic_id="TW-CRED-002",
+                title="Token reused from more than one address",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description="The same secret fingerprint was seen from multiple source addresses.",
+                tactics=["credential-access"],
+                techniques=["T1550"],
+                entities=entities_for(user=user_name, token=str(token_hash)),
+                evidence_count=int(ips),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(token_hash),
+            )
+        )
+    for row in store.execute(graph_sql()).fetchall():
+        entity, count, t0, t1, user_name, source_ip, url_path, event_id = row
+        alerts.append(
+            _alert(
+                analytic_id="TW-GRAPH-001",
+                title="Suspicious Microsoft Graph privileged call",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description="Graph was used to change roles, grants, or application credentials.",
+                tactics=["privilege-escalation", "persistence"],
+                techniques=["T1098.003"],
+                entities=entities_for(user=user_name, ip=source_ip, resource=url_path),
+                evidence_count=int(count),
+                evidence_ids=[event_id] if event_id else [],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    footholds: dict[str, StoredAlert] = {}
+    for row in store.execute(foothold_sql() + " ORDER BY priv.event_time").fetchall():
+        event_id, when, user_name, priv_ip, action, resource, web_ip, web_t0 = row
+        web_key = str(web_ip or event_id)
+        footholds[web_key] = _alert(
+            analytic_id="TW-FOOTHOLD-001",
+            title="Web activity followed by cloud privilege change",
+            severity="critical",
+            start=_as_dt(web_t0),
+            end=_as_dt(when),
+            description=(
+                "A source address with web login or suspicious web requests later appears "
+                "on a privileged cloud change, either directly or through a signed-in user."
+            ),
+            tactics=["initial-access", "privilege-escalation"],
+            techniques=["T1190", "T1098.003"],
+            entities=entities_for(user=user_name, ip=web_ip or priv_ip, resource=resource or action),
+            evidence_count=1,
+            evidence_ids=[event_id] if event_id else [],
+            source="native",
+            entity_key=str(web_ip or user_name or event_id),
+        )
+    alerts.extend(footholds.values())
+    for row in store.execute(chain_sql()).fetchall():
+        entity, _sess, sequence, t0, t1, classes = row
+        if not interesting_sequence(str(sequence)):
+            continue
+        alerts.append(
+            _alert(
+                analytic_id="TW-CHAIN-001",
+                title="Scripted tool chain across attack stages",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=f"Ordered activity classes for one entity: {sequence}.",
+                tactics=["execution"],
+                techniques=["T1059"],
+                entities=entities_for(
+                    user=str(entity) if "@" in str(entity) else None,
+                    ip=None if "@" in str(entity) else str(entity),
+                ),
+                evidence_count=int(classes),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for row in store.execute(vendor_sql()).fetchall():
+        event_id, when, rule_name, message, severity, user_name, source_ip, host, dataset, mitre = row
+        techniques = [str(mitre)] if mitre else []
+        alerts.append(
+            _alert(
+                analytic_id="TW-VENDOR-001",
+                title=str(rule_name or f"Imported alert from {dataset}"),
+                severity=_vendor_severity(severity),
+                start=_as_dt(when),
+                end=_as_dt(when),
+                description=str(message or "Alert imported from a source detection."),
+                tactics=[],
+                techniques=techniques,
+                entities=entities_for(user=user_name, ip=source_ip, host=host),
+                evidence_count=1,
+                evidence_ids=[event_id],
+                source="native",
+                entity_key=str(event_id),
+            )
+        )
+    return alerts
+
+
+def _simple_count(
+    store: CaseStore,
+    sql: str,
+    *,
+    analytic: str,
+    title: str,
+    severity: str,
+    tactics: list[str],
+    techniques: list[str],
+    description: str,
+) -> list[StoredAlert]:
+    found: list[StoredAlert] = []
+    for row in store.execute(sql).fetchall():
+        entity, _bucket_or_n, *rest = row
+        # cadence returns entity, bucket, n_times, t0, t1, med_gap
+        # spray returns entity, n, t0, t1
+        if len(row) >= 6:
+            _entity, _bucket, count, t0, t1, med = row
+            detail = f"{description} Median gap {int(med)} ms, {int(count)} distinct timestamps."
+        else:
+            _entity, count, t0, t1 = row[:4]
+            detail = f"{description} Count {int(count)}."
+        found.append(
+            _alert(
+                analytic_id=analytic,
+                title=title,
+                severity=severity,
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=detail,
+                tactics=tactics,
+                techniques=techniques,
+                entities=entities_for(ip=str(entity)),
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    return found
+
+
+def _alert(
+    *,
+    analytic_id: str,
+    title: str,
+    severity: str,
+    start: datetime | None,
+    end: datetime | None,
+    description: str,
+    tactics: list[str],
+    techniques: list[str],
+    entities: list[Entity],
+    evidence_count: int,
+    evidence_ids: list[str],
+    source: str,
+    entity_key: str,
+) -> StoredAlert:
+    return StoredAlert(
+        alert_id=make_alert_id(analytic_id, entity_key, start),
+        analytic_id=analytic_id,
+        title=title,
+        severity=severity if severity in _SEVERITY_ORDER else "medium",
+        event_time=start,
+        end_time=end or start,
+        description=redact_text(description).text,
+        tactics=tactics,
+        techniques=techniques,
+        entities=entities,
+        evidence_count=evidence_count,
+        evidence_ids=evidence_ids[:8],
+        source=source,
+    )
+
+
+def _insert_alerts(store: CaseStore, alerts: list[StoredAlert]) -> None:
+    rows = []
+    for alert in alerts:
+        rows.append(
+            (
+                alert.alert_id,
+                alert.analytic_id,
+                alert.title,
+                alert.severity,
+                alert.event_time,
+                alert.end_time,
+                alert.description,
+                ",".join(alert.tactics),
+                ",".join(alert.techniques),
+                json.dumps([{"type": item.type, "value": item.value} for item in alert.entities]),
+                alert.evidence_count,
+                json.dumps(alert.evidence_ids),
+                alert.source,
+            )
+        )
+    if rows:
+        store.con.executemany(
+            """
+            INSERT INTO alerts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (alert_id) DO NOTHING
+            """,
+            rows,
+        )
+
+
+def _as_dt(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    return None
+
+
+def _vendor_severity(value: object) -> str:
+    text = str(value or "medium").lower()
+    if text in _SEVERITY_ORDER:
+        return text
+    return "medium"
+
+
+def packaged_rules_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "rules" / "sigma"

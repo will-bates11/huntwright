@@ -1,0 +1,155 @@
+"""Path classification for exports. Some dataset trees are refused outright."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+# These trees can contain live attacker tools or full packet captures. Tracewright does not read them.
+FORBIDDEN_PARTS = frozenset(
+    {
+        "memory dumps",
+        "forensics image",
+        "forensics triage",
+        "network logs & pcaps",
+    }
+)
+
+INVENTORY_PARTS = frozenset(
+    {
+        "entra-mizan-state",
+        "azure-state",
+    }
+)
+
+SKIP_FILE_NAMES = frozenset(
+    {
+        "manifest.json",
+        "progress.json",
+        "source-inventory.json",
+        "sha256sums",
+        "mailboxes.json",
+        "dataset.json",
+        "security-alerts-manifest.json",
+    }
+)
+
+LOG_SUFFIXES = (
+    ".jsonl.gz",
+    ".ndjson.gz",
+    ".json.gz",
+    ".tsv.gz",
+    ".jsonl",
+    ".ndjson",
+    ".json",
+    ".tsv",
+)
+
+_CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+class PathRefusal(ValueError):
+    pass
+
+
+def path_parts_lower(path: Path) -> list[str]:
+    return [part.casefold() for part in path.parts]
+
+
+def is_forbidden(path: Path) -> bool:
+    return any(part in FORBIDDEN_PARTS for part in path_parts_lower(path))
+
+
+def is_inventory(path: Path) -> bool:
+    parts = path_parts_lower(path)
+    if any(part in INVENTORY_PARTS for part in parts):
+        return True
+    return path.name.casefold() == "mailboxes.json"
+
+
+def is_log_file(path: Path) -> bool:
+    name = path.name.casefold()
+    if name in SKIP_FILE_NAMES or name.startswith("."):
+        return False
+    return any(name.endswith(suffix) for suffix in LOG_SUFFIXES)
+
+
+def dataset_name(path: Path) -> str:
+    name = path.name
+    for suffix in LOG_SUFFIXES:
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    lowered = name.lower()
+    if lowered.startswith("logs-") or lowered.startswith("metrics-"):
+        body = name.split("-", 1)[1]
+        if body.lower().endswith("-mizan"):
+            body = body[: -len("-mizan")]
+        return body
+    return name
+
+
+def ensure_case_name(name: str) -> str:
+    if not _CASE_NAME.fullmatch(name):
+        raise ValueError(
+            "case name must start with a letter or digit and contain only letters, digits, '.', '_' or '-'"
+        )
+    return name
+
+
+def case_db_path(case: str, root: Path) -> Path:
+    ensure_case_name(case)
+    directory = root / case
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / "case.duckdb"
+
+
+def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]]]:
+    """Return files to read and (path, reason) skips. Raise if an input root is forbidden."""
+    files: list[Path] = []
+    skipped: list[tuple[str, str]] = []
+    seen: set[Path] = set()
+
+    def consider(path: Path) -> None:
+        resolved = path.resolve()
+        if resolved in seen:
+            return
+        if is_forbidden(path):
+            raise PathRefusal(
+                f"refusing to read '{path}' because it is under a memory, disk, triage, or packet-capture tree"
+            )
+        if path.is_dir():
+            for child in sorted(path.rglob("*")):
+                if not child.is_file():
+                    continue
+                if is_forbidden(child):
+                    skipped.append((str(child), "forbidden_tree"))
+                    continue
+                if is_inventory(child):
+                    skipped.append((str(child), "inventory_snapshot"))
+                    continue
+                if is_log_file(child):
+                    resolved_child = child.resolve()
+                    if resolved_child not in seen:
+                        seen.add(resolved_child)
+                        files.append(child)
+                elif child.suffix.lower() not in {".md", ".txt"} and child.name not in SKIP_FILE_NAMES:
+                    # Ignore checksums and docs quietly. Record other unexpected files.
+                    if child.suffix.lower() in {".zip", ".raw", ".cap", ".pcap", ".vhd", ".zst"}:
+                        skipped.append((str(child), "unsupported_binary"))
+            return
+        if not path.is_file():
+            skipped.append((str(path), "missing"))
+            return
+        if is_inventory(path):
+            skipped.append((str(path), "inventory_snapshot"))
+            return
+        if not is_log_file(path):
+            skipped.append((str(path), "unsupported_type"))
+            return
+        seen.add(resolved)
+        files.append(path)
+
+    for item in inputs:
+        consider(item)
+    return files, skipped

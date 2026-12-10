@@ -1,0 +1,796 @@
+"""Map source records onto the Tracewright event model.
+
+Field selection is driven by the record and the file name, so an export from another
+tenant works without a dataset-specific parser. Unknown shapes still produce an event
+when a timestamp or an action is present.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+from typing import Any
+
+import orjson
+
+from tracewright.files import dataset_name
+from tracewright.models import Event
+from tracewright.timeutil import parse_time
+
+Kind = tuple[str, str, str, str]  # provider, product, service, category
+
+_SENTINEL: dict[str, Kind] = {
+    "signinlogs": ("sentinel", "entra", "signinlogs", "authentication"),
+    "aadnoninteractiveusersigninlogs": ("sentinel", "entra", "signinlogs", "authentication"),
+    "aadmanagedidentitysigninlogs": ("sentinel", "entra", "signinlogs", "authentication"),
+    "aadserviceprincipalsigninlogs": ("sentinel", "entra", "signinlogs", "authentication"),
+    "auditlogs": ("sentinel", "entra", "auditlogs", "iam"),
+    "aadprovisioninglogs": ("sentinel", "entra", "auditlogs", "iam"),
+    "aadriskyusers": ("sentinel", "entra", "signinlogs", "iam"),
+    "aaduserriskevents": ("sentinel", "entra", "signinlogs", "iam"),
+    "microsoftgraphactivitylogs": ("sentinel", "azure", "graph", "cloud"),
+    "azureactivity": ("sentinel", "azure", "activitylogs", "cloud"),
+    "operation": ("sentinel", "azure", "activitylogs", "cloud"),
+    "agwaccesslogs": ("sentinel", "web", "applicationgateway", "web"),
+    "agwfirewalllogs": ("sentinel", "web", "applicationgateway", "web"),
+    "azurediagnostics": ("sentinel", "azure", "diagnostics", "cloud"),
+    "w3ciislog": ("sentinel", "web", "iis", "web"),
+    "securityevent": ("sentinel", "windows", "security", "host"),
+    "event": ("sentinel", "windows", "event", "host"),
+    "syslog": ("sentinel", "linux", "syslog", "host"),
+    "pstranscript_cl": ("sentinel", "windows", "powershell", "process"),
+    "officeactivity": ("sentinel", "m365", "officeactivity", "iam"),
+    "asimdnsactivitylogs": ("sentinel", "network", "dns", "network"),
+    "dnsquerylogs": ("sentinel", "network", "dns", "network"),
+    "ntanetanalytics": ("sentinel", "network", "flow", "network"),
+    "ntaipdetails": ("sentinel", "network", "flow", "network"),
+    "storagebloblogs": ("sentinel", "azure", "storage", "cloud"),
+    "azuremetrics": ("sentinel", "azure", "metrics", "metric"),
+    "heartbeat": ("sentinel", "azure", "heartbeat", "metric"),
+    "usage": ("sentinel", "azure", "metrics", "metric"),
+}
+
+_DEFENDER: dict[str, tuple[str, str, str]] = {
+    "deviceprocessevents": ("windows", "process", "process"),
+    "devicelogonevents": ("windows", "security", "authentication"),
+    "devicenetworkevents": ("windows", "network", "network"),
+    "devicefileevents": ("windows", "file", "file"),
+    "deviceimageloadevents": ("windows", "process", "process"),
+    "deviceregistryevents": ("windows", "registry", "configuration"),
+    "deviceevents": ("windows", "process", "process"),
+    "cloudappevents": ("azure", "cloudapp", "cloud"),
+    "identitylogonevents": ("entra", "signinlogs", "authentication"),
+    "identitydirectoryevents": ("entra", "auditlogs", "iam"),
+    "identityqueryevents": ("entra", "auditlogs", "iam"),
+    "graphapiauditevents": ("azure", "graph", "cloud"),
+    "entraidsigninevents": ("entra", "signinlogs", "authentication"),
+    "aadsignineventsbeta": ("entra", "signinlogs", "authentication"),
+    "entraidspnsigninevents": ("entra", "signinlogs", "authentication"),
+    "aadspnsignineventsbeta": ("entra", "signinlogs", "authentication"),
+    "emailevents": ("m365", "email", "email"),
+    "emailurlinfo": ("m365", "email", "email"),
+    "emailattachmentinfo": ("m365", "email", "email"),
+    "behaviorinfo": ("defender", "alert", "alert"),
+    "alertinfo": ("defender", "alert", "alert"),
+}
+
+_IP_KEYS = (
+    "IPAddress",
+    "IpAddress",
+    "ipAddress",
+    "CallerIpAddress",
+    "ClientIP",
+    "ClientIp",
+    "clientIp",
+    "clientIP",
+    "cIP",
+    "RemoteIP",
+    "SrcIpAddr",
+    "SrcIp",
+    "SourceIp",
+    "clientIP_s",
+    "cIP_s",
+    "ClientIp_s",
+)
+_USER_KEYS = (
+    "UserPrincipalName",
+    "userPrincipalName",
+    "AccountUpn",
+    "UserId",
+    "userId",
+    "AccountName",
+    "Account",
+    "Identity",
+    "Caller",
+    "TargetUserName",
+    "SubjectUserName",
+    "InitiatedBy",
+)
+_TIME_KEYS = (
+    "TimeGenerated",
+    "Timestamp",
+    "createdDateTime",
+    "activityDateTime",
+    "CreationDate",
+    "eventTimestamp",
+    "time",
+    "Time",
+    "@timestamp",
+)
+
+
+def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
+    if not isinstance(record, dict):
+        return None
+    merged = _unwrap_audit(record)
+    if _is_elastic(merged, path):
+        event = _from_elastic(merged, path)
+    else:
+        event = _from_microsoft(merged, path)
+    if event is None:
+        return None
+    if event.event_time is None and not event.event_action:
+        return None
+    return event.seal(str(path), line_no)
+
+
+def _unwrap_audit(record: dict[str, Any]) -> dict[str, Any]:
+    audit = _as_obj(record.get("AuditData"))
+    if isinstance(audit, dict):
+        merged = dict(record)
+        for key, value in audit.items():
+            merged.setdefault(key, value)
+        return merged
+    return record
+
+
+def _is_elastic(record: dict[str, Any], path: Path) -> bool:
+    if "@timestamp" in record:
+        return True
+    name = path.name.lower()
+    if name.endswith((".ndjson", ".ndjson.gz")) or name.startswith(("logs-", "metrics-")):
+        return True
+    return isinstance(record.get("event"), dict) and ("data_stream" in record or "@timestamp" in record)
+
+
+def _from_elastic(record: dict[str, Any], path: Path) -> Event:
+    dataset = str(_ecs(record, "event.dataset") or _ecs(record, "data_stream.dataset") or dataset_name(path))
+    product, service, category = _elastic_kind(dataset, record)
+    kind = "alert" if _elastic_is_alert(record, dataset, path) else "event"
+    outcome = _text(_ecs(record, "event.outcome")) or "unknown"
+    action = _text(_ecs(record, "event.action")) or _text(_ecs(record, "event.action"))
+    code = _text(_ecs(record, "event.code")) or _text(_ecs(record, "winlog.event_id"))
+    user = _text(_ecs(record, "user.name")) or _text(_ecs(record, "user.email"))
+    message = _text(_ecs(record, "message"), 1500)
+    rule = _text(_ecs(record, "kibana.alert.rule.name")) or _text(_ecs(record, "rule.name"))
+    severity = _norm_severity(_text(_ecs(record, "event.severity")) or _text(_ecs(record, "kibana.alert.severity")))
+    url = _text(_ecs(record, "url.original")) or _text(_ecs(record, "url.path")) or _text(_ecs(record, "url.full"))
+    command = _text(_ecs(record, "process.command_line"), 4000)
+    if service == "powershell" and not command:
+        command = _text(_ecs(record, "powershell.file.script_block_text"), 4000)
+    event = Event(
+        event_time=parse_time(_ecs(record, "@timestamp")),
+        event_kind=kind,
+        event_category=_ecs_category(_ecs(record, "event.category")) or category,
+        event_type=_text(_ecs(record, "event.type")) or "info",
+        event_action=action,
+        event_outcome=outcome if outcome in {"success", "failure", "unknown"} else _outcome(outcome),
+        event_dataset=dataset,
+        event_provider="elastic",
+        log_product=product,
+        log_service=service,
+        event_code=code,
+        message=message,
+        user_name=user,
+        user_id=_text(_ecs(record, "user.id")),
+        user_email=_text(_ecs(record, "user.email")),
+        target_user_name=_text(_ecs(record, "user.target.name")),
+        target_resource=_text(_ecs(record, "group.name")) or _text(_ecs(record, "file.name")),
+        source_ip=_ip(_ecs(record, "source.ip")),
+        source_port=_port(_ecs(record, "source.port")),
+        destination_ip=_ip(_ecs(record, "destination.ip")),
+        destination_port=_port(_ecs(record, "destination.port")),
+        host_name=_text(_ecs(record, "host.name")) or _text(_ecs(record, "host.hostname")),
+        host_id=_text(_ecs(record, "host.id")),
+        user_agent=_text(_ecs(record, "user_agent.original"), 800),
+        session_id=_text(_ecs(record, "session.id") or _ecs(record, "winlog.logon.id")),
+        service_name=_text(_ecs(record, "service.name")),
+        cloud_provider=_text(_ecs(record, "cloud.provider"))
+        or ("azure" if product in {"azure", "entra", "m365"} else None),
+        cloud_account_id=_text(_ecs(record, "cloud.account.id")),
+        cloud_region=_text(_ecs(record, "cloud.region")),
+        cloud_service=_text(_ecs(record, "cloud.service.name")),
+        url_path=url,
+        http_method=_text(_ecs(record, "http.request.method") or _ecs(record, "http.method")),
+        http_status=_port(_ecs(record, "http.response.status_code")),
+        process_name=_text(_ecs(record, "process.name")),
+        process_command_line=command,
+        parent_process_name=_text(_ecs(record, "process.parent.name")),
+        file_path=_text(_ecs(record, "file.path")),
+        dns_question=_text(_ecs(record, "dns.question.name")),
+        rule_name=rule,
+        severity=severity,
+        extra=_extra_elastic(record),
+    )
+    if event.http_status and event.event_category == "web" and event.event_outcome == "unknown":
+        event.event_outcome = "success" if event.http_status < 400 else "failure"
+    return event
+
+
+def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
+    view = _View(record)
+    dataset = dataset_name(path)
+    provider, product, service, category = _microsoft_kind(dataset, path, view)
+    when = parse_time(view.get(*_TIME_KEYS))
+    action = _action(view)
+    code = _text(view.get("EventID", "EventId", "ResultType", "RecordType", "statusCode", "ResponseStatusCode"))
+    user = _user(view)
+    target_user, target_resource = _targets(view)
+    source = _ip(view.get(*_IP_KEYS) or view.get("RemoteIp", "CallerIp", "clientIp_s"))
+    message = _message(view, action, target_resource)
+    url = _text(
+        view.get(
+            "RequestUri",
+            "RequestUrl",
+            "requestUri_s",
+            "csUriStem",
+            "csUriStem_s",
+            "Uri",
+            "url",
+            "Url",
+        ),
+        2000,
+    )
+    query = _text(view.get("csUriQuery", "csUriQuery_s", "RequestQuery", "requestQuery_s"), 1000)
+    if url and query and "?" not in url:
+        url = f"{url}?{query}"
+    command = _text(
+        view.get(
+            "CommandLine",
+            "ProcessCommandLine",
+            "ScriptBlockText",
+            "Payload",
+            "Content",
+            "scriptBlockText",
+        ),
+        4000,
+    )
+    outcome = _microsoft_outcome(view, category)
+    method = _text(view.get("RequestMethod", "HttpMethod", "httpMethod_s", "csMethod", "csMethod_s", "verb"))
+    status = _port(
+        view.get(
+            "HttpStatus",
+            "httpStatus_d",
+            "scStatus",
+            "ResponseStatusCode",
+            "StatusCode",
+            "statusCode",
+        )
+    )
+    host = _text(view.get("Computer", "DeviceName", "HostName", "hostname_s", "Resource", "host"))
+    agent = _text(view.get("UserAgent", "userAgent", "csUserAgent", "csUserAgent_s", "userAgent_s"), 800)
+    session = _text(view.get("CorrelationId", "correlationId", "SessionId", "UniqueTokenIdentifier"))
+    app = _text(view.get("AppDisplayName", "AppId", "Application", "Workload", "ResourceDisplayName"))
+    cloud_account = _text(view.get("AADTenantId", "TenantId", "tenantId", "SubscriptionId"))
+    event_type = "info"
+    if category == "authentication":
+        event_type = "start"
+    elif category in {"iam", "configuration"}:
+        event_type = "change"
+    elif category == "web":
+        event_type = "access"
+    event = Event(
+        event_time=when,
+        event_kind="alert" if service == "alert" else "event",
+        event_category=category,
+        event_type=event_type,
+        event_action=action,
+        event_outcome=outcome,
+        event_dataset=dataset,
+        event_provider=provider,
+        log_product=product,
+        log_service=service,
+        event_code=code,
+        message=message,
+        user_name=user,
+        user_id=_text(view.get("UserId", "userId", "AccountObjectId", "ServicePrincipalId", "Sid")),
+        user_email=user if user and "@" in user else _text(view.get("UserEmail", "Mail")),
+        target_user_name=target_user,
+        target_resource=target_resource,
+        source_ip=source,
+        source_port=_port(view.get("IpPort", "ClientPort", "clientPort_d", "RemotePort")),
+        destination_ip=_ip(view.get("DestinationIP", "DestIp", "RemoteIP", "dIP")),
+        destination_port=_port(view.get("DestinationPort", "DestPort", "RemotePort")),
+        host_name=host,
+        user_agent=agent,
+        session_id=session,
+        service_name=app,
+        cloud_provider="azure",
+        cloud_account_id=cloud_account,
+        url_path=url,
+        http_method=method.upper() if method and method.isalpha() else method,
+        http_status=status,
+        process_name=_text(
+            view.get("ProcessName", "Process", "NewProcessName", "FileName", "InitiatingProcessFileName")
+        ),
+        process_command_line=command,
+        parent_process_name=_text(view.get("ParentProcessName", "InitiatingProcessFileName")),
+        file_path=_text(view.get("FilePath", "FolderPath", "ObjectName", "OfficeObjectId")),
+        dns_question=_text(view.get("QueryName", "DnsQuery", "Name")),
+        severity=_norm_severity(_text(view.get("Severity", "RiskLevelDuringSignIn", "Level"))),
+        extra=_extra_microsoft(view),
+    )
+    if category == "dns" or service == "dns":
+        event.event_category = "network"
+        event.log_service = "dns"
+    if event.http_status and category == "web" and event.event_outcome == "unknown":
+        event.event_outcome = "success" if event.http_status < 400 else "failure"
+    if event.source_ip is None:
+        initiated = _as_obj(view.get("InitiatedBy", "initiatedBy"))
+        if isinstance(initiated, dict):
+            user_obj = initiated.get("user")
+            app_obj = initiated.get("app")
+            actor = user_obj if isinstance(user_obj, dict) else {}
+            application = app_obj if isinstance(app_obj, dict) else {}
+            event.source_ip = _ip(actor.get("ipAddress") or application.get("ipAddress"))
+    object_ref = _as_obj(view.get("objectRef", "ObjectRef"))
+    if isinstance(object_ref, dict):
+        resource = _text(object_ref.get("resource"))
+        name = _text(object_ref.get("name"))
+        namespace = _text(object_ref.get("namespace")) or ""
+        if resource:
+            event.url_path = f"/{namespace}/{resource}/{name or ''}".replace("//", "/")
+            event.log_product = "k8s"
+            event.log_service = "audit"
+            event.event_category = "iam"
+            event.event_provider = event.event_provider or "elastic"
+        verb = _text(view.get("verb"))
+        if verb:
+            event.event_action = verb
+    return event
+
+
+class _View:
+    def __init__(self, record: dict[str, Any]) -> None:
+        self.raw = record
+        self._lower = {str(key).lower(): value for key, value in record.items()}
+
+    def get(self, *names: str) -> Any:
+        for name in names:
+            if name in self.raw and self.raw[name] not in (None, ""):
+                return self.raw[name]
+        for name in names:
+            value = self._lower.get(name.lower())
+            if value not in (None, ""):
+                return value
+        return None
+
+    def keys_lower(self) -> set[str]:
+        return set(self._lower)
+
+
+def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
+    key = "".join(ch for ch in dataset.lower() if ch.isalnum() or ch == "_")
+    hint = _provider_hint(path)
+    if hint == "defender" or key in _DEFENDER:
+        product, service, category = _DEFENDER.get(key, ("defender", "hunting", "host"))
+        return ("defender", product, service, category)
+    if key in _SENTINEL and hint in {"sentinel", "entra", "ual", "azure_activity"}:
+        provider, product, service, category = _SENTINEL[key]
+        if hint == "entra":
+            provider = "entra"
+        elif hint == "ual":
+            provider = "ual"
+        elif hint == "azure_activity":
+            provider = "azure_activity"
+        return (provider, product, service, category)
+    if hint == "entra" or "createddatetime" in view.keys_lower():
+        if "activitydisplayname" in view.keys_lower():
+            return ("entra", "entra", "auditlogs", "iam")
+        return ("entra", "entra", "signinlogs", "authentication")
+    if hint == "ual" or ("creationdate" in view.keys_lower() and "workload" in view.keys_lower()):
+        return ("ual", "m365", "unifiedaudit", "iam")
+    if hint == "azure_activity" or "operationname" in view.keys_lower():
+        return ("azure_activity", "azure", "activitylogs", "cloud")
+    keys = view.keys_lower()
+    if "cip" in keys or "csuristem" in keys or "csuristem_s" in keys:
+        return (hint if hint != "sentinel" else "sentinel", "web", "iis", "web")
+    if "scriptblocktext" in keys or "payload" in keys:
+        return ("sentinel", "windows", "powershell", "process")
+    if "timegenerated" in keys:
+        return ("sentinel", "azure", "diagnostics", "other")
+    return (hint, "other", "other", "other")
+
+
+def _provider_hint(path: Path) -> str:
+    low = str(path).replace("\\", "/").lower()
+    if "defender-xdr" in low or "/hunting/" in low:
+        return "defender"
+    if "m365-ual" in low or "officeactivity" in low:
+        return "ual"
+    if "activity-log" in low or "insights-activity-logs" in low:
+        return "azure_activity"
+    if "/entra" in low or low.startswith("entra"):
+        return "entra"
+    return "sentinel"
+
+
+def _elastic_kind(dataset: str, record: dict[str, Any]) -> tuple[str, str, str]:
+    low = dataset.lower()
+    if low.startswith("metrics") or ".metric" in low:
+        return ("elastic", "metrics", "metric")
+    if "sysmon" in low:
+        return ("windows", "sysmon", "process")
+    if "powershell" in low:
+        return ("windows", "powershell", "process")
+    if low in {"system.security", "windows.security"} or low.endswith(".security"):
+        return ("windows", "security", "host")
+    if "iis" in low:
+        return ("web", "iis", "web")
+    if "auditd" in low:
+        return ("linux", "auditd", "host")
+    if low.endswith("system.auth") or low.endswith(".auth") or "auth.log" in low:
+        return ("linux", "auth", "authentication")
+    if "syslog" in low:
+        return ("linux", "syslog", "host")
+    if "k8s" in low or "kubernetes" in low:
+        return ("k8s", "audit", "iam")
+    if "falco" in low:
+        return ("falco", "events", "alert")
+    if "signin" in low:
+        return ("entra", "signinlogs", "authentication")
+    if "auditlog" in low:
+        return ("entra", "auditlogs", "iam")
+    if "graph" in low:
+        return ("azure", "graph", "cloud")
+    if "activitylog" in low or "activity-log" in low:
+        return ("azure", "activitylogs", "cloud")
+    if "application_gateway" in low or "appgateway" in low or low.startswith("agw"):
+        return ("web", "applicationgateway", "web")
+    if "defender" in low and ("alert" in low or "incident" in low):
+        return ("defender", "alert", "alert")
+    if "defender" in low:
+        return ("windows", "defender", "host")
+    if _ecs(record, "http.request.method") or _ecs(record, "url.path"):
+        return ("web", "application", "web")
+    category = _ecs_category(_ecs(record, "event.category")) or "other"
+    return ("elastic", low.split(".")[-1][:40] or "event", category)
+
+
+def _elastic_is_alert(record: dict[str, Any], dataset: str, path: Path) -> bool:
+    kind = _text(_ecs(record, "event.kind"))
+    if kind in {"alert", "signal"}:
+        return True
+    if "security-alerts" in path.name.lower():
+        return True
+    low = dataset.lower()
+    return "alert" in low or low.endswith("incident")
+
+
+def _action(view: _View) -> str | None:
+    raw = view.get(
+        "OperationName",
+        "operationName",
+        "ActivityDisplayName",
+        "activityDisplayName",
+        "ActionType",
+        "Operation",
+        "Activity",
+        "Category",
+        "verb",
+    )
+    name = _name_of(raw)
+    client = _text(view.get("ClientAppUsed", "clientAppUsed"))
+    if client and name:
+        return f"{name} ({client})"
+    if client and not name:
+        return client
+    if name:
+        return name
+    event_id = _text(view.get("EventID", "EventId"))
+    if event_id:
+        return f"event {event_id}"
+    return None
+
+
+def _user(view: _View) -> str | None:
+    initiated = _as_obj(view.get("InitiatedBy", "initiatedBy"))
+    if isinstance(initiated, dict):
+        user_obj = initiated.get("user")
+        app_obj = initiated.get("app")
+        user = user_obj if isinstance(user_obj, dict) else {}
+        app = app_obj if isinstance(app_obj, dict) else {}
+        found = _text(user.get("userPrincipalName") or app.get("displayName") or app.get("servicePrincipalName"))
+        if found:
+            return found
+    value = _text(
+        view.get(
+            "UserPrincipalName",
+            "userPrincipalName",
+            "AccountUpn",
+            "AccountName",
+            "UserDisplayName",
+            "Identity",
+            "Caller",
+            "SubjectUserName",
+            "Account",
+        )
+    )
+    if value and value.lower() not in {"not available", "unknown"}:
+        return value
+    identifier = _text(view.get("UserId", "userId"))
+    if identifier and "@" in identifier:
+        return identifier
+    nested = _as_obj(view.get("user"))
+    if isinstance(nested, dict):
+        return _text(nested.get("username") or nested.get("userPrincipalName"))
+    return None
+
+
+def _targets(view: _View) -> tuple[str | None, str | None]:
+    user = _text(view.get("TargetUserName", "TargetAccount", "TargetAccountUpn", "ObjectId"))
+    resource = _text(view.get("ResourceId", "ResourceDisplayName", "OfficeObjectId", "ObjectName"))
+    targets = _as_obj(view.get("TargetResources", "targetResources"))
+    if isinstance(targets, list):
+        roles: list[str] = []
+        users: list[str] = []
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("type") or "")
+            display = _text(item.get("displayName") or item.get("userPrincipalName"))
+            if kind.lower() in {"role", "directoryrole"} and display:
+                roles.append(display)
+            elif display:
+                users.append(display)
+            for prop in item.get("modifiedProperties") or []:
+                if not isinstance(prop, dict):
+                    continue
+                new_value = _text(prop.get("newValue"), 300)
+                label = str(prop.get("displayName") or "")
+                if new_value and "role" in label.lower():
+                    roles.append(new_value.strip('"'))
+        if users and not user:
+            user = users[0]
+        if roles:
+            resource = "; ".join(dict.fromkeys(roles))[:300]
+    if not resource:
+        resource = _text(view.get("GroupName", "TargetUserName"))
+    return user, resource
+
+
+def _message(view: _View, action: str | None, resource: str | None) -> str | None:
+    parts: list[str] = []
+    for key in (
+        "ResultDescription",
+        "failureReason",
+        "Message",
+        "msg_s",
+        "RenderedDescription",
+        "SyslogMessage",
+        "DetailedMessage",
+        "Description",
+        "ResultStatus",
+        "Category",
+    ):
+        bit = _text(view.get(key), 400)
+        if bit and bit not in parts:
+            parts.append(bit)
+    client = _text(view.get("ClientAppUsed", "clientAppUsed"))
+    if client:
+        parts.append(f"client_app={client}")
+    if resource and resource not in " ".join(parts):
+        parts.append(resource)
+    props = _text(view.get("Properties", "EventData", "ParameterXml", "AdditionalDetails"), 600)
+    if props and ("1131f6a" in props.lower() or "role" in props.lower() or len(parts) < 2):
+        parts.append(props)
+    if not parts and action:
+        return action
+    return " | ".join(parts)[:1500] if parts else None
+
+
+def _microsoft_outcome(view: _View, category: str) -> str:
+    status = _as_obj(view.get("status", "Status"))
+    if isinstance(status, dict):
+        code = status.get("errorCode", status.get("code"))
+        if code is not None:
+            return _outcome(code)
+    for key in (
+        "ResultType",
+        "Result",
+        "ActivityStatus",
+        "ActivityStatusValue",
+        "ResultStatus",
+        "StatusCode",
+        "resultType",
+    ):
+        value = view.get(key)
+        if value not in (None, ""):
+            return _outcome(value)
+    action = _text(view.get("ActionType", "action_s", "Action")) or ""
+    lowered = action.lower()
+    if "fail" in lowered or lowered in {"block", "blocked", "deny", "denied"}:
+        return "failure"
+    if lowered in {"allow", "allowed", "success", "logonsuccess"}:
+        return "success"
+    if category == "metric":
+        return "unknown"
+    return "unknown"
+
+
+def _outcome(value: object) -> str:
+    text = str(value).strip().lower()
+    if text in {"0", "success", "succeeded", "true", "ok", "allowed", "allow"}:
+        return "success"
+    if text in {"failure", "failed", "false", "denied", "deny", "error", "block", "blocked"}:
+        return "failure"
+    if text.isdigit():
+        return "success" if text == "0" else "failure"
+    if any(token in text for token in ("fail", "denied", "error", "block")):
+        return "failure"
+    if "success" in text:
+        return "success"
+    return "unknown"
+
+
+def _extra_microsoft(view: _View) -> str:
+    keep = (
+        "ResultType",
+        "ConditionalAccessStatus",
+        "Category",
+        "LogonType",
+        "LogonTypeName",
+        "ActionType",
+        "Workload",
+        "RecordType",
+        "AppId",
+        "RiskLevelDuringSignIn",
+        "RuleId",
+        "PolicyMode",
+        "OperationNameValue",
+        "ActivityStatusValue",
+        "ClientAppUsed",
+    )
+    extra: dict[str, object] = {}
+    for key in keep:
+        value = view.get(key)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            extra[key] = value if not isinstance(value, str) else value[:200]
+    return orjson.dumps(extra).decode()
+
+
+def _extra_elastic(record: dict[str, Any]) -> str:
+    extra: dict[str, object] = {}
+    code = _ecs(record, "winlog.event_id")
+    if code is not None:
+        extra["winlog.event_id"] = code if not isinstance(code, str) else code[:40]
+    channel = _ecs(record, "winlog.channel")
+    if isinstance(channel, str):
+        extra["winlog.channel"] = channel[:80]
+    priority = _ecs(record, "falco.priority") or record.get("priority")
+    if isinstance(priority, str):
+        extra["priority"] = priority[:40]
+    return orjson.dumps(extra).decode()
+
+
+def _ecs(record: dict[str, Any], dotted: str) -> Any:
+    if dotted == "@timestamp":
+        return record.get("@timestamp")
+    current: Any = record
+    for part in dotted.split("."):
+        if isinstance(current, list):
+            current = current[0] if current else None
+        if not isinstance(current, dict):
+            current = None
+            break
+        current = current.get(part)
+    if current not in (None, "", []):
+        return current
+    flat = record.get(dotted)
+    return flat if flat not in (None, "") else None
+
+
+def _ecs_category(value: object) -> str | None:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    text = _text(value)
+    if not text:
+        return None
+    lowered = text.lower()
+    aliases = {
+        "authentication": "authentication",
+        "iam": "iam",
+        "network": "network",
+        "process": "process",
+        "file": "file",
+        "web": "web",
+        "configuration": "configuration",
+        "session": "session",
+        "intrusion_detection": "alert",
+        "malware": "alert",
+        "email": "email",
+        "package": "process",
+        "host": "host",
+        "database": "database",
+    }
+    return aliases.get(lowered, "other")
+
+
+def _as_obj(value: object) -> object:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            try:
+                return orjson.loads(stripped)
+            except orjson.JSONDecodeError:
+                return value
+    return value
+
+
+def _name_of(value: object) -> str | None:
+    value = _as_obj(value)
+    if isinstance(value, dict):
+        return _text(value.get("localizedValue") or value.get("value") or value.get("displayName"))
+    return _text(value)
+
+
+def _text(value: object, limit: int = 2000) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (dict, list)):
+        try:
+            raw = orjson.dumps(value).decode()
+        except TypeError:
+            raw = str(value)
+    else:
+        raw = str(value).strip()
+    if not raw or raw.lower() in {"null", "none", "-", "n/a"}:
+        return None
+    return raw[:limit]
+
+
+def _ip(value: object) -> str | None:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    text = _text(value, 80)
+    if not text:
+        return None
+    if text.count(":") == 1 and "." in text:
+        text = text.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
+def _port(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, int):
+        return value if 0 <= value <= 65535 else None
+    text = str(value).strip()
+    if text.endswith(".0"):
+        text = text[:-2]
+    if text.isdigit():
+        number = int(text)
+        return number if 0 <= number <= 65535 else None
+    return None
+
+
+def _norm_severity(value: str | None) -> str | None:
+    if not value:
+        return None
+    lowered = value.lower()
+    if lowered in {"critical", "high", "medium", "low", "info", "informational"}:
+        return "info" if lowered == "informational" else lowered
+    if lowered in {"emergency", "alert", "fatal"}:
+        return "critical"
+    if lowered in {"error"}:
+        return "high"
+    if lowered in {"warning", "warn"}:
+        return "medium"
+    if lowered in {"notice", "debug", "verbose"}:
+        return "low"
+    return None

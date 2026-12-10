@@ -1,0 +1,4 @@
+This directory is the repository-local Git hooks path.
+
+It is intentionally empty. Do not add a hook that rewrites commit messages or appends trailers.
+Set it as the hooks path with: git config core.hooksPath .githooks
