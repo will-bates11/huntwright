@@ -33,7 +33,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - The Sigma runner matches the normalized columns, not the original vendor field names. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
 - A case file cannot be used to recover a password, token, or cookie. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)).
 - `events_deduped` still collapses rows that match on time-to-the-second plus command line, message, and the other identity fields. Two exports of the same action collapse. Two different script blocks do not.
-- There is still no native analytic for endpoint credential-dump indicators, Active Directory certificate abuse, or service-principal sign-ins from a new address. The web UI and the full report are not paged.
+- There is still no analytic for service-principal sign-ins from an address that also touched the web edge. The web UI and the full report are not paged.
 - State snapshots under paths such as `entra-mizan-state` and `azure-state` are skipped. `mailboxes.json` is skipped as inventory.
 - The web UI has no authentication. It binds to `127.0.0.1` unless `--allow-remote` is set. Remote bind is unauthenticated.
 - Hunt queries are SELECT-only and cannot call readers that open other files. They are not a general SQL sandbox against a hostile analyst.

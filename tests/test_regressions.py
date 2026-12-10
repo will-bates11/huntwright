@@ -450,6 +450,61 @@ def test_slow_spray_key_vault_and_storage_reads(tmp_path: Path) -> None:
     store.close()
 
 
+def test_credential_dump_and_certificate_issued_for_another_account(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def script(when: str, text: str) -> dict[str, object]:
+        return {
+            "@timestamp": when,
+            "event": {"code": "4104", "dataset": "windows.powershell_operational", "kind": "event"},
+            "host": {"name": "hostA"},
+            "powershell": {"file": {"script_block_text": text}},
+        }
+
+    (logs / "logs-windows.powershell_operational-tools.ndjson").write_text(
+        json.dumps(script("2026-12-06T19:40:00Z", "rundll32 comsvcs.dll MiniDump"))
+        + "\n"
+        + json.dumps(script("2026-12-06T19:41:00Z", "Get-Date"))
+        + "\n",
+        encoding="utf-8",
+    )
+    (logs / "SecurityEvent.jsonl").write_text(
+        json.dumps(
+            {
+                "TimeGenerated": "2026-12-06T20:31:00Z",
+                "EventID": 4887,
+                "SubjectUserName": "requester_one",
+                "TargetUserName": "other_acct",
+                "Computer": "ca01.example",
+                "Activity": "A certificate was issued",
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "TimeGenerated": "2026-12-06T20:32:00Z",
+                "EventID": 4887,
+                "SubjectUserName": "requester_one",
+                "TargetUserName": "requester_one",
+                "Computer": "ca01.example",
+                "Activity": "A certificate was issued",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    dump = [alert for alert in alerts if alert.analytic_id == "sigma:tw-credential-dump-module"]
+    issued = [alert for alert in alerts if alert.analytic_id == "TW-ADCS-001"]
+    assert len(dump) == 1
+    assert len(issued) == 1
+    assert any(entity.value == "other_acct" for entity in issued[0].entities)
+    store.close()
+
+
 def test_envelope_file_is_not_reported_as_empty(tmp_path: Path) -> None:
     logs = tmp_path / "logs"
     logs.mkdir()

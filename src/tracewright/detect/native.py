@@ -363,6 +363,24 @@ def chain_sql() -> str:
     """
 
 
+def certificate_issued_sql() -> str:
+    """Certificate issued to an account other than the requester."""
+    return """
+    SELECT
+        event_id,
+        event_time,
+        user_name,
+        target_user_name,
+        host_name,
+        source_ip
+    FROM events_deduped
+    WHERE event_code = '4887'
+      AND user_name IS NOT NULL AND user_name <> ''
+      AND target_user_name IS NOT NULL AND target_user_name <> ''
+      AND lower(user_name) <> lower(target_user_name)
+    """
+
+
 def vendor_sql() -> str:
     """Import vendor alerts that name a rule. Untitled medium rows roll up per dataset per day.
 

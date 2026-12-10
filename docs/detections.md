@@ -15,7 +15,7 @@ String comparison is case-insensitive. Values are bound as parameters. Field nam
 
 Ordinary `.aspx` and `.php` paths are not suspicious. The web rule looks for command, traversal, injection, and `shell.aspx` markers.
 
-Shipped rules cover privileged Entra role assignment, Azure RBAC role assignment, Azure VM run command, Graph directory-role and grant changes, application consent, service principal credentials, suspicious web requests, encoded PowerShell, Kubernetes secret reads, directory replication (4662) property GUIDs, inbox rules, privileged Windows group membership, and high or critical Falco severity.
+Shipped rules cover privileged Entra role assignment, Azure RBAC role assignment, Azure VM run command, Graph directory-role and grant changes, application consent, service principal credentials, suspicious web requests, encoded PowerShell, credential-dump module names, Kubernetes secret reads, directory replication (4662) property GUIDs, inbox rules, privileged Windows group membership, storage delegation keys, and high or critical Falco severity. `TW-ADCS-001` alerts when Windows event 4887 shows a certificate issued to a different account than the requester.
 
 ## Native analytics
 

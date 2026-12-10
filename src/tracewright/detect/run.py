@@ -12,6 +12,7 @@ from tracewright.detect.native import (
     auth_spray_spread_sql,
     auth_spray_sql,
     cadence_sql,
+    certificate_issued_sql,
     chain_sql,
     credential_burst_sql,
     entities_for,
@@ -295,6 +296,25 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 evidence_ids=[],
                 source="native",
                 entity_key=str(entity),
+            )
+        )
+    for row in store.execute(certificate_issued_sql()).fetchall():
+        event_id, when, user_name, target_user, host, source_ip = row
+        alerts.append(
+            _alert(
+                analytic_id="TW-ADCS-001",
+                title="Certificate issued for another account",
+                severity="high",
+                start=_as_dt(when),
+                end=_as_dt(when),
+                description="A certificate was issued to an account other than the account that requested it.",
+                tactics=["credential-access"],
+                techniques=["T1649"],
+                entities=entities_for(user=user_name, host=host, ip=source_ip, resource=target_user),
+                evidence_count=1,
+                evidence_ids=[event_id] if event_id else [],
+                source="native",
+                entity_key="|".join([str(user_name or ""), str(target_user or "")]),
             )
         )
     for row in store.execute(credential_burst_sql()).fetchall():
