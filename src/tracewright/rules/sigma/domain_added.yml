@@ -1,0 +1,20 @@
+title: Domain added to the tenant
+id: tw-domain-added
+description: >-
+  A domain was added to the Entra tenant. Adding a domain is the first step of making it
+  federated, which lets whoever controls its identity provider sign in as any user.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection:
+    event.action|contains:
+      - Add unverified domain
+      - Add verified domain
+  condition: selection
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.persistence
+  - attack.t1484.002

@@ -1,0 +1,24 @@
+title: Mail flow rule copies or redirects mail
+id: tw-transport-rule-forwarding
+description: >-
+  An Exchange mail flow (transport) rule was created or changed to copy, blind copy or
+  redirect messages to another recipient. Such a rule applies to the whole organization.
+status: stable
+logsource:
+  product: m365
+detection:
+  selection:
+    event.action|contains:
+      - New-TransportRule
+      - Set-TransportRule
+  forwarding:
+    target.resource|contains:
+      - BlindCopyTo
+      - CopyTo
+      - RedirectMessageTo
+      - AddToRecipients
+  condition: selection and forwarding
+level: high
+tags:
+  - attack.collection
+  - attack.t1114.003

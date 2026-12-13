@@ -579,6 +579,47 @@ def kerberoast_sql() -> str:
     )
 
 
+def kerberoast_rc4_sql() -> str:
+    """RC4 service tickets for one to four user-run services from one account (T1558.003).
+
+    Tools that roast one account at a time, or a short list, stay under TW-KERB-001's
+    five services. Clients that support AES never ask for RC4 on their own, so an RC4
+    ticket for a service run by a user account is worth a look. A legacy service that
+    only speaks RC4 gets such tickets from many accounts; services that 5 or more
+    accounts requested RC4 tickets for in the case are left out. Computer accounts on
+    either side are left out: they are not roasting targets and old hosts still use RC4.
+    """
+    tickets = """(
+        WITH t AS (
+            SELECT event_time, user_name, service_name, source_ip, host_name
+            FROM events_deduped
+            WHERE event_code = '4769'
+              AND event_outcome = 'success'
+              AND json_extract_string(extra, '$.TicketEncryptionType') IN ('0x17', '0x18')
+              AND user_name IS NOT NULL AND user_name <> '' AND NOT ends_with(user_name, '$')
+              AND service_name IS NOT NULL AND service_name <> ''
+              AND NOT ends_with(service_name, '$')
+              AND lower(service_name) NOT LIKE 'krbtgt%'
+        ),
+        shared AS (
+            SELECT lower(service_name) AS service FROM t
+            GROUP BY 1 HAVING count(DISTINCT lower(user_name)) >= 5
+        )
+        SELECT * FROM t WHERE lower(service_name) NOT IN (SELECT service FROM shared)
+    ) AS tickets"""
+    return _sessions(
+        entity="user_name",
+        table=tickets,
+        where="TRUE",
+        gap_minutes=10,
+        extra=", service_name, source_ip, host_name",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               entity AS user_name, any_value(source_ip) AS source_ip, any_value(host_name) AS host_name,
+               'RC4 tickets for ' || array_to_string(list_sort(list(DISTINCT service_name)), ', ') AS detail""",
+        having="count(DISTINCT lower(service_name)) BETWEEN 1 AND 4",
+    )
+
+
 # User agents that name a tool built for attacking Entra ID and Azure. Kept to names whose
 # default user agent is documented, so a match is a strong signal on its own.
 ATTACK_TOOL_AGENTS = ("azurehound",)
@@ -625,6 +666,85 @@ def device_code_sql() -> str:
                entity AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
                'device code sign-in from ' || coalesce(any_value(source_ip), 'an unknown address') AS detail""",
         having="count(*) >= 1",
+    )
+
+
+def owner_added_sql() -> str:
+    """Someone made another account an owner of an application or service principal.
+
+    An owner can add credentials to the application and sign in as it, so this is a
+    quiet way to keep access (T1098). Creating an application makes its creator the
+    owner and logs the same operation, so an account adding itself is not reported.
+    """
+    return _sessions(
+        entity="lower(user_name)",
+        table="events_deduped",
+        where="""log_service = 'auditlogs'
+          AND regexp_matches(lower(event_action), '^add owner to (application|service principal)')
+          AND coalesce(event_outcome, 'success') <> 'failure'
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND target_user_name IS NOT NULL AND target_user_name <> ''
+          AND lower(split_part(user_name, '@', 1)) <> lower(split_part(target_user_name, '@', 1))""",
+        gap_minutes=60,
+        extra=", user_name, target_user_name, target_resource, source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'made ' || string_agg(DISTINCT target_user_name, ', ' ORDER BY target_user_name)
+               || ' owner of ' || count(DISTINCT coalesce(target_resource, '?')) || ' application(s)' AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def source_anchor_sql() -> str:
+    """A user's on-premises anchor (immutableId) was changed in the cloud.
+
+    Setting the anchor lets a forged federation token sign in as that user (T1098).
+    The directory sync account sets it as part of normal sync, so changes made by sync
+    accounts are not reported.
+    """
+    return _sessions(
+        entity="lower(user_name)",
+        table="events_deduped",
+        where="""log_service = 'auditlogs'
+          AND lower(event_action) LIKE 'update user%'
+          AND coalesce(event_outcome, 'success') <> 'failure'
+          AND json_extract_string(extra, '$.ModifiedProperties') ILIKE '%SourceAnchor%'
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND NOT regexp_matches(
+            lower(user_name), '^(sync_|adtoaadsyncserviceaccount|on-premises directory synchronization)'
+          )
+          AND lower(user_name) NOT LIKE '%connect%sync%'""",
+        gap_minutes=60,
+        extra=", user_name, target_user_name, source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'changed the on-premises anchor of '
+               || coalesce(string_agg(DISTINCT target_user_name, ', ' ORDER BY target_user_name), 'a user')
+               AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def mailbox_sweep_sql() -> str:
+    """One application read mail in five or more mailboxes within an hour (T1114.002).
+
+    An application with access to every mailbox can read them all through Graph or EWS.
+    Backup, archiving and eDiscovery tools do this too, so this is medium and names the
+    application so it can be allowed.
+    """
+    return _sessions(
+        entity="json_extract_string(extra, '$.AppId')",
+        table="events_deduped",
+        where="""lower(event_action) = 'mailitemsaccessed'
+          AND json_extract_string(extra, '$.AppId') IS NOT NULL
+          AND target_user_name IS NOT NULL AND target_user_name <> ''""",
+        gap_minutes=60,
+        extra=", user_name, target_user_name, source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'application ' || entity || ' read mail in '
+               || count(DISTINCT lower(target_user_name)) || ' mailboxes' AS detail""",
+        having="count(DISTINCT lower(target_user_name)) >= 5",
     )
 
 

@@ -13,7 +13,12 @@ detection:
     message|contains:
       - 1131f6aa-9c07-11d1-f79f-00c04fc2dcd2
       - 1131f6ad-9c07-11d1-f79f-00c04fc2dcd2
-  condition: selection_event and selection_guid
+      # Splunk's text rendering shows the right by name instead of its GUID.
+      - Replicating Directory Changes All
+  domain_controller:
+    # Domain controllers replicate with each other under their computer accounts.
+    user.name|endswith: $
+  condition: selection_event and selection_guid and not domain_controller
 level: high
 tags:
   - attack.credential_access

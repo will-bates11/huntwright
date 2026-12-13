@@ -112,6 +112,10 @@ Azure Monitor diagnostic exports (one JSON object per record with `time`, `categ
 
 In Unified Audit Log sign-in records, `ResultStatus` describes the audit write, so the outcome comes from the operation name, the result code from `ErrorNumber`, and the user agent from `ExtendedProperties`.
 
+In Unified Audit Log directory records, `target_resource` comes from the role, app role, application, and service principal names in `ModifiedProperties` (and the domain name for domain operations). Other property values are not copied, because they can hold credential material. In Exchange records, `target_resource` lists the cmdlet parameters that were given a value, without the values, and `target_user_name` is the mailbox owner when the record names one.
+
+Splunk's text rendering of Windows events maps its header lines to the XML names (`EventCode` to `EventID`, `ComputerName` to `Computer`, `LogName` to `Channel`) and its message labels to the event's field names. `Account Name` and `Account Domain` become `Subject*` or `Target*` by the section they are in. An indented line with no label continues the field above it.
+
 Windows events saved as XML are read one `<Event>` at a time. A record with a DTD or entity declaration is refused, an event without `EventID` is counted as malformed, and an event larger than 8 MB is skipped.
 
 `event.category` is set from the same classification, or from ECS `event.category` when the document already has one.

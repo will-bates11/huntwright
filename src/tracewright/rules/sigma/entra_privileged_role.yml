@@ -13,6 +13,10 @@ detection:
   selection_role:
     target.resource|contains:
       - Global Administrator
+      # Older names the Unified Audit Log still records for the same roles.
+      - Company Administrator
+      - Exchange Service Administrator
+      - SharePoint Service Administrator
       - Privileged Role Administrator
       - Privileged Authentication Administrator
       - Exchange Administrator

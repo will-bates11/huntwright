@@ -1,6 +1,6 @@
 title: Mailbox inbox rule changed
 id: tw-inbox-rule
-description: An inbox rule was created or updated.
+description: An inbox rule was created or updated. Rules that forward mail are reported by tw-inbox-rule-forwarding.
 status: stable
 logsource:
   product: m365
@@ -9,7 +9,12 @@ detection:
     event.action|contains:
       - New-InboxRule
       - Set-InboxRule
-  condition: selection
+  forwarding:
+    target.resource|contains:
+      - ForwardTo
+      - ForwardAsAttachmentTo
+      - RedirectTo
+  condition: selection and not forwarding
 level: medium
 tags:
   - attack.defense_evasion

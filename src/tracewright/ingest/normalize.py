@@ -747,7 +747,13 @@ def _person_name(value: object) -> str | None:
 
 
 def _targets(view: _View) -> tuple[str | None, str | None]:
-    user = _text(view.get("TargetUserName", "TargetAccount", "TargetAccountUpn", "RecipientAddress", "ObjectId"))
+    user = _text(
+        view.get(
+            "TargetUserName", "TargetAccount", "TargetAccountUpn", "RecipientAddress", "MailboxOwnerUPN", "ObjectId"
+        )
+    )
+    if user and user.lower() == "not available":
+        user = None
     resource = _text(view.get("ResourceId", "ResourceDisplayName", "OfficeObjectId", "ObjectName"))
     targets = _as_obj(view.get("TargetResources", "targetResources"))
     if isinstance(targets, list):
@@ -773,9 +779,82 @@ def _targets(view: _View) -> tuple[str | None, str | None]:
             user = users[0]
         if roles:
             resource = "; ".join(dict.fromkeys(roles))[:300]
+    ual_resource = _ual_modified_resource(view) or _exchange_parameter_names(view)
+    if ual_resource:
+        resource = ual_resource
     if not resource:
         resource = _text(view.get("GroupName", "TargetUserName"))
     return user, resource
+
+
+# Unified Audit Log directory records name what changed in ModifiedProperties. Only these
+# values are read: role, permission, application and domain names. Other values can hold
+# credential material, so they are never copied.
+_UAL_RESOURCE_PROPERTIES = (
+    "role.displayname",
+    "role.wellknownobjectname",
+    "approle.value",
+    "approle.displayname",
+    "application.displayname",
+    "serviceprincipal.displayname",
+)
+
+
+# Exchange cmdlet parameters as the audit log records them, either a JSON list or the
+# same list written with single quotes. Only the name and whether a value was set are read.
+_EXCHANGE_PARAMETER = re.compile(
+    r"""['"]Name['"]\s*:\s*['"]([A-Za-z][A-Za-z0-9]{0,63})['"]\s*,\s*['"]Value['"]\s*:\s*(['"]?)(.?)"""
+)
+_EXCHANGE_PARAMETERS_MAX = 20_000
+
+
+def _exchange_parameter_names(view: _View) -> str | None:
+    """Names of the Exchange cmdlet parameters that were given a value.
+
+    Values are left out: they hold addresses and rule text. The names are enough to tell
+    a forwarding change (ForwardingSmtpAddress, BlindCopyTo) from a routine one, and an
+    empty value (forwarding turned off) is not counted.
+    """
+    if str(view.get("Workload") or "").lower() != "exchange":
+        return None
+    raw = view.get("Parameters")
+    names: list[str] = []
+    if isinstance(raw, list):
+        for item in raw[:50]:
+            if isinstance(item, dict):
+                name = str(item.get("Name") or "")
+                value = item.get("Value")
+                if name and value not in (None, "", False):
+                    names.append(name[:64])
+    elif isinstance(raw, str):
+        for match in _EXCHANGE_PARAMETER.finditer(raw[:_EXCHANGE_PARAMETERS_MAX]):
+            quote, first = match.group(2), match.group(3)
+            empty = first == quote if quote else first in {"", "N", "n", "F", "f"}
+            if not empty:
+                names.append(match.group(1))
+            if len(names) >= 50:
+                break
+    return ", ".join(dict.fromkeys(names))[:300] if names else None
+
+
+def _ual_modified_resource(view: _View) -> str | None:
+    props = _as_obj(view.get("ModifiedProperties"))
+    if not isinstance(props, list):
+        return None
+    domain_change = "domain" in str(view.get("Operation") or "").lower()
+    found: list[str] = []
+    for prop in props[:50]:
+        if not isinstance(prop, dict):
+            continue
+        name = str(prop.get("Name") or "").lower()
+        if name not in _UAL_RESOURCE_PROPERTIES and not (domain_change and name == "name"):
+            continue
+        value = _text(prop.get("NewValue"), 200)
+        if value:
+            # Some values are JSON lists of one string, such as ["contoso.com"].
+            found.append(value.strip().strip("[]").strip().strip('"').strip())
+    found = [item for item in found if item]
+    return "; ".join(dict.fromkeys(found))[:300] if found else None
 
 
 def _message(view: _View, action: str | None, resource: str | None) -> str | None:
@@ -801,7 +880,11 @@ def _message(view: _View, action: str | None, resource: str | None) -> str | Non
     if resource and resource not in " ".join(parts):
         parts.append(resource)
     props = _text(view.get("Properties", "EventData", "ParameterXml", "AdditionalDetails"), 600)
-    if props and ("1131f6a" in props.lower() or "role" in props.lower() or len(parts) < 2):
+    lowered = (props or "").lower()
+    # Directory replication rights appear as GUIDs in XML and by name in text renderings.
+    if props and (
+        "1131f6a" in lowered or "replicating directory changes" in lowered or "role" in lowered or len(parts) < 2
+    ):
         parts.append(props)
     if not parts and action:
         return action

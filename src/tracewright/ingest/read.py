@@ -1,4 +1,5 @@
-"""Streaming readers for JSONL, NDJSON, JSON documents, TSV, and Windows event XML.
+"""Streaming readers for JSONL, NDJSON, JSON documents, TSV, Windows event XML, and
+Splunk's text rendering of Windows event logs.
 
 Malformed records are counted and skipped. A single bad line never aborts the file.
 Line and element buffers are capped so one huge record cannot exhaust memory.
@@ -56,6 +57,10 @@ def iter_records(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadErr
             yield from _iter_lines(stream)
         elif mode == "xml":
             yield from _iter_xml_events(stream)
+        elif mode == "winevent_text":
+            yield from _iter_winevent_text(stream)
+        elif mode == "unknown":
+            yield ReadError(1, "unrecognized_format")
         else:
             yield from _iter_document(stream)
 
@@ -76,12 +81,19 @@ def _sniff(path: Path, header: bytes) -> str:
     sample = header.lstrip(b"\xef\xbb\xbf \t\r\n")
     if sample.startswith((b"<Event", b"<?xml")):
         return "xml"
-    if b"\n" in header:
-        first, rest = header.split(b"\n", 1)
+    if _WINEVENT_TEXT_HEAD.match(sample):
+        return "winevent_text"
+    if b"\n" in sample:
+        # Split the stripped sample so leading blank lines do not hide line-delimited JSON.
+        first, rest = sample.split(b"\n", 1)
         if first.strip().endswith(b"}") and rest.lstrip().startswith(b"{"):
             return "lines"
     if sample.startswith(b"[") or sample.startswith(b"{"):
         return "document"
+    # A .log file is read only when its content is one of the formats above. Plain
+    # application logs would otherwise produce one JSON error per line.
+    if name.endswith((".log", ".log.gz")):
+        return "unknown"
     return "lines"
 
 
@@ -174,15 +186,27 @@ def _iter_tsv(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadError]
 
 def _iter_document(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
     scanner = _DocumentScanner()
+    trailing = False
     for chunk in chunks:
-        scanner.feed(chunk)
+        used = scanner.feed(chunk)
         if scanner.done and scanner.mode == "done":
+            # Anything after the document (often more objects, one per line) would be
+            # dropped without a word. Report it so the loss shows in the ingest summary.
+            if scanner.closed_top_level:
+                trailing = bool(chunk[used:].strip()) or any(rest.strip() for rest in chunks)
             break
     yield from scanner.finish()
+    if trailing:
+        yield ReadError(scanner.index + 1, "trailing_data")
+
+
+# Only these keys hold a list of records. Any other array (ExtendedProperties, a list of
+# targets) belongs to a single record, and the whole object is that record.
+_WRAPPER_KEY = re.compile(rb'"(?i:records|value)"\s*:\s*\[$')
 
 
 class _DocumentScanner:
-    """Pull objects out of a JSON array or a wrapper object with a records/value array.
+    """Pull objects out of a JSON array, a records/value wrapper, or a single object.
 
     The scanner only understands enough structure to slice values. Each slice is parsed
     as JSON. A bad slice becomes a ReadError and scanning continues when the braces
@@ -199,12 +223,17 @@ class _DocumentScanner:
         self.index = 0
         self.out: list[tuple[int, dict[str, object]] | ReadError] = []
         self.done = False
+        # True once the outermost value has ended. Only then is later content unread.
+        # A wrapper object stops at the end of its records array, before its own close.
+        self.closed_top_level = False
 
-    def feed(self, chunk: bytes) -> None:
-        for byte in chunk:
+    def feed(self, chunk: bytes) -> int:
+        """Scan a chunk and return how many of its bytes were consumed."""
+        for position, byte in enumerate(chunk):
             if self.done:
-                return
+                return position
             self._one(byte)
+        return len(chunk)
 
     def finish(self) -> list[tuple[int, dict[str, object]] | ReadError]:
         if self.mode == "capture":
@@ -292,6 +321,7 @@ class _DocumentScanner:
             if byte == 0x5D and self.depth == self.array_depth:
                 self.mode = "done"
                 self.done = True
+                self.closed_top_level = self.array_depth == 1
                 return
             if byte == 0x2C:
                 return
@@ -310,13 +340,14 @@ class _DocumentScanner:
             if byte == 0x5D and self.depth == self.array_depth:
                 self.mode = "done"
                 self.done = True
+                self.closed_top_level = self.array_depth == 1
             return
         if self.mode == "wrapper":
             if not self._append(byte):
                 return
             if byte in (0x7B, 0x5B):
                 self.depth += 1
-                if byte == 0x5B and self.depth == 2:
+                if byte == 0x5B and self.depth == 2 and _WRAPPER_KEY.search(self.buf[-256:]):
                     self.buf.clear()
                     self.mode = "array"
                     self.array_depth = self.depth
@@ -327,6 +358,7 @@ class _DocumentScanner:
                     self._emit()
                     self.mode = "done"
                     self.done = True
+                    self.closed_top_level = True
             return
         if self.mode == "capture":
             self._capture(byte)
@@ -426,3 +458,175 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
 
 def _escape(value: str) -> str:
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+# Splunk's classic rendering of Windows event logs (WinEventLog source types): a local
+# timestamp line, KEY=value header lines, then Message= and the rendered message text.
+_WINEVENT_TEXT_HEAD = re.compile(rb"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} [AP]M\r?\n(?:[A-Za-z]+=[^\n]*\n)*LogName=")
+_WINEVENT_TEXT_START = re.compile(r"(\d{2})/(\d{2})/(\d{4}) (\d{2}):(\d{2}):(\d{2}) ([AP]M)$")
+_WINEVENT_TEXT_HEADER = re.compile(r"([A-Za-z]+)=(.*)$")
+_WINEVENT_TEXT_FIELD = re.compile(r"(\s*)([A-Za-z][A-Za-z0-9 ()/.\-]{0,60}):\s*(.*)$")
+_WINEVENT_TEXT_MAX_LINES = 5000
+_WINEVENT_HEADER_NAMES = {
+    "LogName": "Channel",
+    "EventCode": "EventID",
+    "ComputerName": "Computer",
+    "RecordNumber": "EventRecordID",
+    "SourceName": "Provider",
+}
+# The message text uses display names. These are the event schema names that the
+# XML rendering and Sentinel's SecurityEvent use for the same values.
+_WINEVENT_FIELD_NAMES = {
+    "Service Name": "ServiceName",
+    "Client Address": "IpAddress",
+    "Source Network Address": "IpAddress",
+    "Client Port": "IpPort",
+    "Source Port": "IpPort",
+    "Ticket Encryption Type": "TicketEncryptionType",
+    "Ticket Options": "TicketOptions",
+    "Failure Code": "Status",
+    "Error Code": "Status",
+    "Status": "Status",
+    "Sub Status": "SubStatus",
+    "Logon Type": "LogonType",
+    "Logon Process": "LogonProcessName",
+    "Authentication Package": "AuthenticationPackageName",
+    "Workstation Name": "WorkstationName",
+    "Source Workstation": "Workstation",
+    "Logon Account": "TargetUserName",
+    "New Process Name": "NewProcessName",
+    "Process Command Line": "CommandLine",
+    "Creator Process Name": "ParentProcessName",
+    "Process Name": "ProcessName",
+}
+# "Account Name" means a different account in each section of the message.
+_WINEVENT_SUBJECT_SECTIONS = frozenset({"subject", "creator subject"})
+_WINEVENT_TARGET_SECTIONS = frozenset(
+    {"new logon", "target subject", "account information", "account for which logon failed", "target account"}
+)
+
+
+def _iter_winevent_text(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    lines: list[str] = []
+    size = 0
+    number = 0
+    oversized = False
+    for raw in _text_lines(chunks):
+        line = raw.decode("utf-8", "replace").rstrip("\r")
+        if _WINEVENT_TEXT_START.match(line):
+            if lines or oversized:
+                number += 1
+                yield ReadError(number, "line_too_large") if oversized else _parse_winevent_text(number, lines)
+            lines, size, oversized = [line], len(raw), False
+            continue
+        if oversized or not lines:
+            continue
+        size += len(raw)
+        if size > MAX_RECORD_BYTES or len(lines) >= _WINEVENT_TEXT_MAX_LINES:
+            lines, oversized = [], True
+            continue
+        lines.append(line)
+    if lines or oversized:
+        number += 1
+        yield ReadError(number, "line_too_large") if oversized else _parse_winevent_text(number, lines)
+
+
+def _text_lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
+    """Lines of a stream, with any line longer than MAX_RECORD_BYTES cut to that size."""
+    buf = bytearray()
+    skipping = False
+    for chunk in chunks:
+        buf.extend(chunk)
+        while True:
+            idx = buf.find(b"\n")
+            if idx < 0:
+                if len(buf) > MAX_RECORD_BYTES:
+                    if not skipping:
+                        yield bytes(buf[:MAX_RECORD_BYTES])
+                    skipping = True
+                    buf.clear()
+                break
+            if not skipping:
+                yield bytes(buf[:idx])
+            skipping = False
+            del buf[: idx + 1]
+    if buf and not skipping:
+        yield bytes(buf)
+
+
+def _parse_winevent_text(number: int, lines: list[str]) -> tuple[int, dict[str, object]] | ReadError:
+    start = _WINEVENT_TEXT_START.match(lines[0])
+    if start is None:
+        return ReadError(number, "winevent_text")
+    month, day, year, hour, minute, second, half = start.groups()
+    hour_24 = int(hour) % 12 + (12 if half == "PM" else 0)
+    # The rendering carries no zone. It is taken as UTC, as Splunk's forwarders on
+    # Windows servers in a lab usually are; an offset in a real estate shows as skew.
+    record: dict[str, object] = {"TimeGenerated": f"{year}-{month}-{day}T{hour_24:02d}:{minute}:{second}Z"}
+    index = 1
+    while index < len(lines):
+        header = _WINEVENT_TEXT_HEADER.match(lines[index])
+        if header is None:
+            break
+        key, value = header.groups()
+        index += 1
+        if key == "Message":
+            lines = [value, *lines[index:]]
+            index = 0
+            break
+        record.setdefault(_WINEVENT_HEADER_NAMES.get(key, key), value.strip())
+    else:
+        lines = []
+        index = 0
+    if "EventID" not in record:
+        return ReadError(number, "winevent_text_no_event_id")
+    message: list[str] = []
+    names: list[str] = []
+    section = ""
+    last: str | None = None
+    for line in lines[index:]:
+        if len(message) < 200:
+            message.append(line)
+        match = _WINEVENT_TEXT_FIELD.match(line)
+        if match is None:
+            # An indented line with no label continues the field above it, as the
+            # rights listed under Properties in event 4662 do. A blank line ends it.
+            extra = line.strip()
+            if not extra:
+                last = None
+            elif last is not None and line[:1] in {" ", "\t"}:
+                record[last] = f"{record[last]} {extra}"[:_MAX_FIELD_CHARS]
+            continue
+        indent, label, value = match.groups()
+        label = label.strip()
+        value = value.strip()[:_MAX_FIELD_CHARS]
+        last = None
+        if not value:
+            if not indent:
+                section = label.lower()
+            continue
+        name = _winevent_field_name(section, label)
+        if name and name not in record and len(names) < _MAX_EVENT_FIELDS:
+            names.append(name)
+            record[name] = value
+            last = name
+    record["Message"] = "\n".join(message)[:_MAX_FIELD_CHARS]
+    data = "".join(f'<Data Name="{_escape(name)}">{_escape(str(record[name]))}</Data>' for name in names)
+    record["EventData"] = "<EventData>" + data + "</EventData>"
+    return number, record
+
+
+def _winevent_field_name(section: str, label: str) -> str | None:
+    if label in {"Account Name", "Account Domain"}:
+        suffix = "UserName" if label == "Account Name" else "DomainName"
+        if section in _WINEVENT_SUBJECT_SECTIONS:
+            return "Subject" + suffix
+        if section in _WINEVENT_TARGET_SECTIONS:
+            return "Target" + suffix
+        return None
+    mapped = _WINEVENT_FIELD_NAMES.get(label)
+    if mapped:
+        return mapped
+    # Sysmon and most other providers render the schema name itself (Image, CommandLine).
+    compact = "".join(part[:1].upper() + part[1:] for part in re.split(r"[^A-Za-z0-9]+", label) if part)
+    return compact or None
