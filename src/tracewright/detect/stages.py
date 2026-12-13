@@ -1,4 +1,4 @@
-"""One list of attack stages for AWS, Okta and Google Workspace events, and one key per person.
+"""One list of attack stages for AWS, Okta, Google Workspace and Google Cloud events, and one key per person.
 
 The Microsoft markers in native.py match free-text display names. The sources here name
 each operation exactly, so stages are an exact list of operation names. Only operations
@@ -10,7 +10,7 @@ Stages: recon, credential, priv_esc, persistence, defense_evasion, execution, co
 
 from __future__ import annotations
 
-PLATFORM_SOURCES = "('aws', 'okta', 'google_workspace')"
+PLATFORM_SOURCES = "('aws', 'okta', 'google_workspace', 'gcp')"
 
 
 def _names(values: tuple[str, ...]) -> str:
@@ -143,10 +143,40 @@ GWS_DEFENSE_EVASION = (
 )
 GWS_COLLECTION = ("download", "TAKEOUT_DATA_EXPORT", "EMAIL_LOG_SEARCH")
 
+# Google Cloud methods are matched on the last part of methodName, so the API version
+# (v1, v2beta) does not matter. Compute and storage methods are lower-case and dotted.
+GCP_RECON_SERVICES = (
+    "iam.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
+    "cloudasset.googleapis.com",
+    "serviceusage.googleapis.com",
+)
+GCP_RECON = ("GetIamPolicy", "TestIamPermissions", "SearchAllIamPolicies", "SearchAllResources", "ListSecrets")
+GCP_CREDENTIAL = ("AccessSecretVersion", "GenerateAccessToken", "GenerateIdToken", "SignBlob", "SignJwt")
+GCP_PERSISTENCE = (
+    "CreateServiceAccountKey",
+    "UploadServiceAccountKey",
+    "CreateServiceAccount",
+    "CreateWorkloadIdentityPoolProvider",
+    "setMetadata",
+    "setCommonInstanceMetadata",
+)
+GCP_LOGGING_EVASION = (
+    "DeleteSink",
+    "UpdateSink",
+    "CreateExclusion",
+    "UpdateExclusion",
+    "DeleteLog",
+    "DeleteBucket",
+    "UpdateBucket",
+)
+
 SENSITIVE_STAGES = "('credential', 'priv_esc', 'persistence', 'defense_evasion')"
 
 _OK = "event_outcome = 'success'"
 _ACTION = "coalesce(event_action, '')"
+_GCP_METHOD = "regexp_extract(coalesce(event_action, ''), '[^.]+$')"
+_GCP_SERVICE = "coalesce(cloud_service, '')"
 _SERVICE = "lower(split_part(coalesce(cloud_service, ''), '.', 1))"
 
 # CASE branches for the three sources. native.py puts them ahead of the Microsoft markers,
@@ -171,8 +201,65 @@ PLATFORM_STAGE_BRANCHES = f"""
   WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_PRIV_ESC)} THEN 'priv_esc'
   WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_PERSISTENCE)} THEN 'persistence'
   WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_COLLECTION)} THEN 'collection'
+  WHEN log_product = 'gcp' AND {_OK} AND {_GCP_SERVICE} = 'logging.googleapis.com'
+       AND {_GCP_METHOD} IN {_names(GCP_LOGGING_EVASION)} THEN 'defense_evasion'
+  WHEN log_product = 'gcp' AND {_OK} AND {_GCP_METHOD} = 'DisableService'
+       AND lower(coalesce(target_resource, ''))
+           SIMILAR TO '.*/services/(logging|monitoring|securitycenter)[.]googleapis[.]com' THEN 'defense_evasion'
+  WHEN log_product = 'gcp' AND {_OK} AND {_GCP_METHOD} = 'SetIamPolicy'
+       AND coalesce(json_extract_string(extra, '$.privilegedRoleAdded'), '') = 'true' THEN 'priv_esc'
+  WHEN log_product = 'gcp' AND {_OK} AND ({_GCP_METHOD} IN {_names(GCP_PERSISTENCE)}
+       OR {_ACTION} = 'storage.hmacKeys.create'
+       OR ({_GCP_SERVICE} = 'apikeys.googleapis.com' AND {_GCP_METHOD} = 'CreateKey')) THEN 'persistence'
+  WHEN log_product = 'gcp' AND {_OK} AND {_GCP_METHOD} IN {_names(GCP_CREDENTIAL)} THEN 'credential'
+  WHEN log_product = 'gcp' AND {_OK} AND {_ACTION} = 'storage.objects.get' THEN 'collection'
+  WHEN log_product = 'gcp' AND ({_GCP_METHOD} IN {_names(GCP_RECON)}
+       OR ({_GCP_SERVICE} IN {_names(GCP_RECON_SERVICES)}
+           AND regexp_matches({_GCP_METHOD}, '^(List|Get|Search)'))) THEN 'recon'
   WHEN log_product IN {PLATFORM_SOURCES} THEN NULL
 """
+
+# AI model use and the steps that unlock it, per cloud. Stolen keys are used to run paid
+# models (LLMjacking): the caller checks which models it can reach, turns on access, takes
+# keys or deploys a model, then invokes. Azure OpenAI data-plane logs carry no result, so
+# an unknown outcome counts there.
+AI_INVOKE = f"""(
+  (log_product = 'aws' AND {_ACTION} IN ('InvokeModel', 'InvokeModelWithResponseStream', 'Converse', 'ConverseStream'))
+  OR (log_product = 'azure' AND lower({_ACTION}) IN ('chatcompletions_create', 'completions_create',
+      'embeddings_create', 'imagesgenerations_create', 'responses_create'))
+  OR (log_product = 'gcp' AND {_GCP_SERVICE} IN ('aiplatform.googleapis.com', 'generativelanguage.googleapis.com')
+      AND {_GCP_METHOD} IN ('Predict', 'RawPredict', 'StreamRawPredict', 'ServerStreamingPredict',
+                           'GenerateContent', 'StreamGenerateContent'))
+)"""
+AI_SETUP = f"""(
+  (log_product = 'aws' AND {_ACTION} IN ('ListFoundationModels', 'GetFoundationModelAvailability',
+      'PutUseCaseForModelAccess', 'CreateFoundationModelAgreement', 'PutFoundationModelEntitlement',
+      'ListFoundationModelAgreementOffers', 'GetModelInvocationLoggingConfiguration',
+      'DeleteModelInvocationLoggingConfiguration'))
+  OR (log_product = 'azure' AND upper({_ACTION}) IN ('MICROSOFT.COGNITIVESERVICES/ACCOUNTS/LISTKEYS/ACTION',
+      'MICROSOFT.COGNITIVESERVICES/ACCOUNTS/REGENERATEKEY/ACTION',
+      'MICROSOFT.COGNITIVESERVICES/ACCOUNTS/DEPLOYMENTS/WRITE',
+      'MICROSOFT.COGNITIVESERVICES/ACCOUNTS/RAIPOLICIES/WRITE'))
+  OR (log_product = 'gcp' AND (
+      ({_GCP_METHOD} = 'EnableService' AND lower(coalesce(target_resource, ''))
+          SIMILAR TO '.*/services/(aiplatform|generativelanguage)[.]googleapis[.]com')
+      OR ({_GCP_SERVICE} = 'apikeys.googleapis.com' AND {_GCP_METHOD} = 'CreateKey')
+      OR ({_GCP_SERVICE} = 'aiplatform.googleapis.com'
+          AND {_GCP_METHOD} IN ('ListPublisherModels', 'GetPublisherModel', 'DeployModel'))))
+)"""
+AI_OUTCOME_OK = "(event_outcome = 'success' OR (log_product = 'azure' AND event_outcome = 'unknown'))"
+
+# The Azure AI account an event touches, from its resource id. Management calls name the
+# account or one of its deployments; data-plane calls name the account.
+AZURE_AI_ACCOUNT = (
+    "CASE WHEN log_product = 'azure' THEN nullif(regexp_extract(lower(coalesce(target_resource, '')), "
+    "'^.*/providers/microsoft[.]cognitiveservices/accounts/[^/]+'), '') END"
+)
+
+# Azure OpenAI calls made with an account key name no caller; the account stands in for
+# the identity so that its usual networks can be learnt.
+AI_RESOURCE_IDENTITY = f"CASE WHEN {AZURE_AI_ACCOUNT} IS NOT NULL THEN 'resource:' || {AZURE_AI_ACCOUNT} END"
+
 
 # One key per person or workload across sources. An AWS SSO session is named after the
 # person's mail address, so it joins their Okta and Workspace activity. Any other assumed

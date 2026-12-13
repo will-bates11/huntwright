@@ -1,4 +1,4 @@
-"""Map AWS CloudTrail, Okta System Log and Google Workspace audit records onto events.
+"""Map AWS CloudTrail, Okta System Log, Google Workspace and Google Cloud audit records onto events.
 
 Each source is recognised by keys its own exports always carry, so a file needs no
 particular name. Only named fields are copied: request bodies, policy documents and
@@ -29,6 +29,8 @@ def saas_event(record: dict[str, Any]) -> Event | None:
         return _okta(record)
     if _is_workspace(record):
         return _workspace(record)
+    if _is_gcp_audit(record):
+        return _gcp_audit(record)
     return None
 
 
@@ -488,5 +490,137 @@ def _workspace(record: dict[str, Any]) -> Event:
         cloud_provider="google",
         cloud_account_id=text(ident.get("customerId"), 60),
         cloud_service=application,
+        extra=dumps(extra),
+    )
+
+
+# Google Cloud audit logs -------------------------------------------------------------
+
+
+_GCP_AUDIT_TYPE = "type.googleapis.com/google.cloud.audit.AuditLog"
+
+
+def _is_gcp_audit(record: dict[str, Any]) -> bool:
+    payload = record.get("protoPayload")
+    return isinstance(payload, dict) and payload.get("@type") == _GCP_AUDIT_TYPE and "methodName" in payload
+
+
+# Roles that let the holder change who can do what, read every secret, or act as any
+# service account. Adding one is a privilege change; other role grants are routine.
+_GCP_PRIVILEGED_ROLES = frozenset(
+    {
+        "roles/owner",
+        "roles/editor",
+        "roles/iam.securityAdmin",
+        "roles/iam.serviceAccountAdmin",
+        "roles/iam.serviceAccountKeyAdmin",
+        "roles/iam.serviceAccountTokenCreator",
+        "roles/iam.serviceAccountUser",
+        "roles/iam.workloadIdentityPoolAdmin",
+        "roles/iam.roleAdmin",
+        "roles/iam.organizationRoleAdmin",
+        "roles/resourcemanager.organizationAdmin",
+        "roles/resourcemanager.projectIamAdmin",
+        "roles/resourcemanager.folderAdmin",
+        "roles/secretmanager.admin",
+        "roles/secretmanager.secretAccessor",
+        "roles/cloudfunctions.admin",
+        "roles/compute.admin",
+        "roles/container.admin",
+        "roles/storage.admin",
+    }
+)
+_GCP_ROLES_MAX = 20
+
+
+def _gcp_added_roles(payload: dict[str, Any]) -> list[str]:
+    """Roles added by an IAM policy change, from the policy delta audit logs record."""
+    delta = _obj(_obj(payload.get("serviceData")).get("policyDelta"))
+    if not delta:
+        delta = _obj(_obj(payload.get("metadata")).get("datasetChange"))
+    changes = delta.get("bindingDeltas")
+    if not isinstance(changes, list):
+        return []
+    roles: list[str] = []
+    for change in changes[:200]:
+        if not isinstance(change, dict) or str(change.get("action", "")).upper() != "ADD":
+            continue
+        role = text(change.get("role"), 120)
+        if role and role not in roles:
+            roles.append(role)
+        if len(roles) >= _GCP_ROLES_MAX:
+            break
+    return roles
+
+
+def _gcp_category(service: str, method: str) -> str:
+    if service in {"iam.googleapis.com", "iamcredentials.googleapis.com", "cloudresourcemanager.googleapis.com"}:
+        return "iam"
+    if service == "login.googleapis.com" or method.endswith(".Login"):
+        return "authentication"
+    return "cloud"
+
+
+def _gcp_audit(record: dict[str, Any]) -> Event:
+    payload = _obj(record.get("protoPayload"))
+    auth = _obj(payload.get("authenticationInfo"))
+    request_meta = _obj(payload.get("requestMetadata"))
+    status = _obj(payload.get("status"))
+    labels = _obj(_obj(record.get("resource")).get("labels"))
+    service = text(payload.get("serviceName"), 200) or ""
+    method = text(payload.get("methodName"), 300) or ""
+    code = status.get("code")
+    failed = isinstance(code, int) and not isinstance(code, bool) and code != 0
+    log_name = text(record.get("logName"), 300) or ""
+    # logName ends with cloudaudit.googleapis.com%2Factivity (or data_access, system_event,
+    # policy); the kind tells admin changes from data reads.
+    kind = unquote(log_name).rsplit("/", 1)[-1] if log_name else ""
+
+    extra: dict[str, object] = {}
+    for key, value in (
+        ("logKind", kind),
+        ("severity", record.get("severity")),
+        ("statusCode", code if failed else None),
+        ("statusMessage", status.get("message") if failed else None),
+        ("principalSubject", auth.get("principalSubject")),
+        ("resourceType", _obj(record.get("resource")).get("type")),
+    ):
+        kept = _scalar(value)
+        if kept is not None:
+            extra[key] = kept
+    roles = _gcp_added_roles(payload)
+    if roles:
+        extra["addedRoles"] = ",".join(roles)
+        extra["privilegedRoleAdded"] = any(role in _GCP_PRIVILEGED_ROLES for role in roles)
+    delegation = auth.get("serviceAccountDelegationInfo")
+    if isinstance(delegation, list) and delegation:
+        extra["delegated"] = True
+
+    # The key a service account signed in with ties its calls together, like an AWS
+    # access key; it is stored as a fingerprint only.
+    key_name = text(auth.get("serviceAccountKeyName"), 400)
+    category = _gcp_category(service, method)
+    return Event(
+        event_time=parse_time(record.get("timestamp") or record.get("receiveTimestamp")),
+        event_category=category,
+        event_type="start" if category == "authentication" else "info",
+        event_action=method or None,
+        event_outcome="failure" if failed else "success",
+        event_dataset="gcp.audit",
+        event_provider="gcp",
+        log_product="gcp",
+        log_service="audit",
+        event_code=str(code) if failed else None,
+        message=text(status.get("message"), 500) if failed else None,
+        user_name=text(auth.get("principalEmail"), 200),
+        user_email=text(auth.get("principalEmail"), 200),
+        target_resource=text(payload.get("resourceName"), 400),
+        source_ip=ip(request_meta.get("callerIp")),
+        user_agent=text(request_meta.get("callerSuppliedUserAgent"), 800),
+        token_hash=fingerprint(key_name) if key_name else None,
+        cloud_provider="gcp",
+        cloud_account_id=text(labels.get("project_id"), 100),
+        cloud_region=text(labels.get("location") or labels.get("region") or labels.get("zone"), 60),
+        cloud_service=service or None,
         extra=dumps(extra),
     )

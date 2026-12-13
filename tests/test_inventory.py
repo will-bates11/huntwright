@@ -5,14 +5,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from tracewright.detect.run import packaged_rules_dir, run_detections
+from tracewright.files import dataset_name, is_inventory
 from tracewright.ingest.run import ingest_paths
 from tracewright.store import CaseStore
 from tracewright.web.server import _graph
 
 
 def test_snapshot_is_context_for_a_role_alert(tmp_path: Path) -> None:
-    state = tmp_path / "export" / "entra-mizan-state"
+    state = tmp_path / "export" / "entra-tenant-state"
     audits = tmp_path / "export" / "entra-lab"
     state.mkdir(parents=True)
     audits.mkdir()
@@ -116,3 +119,32 @@ def test_snapshot_is_context_for_a_role_alert(tmp_path: Path) -> None:
     if flagged:
         assert flagged[0]["privileged"] is True
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected"),
+    [
+        ("entra-state", True),
+        ("azure-state", True),
+        ("entra-contoso-state", True),
+        ("Azure-Prod-State", True),
+        ("state", False),
+        ("entra-state-old", False),
+        ("okta-state", False),
+    ],
+)
+def test_snapshot_folders(folder: str, expected: bool) -> None:
+    assert is_inventory(Path("export") / folder / "users.jsonl") is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("logs-windows.sysmon_operational-default.ndjson", "windows.sysmon_operational"),
+        ("logs-endpoint.events.process-prod.ndjson.gz", "endpoint.events.process"),
+        ("logs-system.auth.ndjson", "system.auth"),
+        ("SigninLogs.jsonl", "SigninLogs"),
+    ],
+)
+def test_elastic_stream_names_drop_the_namespace(name: str, expected: str) -> None:
+    assert dataset_name(Path(name)) == expected

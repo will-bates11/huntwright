@@ -13,6 +13,11 @@ import zlib
 from datetime import datetime
 
 from tracewright.detect.stages import (
+    AI_INVOKE,
+    AI_OUTCOME_OK,
+    AI_RESOURCE_IDENTITY,
+    AI_SETUP,
+    AZURE_AI_ACCOUNT,
     NETWORK_KEY,
     PERSON_KEY,
     PLATFORM_SOURCES,
@@ -93,7 +98,7 @@ END
 
 # A person or workload: the stages.py key, else the account id (Graph logs carry only the
 # object id). Agent checks group by this and the source address.
-_IDENTITY = f"coalesce({PERSON_KEY}, lower(nullif(user_id, '')))"
+_IDENTITY = f"coalesce({PERSON_KEY}, lower(nullif(user_id, '')), {AI_RESOURCE_IDENTITY})"
 
 # Sign-ins that show the person was at that network: an interactive identity-provider
 # sign-in, not an SSO hop into an app (a stolen session makes those without a password).
@@ -103,7 +108,7 @@ _IDP_SIGN_IN = """event_outcome = 'success' AND (
     OR (log_product = 'entra' AND lower(coalesce(event_dataset, '')) = 'signinlogs')
 )"""
 
-# An AWS, Okta or Google Workspace event from a network vouched for its identity. Speed and
+# An AWS, Google Cloud, Okta or Google Workspace event from a network vouched for its identity. Speed and
 # volume checks leave these out: pipelines, scanners and coding agents on their usual
 # networks are fast by design. Other sources carry no vouching and stay in.
 _ROUTINE_PLATFORM = f"(log_product IN {PLATFORM_SOURCES} AND vouched)"
@@ -457,7 +462,7 @@ def foothold_sql() -> str:
 def chain_sql() -> str:
     """Ordered attack stages for one entity within a session (gap 45 minutes).
 
-    AWS, Okta and Google Workspace events are keyed by person or workload (an SSO
+    AWS, Google Cloud, Okta and Google Workspace events are keyed by person or workload (an SSO
     session joins the person's other accounts) and classed by the exact operation list in
     stages.py. For those sources the session counts only when at least one of its events
     came from a network the identity is not vouched for, so an administrator's routine
@@ -1853,7 +1858,7 @@ def unvouched_change_sql() -> str:
     """A sensitive change made from a network the identity never used before (T1078).
 
     The change is a privilege grant, a new credential or account, a weakened defence, or a
-    secret read (the stages in stages.py, for AWS, Okta and Google Workspace). The network
+    secret read (the stages in stages.py, for AWS, Google Cloud, Okta and Google Workspace). The network
     must be public and not vouched for the identity: no identity-provider sign-in from it
     and fewer than three days of use. Grouped per identity and address in one hour.
     """
@@ -1925,52 +1930,143 @@ def tireless_session_sql() -> str:
     """
 
 
-_BEDROCK_INVOKE = "('InvokeModel', 'InvokeModelWithResponseStream', 'Converse', 'ConverseStream')"
-_BEDROCK_SETUP = """('ListFoundationModels', 'GetFoundationModelAvailability', 'PutUseCaseForModelAccess',
-    'CreateFoundationModelAgreement', 'PutFoundationModelEntitlement', 'ListFoundationModelAgreementOffers',
-    'GetModelInvocationLoggingConfiguration', 'DeleteModelInvocationLoggingConfiguration')"""
-
-
 def model_abuse_sql() -> str:
-    """Bedrock models invoked after the caller checked or unlocked model access (T1496).
+    """Cloud AI models invoked after the caller checked or unlocked model access (T1496).
 
     Stolen keys are used to run paid models for others (LLMjacking). The attacker first
-    lists models, checks availability or accepts a model agreement, then invokes. It fires
-    on an identity and address with at least one such call and ten invocations within a
-    session (gap 60 minutes), or 50 invocations from a network not vouched for the
-    identity. Applications that only invoke from their usual network are left out.
+    lists models, accepts a model agreement, enables the AI API, takes an account key or
+    deploys a model, then invokes. Covered: AWS Bedrock, Azure OpenAI and AI Services, and
+    Google Vertex AI and Gemini. It fires on a scope and address, from a network not
+    vouched for the identity, with at least one such call and ten invocations within a
+    session (gap 60 minutes), or with 50 invocations. Applications on their usual network
+    are left out, even when they look a model up before calling it.
+
+    The scope is the identity, except on Azure: a key holder's calls name no caller, so the
+    AI account ties the key listing to the calls made with the key.
     """
     return f"""
     WITH {_vouched_ctes()},
     base AS (
-        SELECT identity, source_ip, event_time, event_action, vouched, user_name
+        SELECT CASE WHEN log_product = 'azure' THEN coalesce({AZURE_AI_ACCOUNT}, identity) ELSE identity END
+                   AS scope,
+            source_ip, event_time, vouched, user_name,
+            {AI_INVOKE} AS is_invoke,
+            log_product = 'azure' AND {AZURE_AI_ACCOUNT} IS NOT NULL AS is_account
         FROM scored
-        WHERE log_product = 'aws' AND event_outcome = 'success'
-          AND identity IS NOT NULL AND nullif(source_ip, '') IS NOT NULL
-          AND (event_action IN {_BEDROCK_INVOKE} OR event_action IN {_BEDROCK_SETUP})
+        WHERE {AI_OUTCOME_OK}
+          AND nullif(source_ip, '') IS NOT NULL
+          AND ({AI_INVOKE} OR {AI_SETUP})
     ),
     lagged AS (
-        SELECT *, lag(event_time) OVER (PARTITION BY identity, source_ip ORDER BY event_time) AS prev_time
+        SELECT *, lag(event_time) OVER (PARTITION BY scope, source_ip ORDER BY event_time) AS prev_time
         FROM base
+        WHERE scope IS NOT NULL
     ),
     marked AS (
         SELECT *, sum(CASE WHEN prev_time IS NULL OR date_diff('minute', prev_time, event_time) > 60
                            THEN 1 ELSE 0 END)
-               OVER (PARTITION BY identity, source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id
+               OVER (PARTITION BY scope, source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id
         FROM lagged
     ),
     sessions AS (
-        SELECT identity, source_ip, sess_id,
-            count(*) FILTER (WHERE event_action IN {_BEDROCK_INVOKE}) AS invokes,
-            count(*) FILTER (WHERE event_action IN {_BEDROCK_SETUP}) AS setup,
+        SELECT scope, source_ip, sess_id,
+            count(*) FILTER (WHERE is_invoke) AS invokes,
+            count(*) FILTER (WHERE NOT is_invoke) AS setup,
             bool_or(NOT vouched) AS unvouched,
+            -- On Azure the scope is an account; name the person who listed its keys.
+            CASE WHEN bool_or(is_account) THEN coalesce(max(nullif(user_name, '')), scope) ELSE scope END AS who,
             min(event_time) AS t0, max(event_time) AS t1
         FROM marked
         GROUP BY 1, 2, 3
     )
-    SELECT identity || '|' || source_ip AS entity, invokes + setup AS n, t0, t1,
-        identity AS user_name, source_ip, NULL AS host_name,
+    SELECT scope || '|' || source_ip AS entity, invokes + setup AS n, t0, t1,
+        who AS user_name, source_ip, NULL AS host_name,
         invokes || ' model invocations after ' || setup || ' model access call(s)' AS detail
     FROM sessions
-    WHERE (setup >= 1 AND invokes >= 10) OR (invokes >= 50 AND unvouched)
+    WHERE unvouched AND ((setup >= 1 AND invokes >= 10) OR invokes >= 50)
+    """
+
+
+# Coding agents and MCP servers. Matched on the program's file name, or on the package in
+# the command line when the agent runs under node or python.
+_BASE = "regexp_extract(lower(replace(coalesce({col}, ''), '\\', '/')), '[^/]+$')"
+_PROC = _BASE.format(col="process_name")
+_PARENT = _BASE.format(col="parent_process_name")
+_CMD = "lower(coalesce(process_command_line, ''))"
+_AGENT_PROGRAMS = (
+    "('claude', 'claude.exe', 'codex', 'codex.exe', 'gemini', 'gemini.cmd', 'aider', 'cursor-agent', "
+    "'goose', 'opencode', 'copilot', 'qwen')"
+)
+_AGENT_PACKAGES = (
+    "'@anthropic-ai/claude-code|claude-code/cli[.]js|@openai/codex|@google/gemini-cli|"
+    "@modelcontextprotocol/server-|(^|[/ ])mcp-server-[a-z]|@github/copilot'"
+)
+_AGENT_PROCESS = f"({_PROC} IN {_AGENT_PROGRAMS} OR regexp_matches({_CMD}, {_AGENT_PACKAGES}))"
+# Flags that let the agent run every tool without asking.
+_AGENT_UNATTENDED = (
+    "'--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo|"
+    "--trust-all-tools|--allow-all-tools|--approval-mode[= ]yolo|--full-auto'"
+)
+_WEB_SERVERS = (
+    "('w3wp.exe', 'httpd', 'httpd.exe', 'apache2', 'nginx', 'nginx.exe', 'php-fpm', 'php-cgi', 'php-cgi.exe', "
+    "'tomcat', 'tomcat9', 'sqlservr.exe')"
+)
+_SERVICE_USER = """(lower(coalesce(user_name, '')) IN ('www-data', 'apache', 'nginx', 'httpd', 'tomcat',
+    'network service', 'nt authority\\network service', 'local service', 'nt authority\\local service')
+    OR lower(coalesce(user_name, '')) LIKE 'iis apppool%')"""
+# A person starts an agent from a shell, a terminal or an editor.
+_INTERACTIVE = (
+    "('bash', 'zsh', 'fish', 'tmux', 'screen', 'pwsh', 'pwsh.exe', 'powershell.exe', 'cmd.exe', "
+    "'windowsterminal.exe', 'conhost.exe', 'openconsole.exe', 'explorer.exe', 'terminal', 'iterm2', "
+    "'code', 'code.exe', 'cursor', 'cursor.exe', 'windsurf', 'windsurf.exe', 'claude', 'claude.exe')"
+)
+_AGENT_CONFIG = (
+    "'/[.]claude/(settings([.]local)?[.]json|commands/|agents/|hooks/)|/[.]mcp[.]json$|"
+    "claude_desktop_config[.]json$|/[.]cursor/mcp[.]json$|/[.]gemini/settings[.]json$|"
+    "/[.]codex/config[.]toml$|/(claude|agents|gemini)[.]md$'"
+)
+_SERVER_PATHS = (
+    "'^(/var/www/|/srv/|/usr/share/nginx/|/opt/tomcat|c:/inetpub/|/etc/|c:/windows/system32/config/systemprofile/)'"
+)
+
+
+def agent_on_server_sql() -> str:
+    """Coding agents, MCP servers and agent settings placed on servers (T1059, T1543).
+
+    Three cases, each kept per host and reason for a day:
+    an agent or MCP server started by a web server or under a web or service account, an
+    agent run with every approval turned off by something other than a person's shell or
+    editor (an install script, cron or another program), and agent settings or
+    instructions written by a web server or into a web root or system folder. Attackers
+    have used installed coding agents to search hosts for secrets, and dropped agent
+    settings to plant instructions or tools. Command lines are not copied into the detail,
+    because they can hold keys and prompts.
+    """
+    path = "lower(replace(coalesce(file_path, ''), '\\', '/'))"
+    return f"""
+    WITH hits AS (
+        SELECT host_name, user_name, event_time,
+            CASE
+              WHEN {_AGENT_PROCESS} AND ({_PARENT} IN {_WEB_SERVERS} OR {_SERVICE_USER})
+                THEN 'agent started by a web server or service account'
+              WHEN {_AGENT_PROCESS} AND regexp_matches({_CMD}, {_AGENT_UNATTENDED})
+                   AND {_PARENT} <> '' AND {_PARENT} NOT IN {_INTERACTIVE}
+                THEN 'agent run with approvals off by ' || {_PARENT}
+              WHEN process_command_line IS NULL AND regexp_matches({path}, {_AGENT_CONFIG})
+                   AND ({_PROC} IN {_WEB_SERVERS} OR {_PARENT} IN {_WEB_SERVERS}
+                        OR regexp_matches({path}, {_SERVER_PATHS}) OR {_SERVICE_USER})
+                THEN 'agent settings written to a server path'
+            END AS reason,
+            CASE WHEN process_command_line IS NULL THEN {path}
+                 ELSE coalesce(nullif({_PROC}, ''), 'agent') END AS what
+        FROM events_deduped
+        WHERE event_time IS NOT NULL AND host_name IS NOT NULL
+          AND (process_command_line IS NOT NULL OR file_path IS NOT NULL)
+    )
+    SELECT host_name || '|' || reason || '|' || CAST(event_time AS DATE) AS entity, count(*) AS n,
+        min(event_time) AS t0, max(event_time) AS t1, max(user_name) AS user_name, NULL AS source_ip,
+        host_name, reason || ' (' || string_agg(DISTINCT what, ', ') || ')' AS detail
+    FROM hits
+    WHERE reason IS NOT NULL
+    GROUP BY host_name, reason, CAST(event_time AS DATE)
     """

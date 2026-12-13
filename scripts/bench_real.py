@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tracewright.corpus import CorpusError, assert_destination  # noqa: E402
+from tracewright.datadir import DataDirError, assert_destination  # noqa: E402
 from tracewright.detect.run import packaged_rules_dir, run_detections  # noqa: E402
 from tracewright.ingest.run import ingest_paths  # noqa: E402
 from tracewright.store import CaseStore  # noqa: E402
@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             for recording in recordings:
                 fetch(recording, data)
         outcomes = run(recordings, data)
-    except (BenchError, CorpusError, OSError) as exc:
+    except (BenchError, DataDirError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     failed = [o for o in outcomes if o.status in {"regressed", "false alarm"}]

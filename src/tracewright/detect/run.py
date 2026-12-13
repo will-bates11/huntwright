@@ -12,6 +12,7 @@ from pathlib import Path
 from tracewright.correlate import build_chains, chain_rows
 from tracewright.detect.native import (
     admin_policy_sql,
+    agent_on_server_sql,
     agent_paced_sql,
     alternating_address_sql,
     app_new_address_sql,
@@ -722,6 +723,14 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
             "AI models invoked after checking or unlocking model access",
             ["impact"],
             ["T1496"],
+            "high",
+        ),
+        (
+            agent_on_server_sql(),
+            "TW-AGENT-003",
+            "Coding agent or agent settings on a server",
+            ["execution", "persistence"],
+            ["T1059", "T1543"],
             "high",
         ),
     ):

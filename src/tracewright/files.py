@@ -15,12 +15,9 @@ FORBIDDEN_PARTS = frozenset(
     }
 )
 
-INVENTORY_PARTS = frozenset(
-    {
-        "entra-mizan-state",
-        "azure-state",
-    }
-)
+# Directory snapshots: a folder named entra-state or azure-state, or with a tenant or
+# subscription label between, such as entra-contoso-state.
+_INVENTORY_DIR = re.compile(r"(entra|azure)(-[a-z0-9_.]+)?-state")
 
 SKIP_FILE_NAMES = frozenset(
     {
@@ -67,7 +64,7 @@ def is_forbidden(path: Path) -> bool:
 
 def is_inventory(path: Path) -> bool:
     parts = path_parts_lower(path)
-    if any(part in INVENTORY_PARTS for part in parts):
+    if any(_INVENTORY_DIR.fullmatch(part) for part in parts):
         return True
     return path.name.casefold() == "mailboxes.json"
 
@@ -87,9 +84,11 @@ def dataset_name(path: Path) -> str:
             break
     lowered = name.lower()
     if lowered.startswith("logs-") or lowered.startswith("metrics-"):
+        # Elastic data streams are named type-dataset-namespace, and neither dataset nor
+        # namespace may contain a hyphen, so the namespace is the last part.
         body = name.split("-", 1)[1]
-        if body.lower().endswith("-mizan"):
-            body = body[: -len("-mizan")]
+        if "-" in body:
+            body = body.rsplit("-", 1)[0]
         return body
     return name
 

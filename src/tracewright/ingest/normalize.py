@@ -375,7 +375,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         ),
         process_command_line=command,
         parent_process_name=_text(view.get("ParentProcessName", "ParentImage", "InitiatingProcessFileName")),
-        file_path=_text(view.get("FilePath", "FolderPath", "ObjectName", "OfficeObjectId")),
+        file_path=_text(view.get("FilePath", "FolderPath", "TargetFilename", "ObjectName", "OfficeObjectId")),
         dns_question=_text(view.get("QueryName", "DnsQuery", "Name")),
         severity=_norm_severity(_text(view.get("Severity", "RiskLevelDuringSignIn", "Level"))),
         extra=_extra_microsoft(view),
@@ -790,7 +790,7 @@ def _targets(view: _View) -> tuple[str | None, str | None]:
     )
     if user and user.lower() == "not available":
         user = None
-    resource = _text(view.get("ResourceId", "ResourceDisplayName", "OfficeObjectId", "ObjectName"))
+    resource = _text(view.get("ResourceId", "_ResourceId", "ResourceDisplayName", "OfficeObjectId", "ObjectName"))
     targets = _as_obj(view.get("TargetResources", "targetResources"))
     if isinstance(targets, list):
         roles: list[str] = []

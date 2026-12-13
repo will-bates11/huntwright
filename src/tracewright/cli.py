@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 from tracewright import __version__
-from tracewright.corpus import CorpusError, assert_destination, download
 from tracewright.detect.run import packaged_rules_dir, run_detections
 from tracewright.evaluate import score_case
 from tracewright.files import PathRefusal, case_db_path
@@ -96,13 +95,6 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--labels", default="")
     evaluate.add_argument("--output", default="")
 
-    fetch = sub.add_parser(
-        "download-artex", parents=[pre], allow_abbrev=False, help="download the AIR-DS-2026-001 log trees"
-    )
-    fetch.add_argument("--dest", required=True)
-    fetch.add_argument("--only", choices=("all", "azure", "elk"), default="all")
-    fetch.add_argument("--i-accept-cc-by-nc", action="store_true")
-
     args = parser.parse_args(remaining)
     args.case_dir = pre_args.case_dir
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -119,9 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             return _serve(args)
         if args.command == "eval":
             return _eval(args)
-        if args.command == "download-artex":
-            return _download(args)
-    except (HuntError, PathRefusal, CorpusError, ValueError, OSError) as exc:
+    except (HuntError, PathRefusal, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 2
@@ -221,18 +211,6 @@ def _eval(args: argparse.Namespace) -> int:
     if args.output:
         Path(args.output).write_text(text, encoding="utf-8")
     print(text)
-    return 0
-
-
-def _download(args: argparse.Namespace) -> int:
-    dest = Path(args.dest)
-    repo_root = Path.cwd()
-    if (repo_root / ".git").is_dir():
-        assert_destination(dest, repo_root)
-    else:
-        assert_destination(dest, None)
-    download(dest, args.only, accept_terms=args.i_accept_cc_by_nc)
-    print(f"downloaded into {dest}")
     return 0
 
 

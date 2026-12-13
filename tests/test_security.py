@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.corpus import CorpusError, assert_destination, patterns_for
+from tracewright.datadir import DataDirError, assert_destination
 from tracewright.files import PathRefusal, iter_log_files
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.store import CaseStore
@@ -29,7 +29,7 @@ def test_forbidden_tree_and_inventory(tmp_path: Path) -> None:
     with pytest.raises(PathRefusal):
         iter_log_files([root])
     parent = tmp_path / "export"
-    snapshot = parent / "entra-mizan-state"
+    snapshot = parent / "entra-state"
     snapshot.mkdir(parents=True)
     (snapshot / "users.jsonl").write_text("{}\n", encoding="utf-8")
     (parent / "SigninLogs.jsonl").write_text("{}\n", encoding="utf-8")
@@ -40,17 +40,15 @@ def test_forbidden_tree_and_inventory(tmp_path: Path) -> None:
     assert not any("users.jsonl" in path for path, _reason in skipped)
 
 
-def test_download_allowlist(tmp_path: Path) -> None:
-    assert patterns_for("all") == ["Azure Logs/*", "ELK Logs/*"]
-    assert patterns_for("azure") == ["Azure Logs/*"]
-    with pytest.raises(CorpusError):
-        patterns_for("memory dumps")
+def test_data_destination(tmp_path: Path) -> None:
+    with pytest.raises(DataDirError):
+        assert_destination(tmp_path / "Memory Dumps" / "host")
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()
     visible = repo / "notes"
     visible.mkdir()
-    with pytest.raises(CorpusError):
+    with pytest.raises(DataDirError):
         assert_destination(visible, repo)
 
 

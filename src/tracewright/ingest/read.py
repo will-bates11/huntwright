@@ -206,13 +206,14 @@ def _iter_document(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, obj
 
 
 # Only these keys hold a list of records (CloudTrail and Azure exports use Records or
-# value, the Google Reports API uses items). Any other array (ExtendedProperties, a list of
-# targets) belongs to a single record, and the whole object is that record.
-_WRAPPER_KEY = re.compile(rb'"(?i:records|value|items)"\s*:\s*\[$')
+# value, the Google Reports API uses items, the Cloud Logging API uses entries). Any other
+# array (ExtendedProperties, a list of targets) belongs to a single record, and the whole
+# object is that record.
+_WRAPPER_KEY = re.compile(rb'"(?i:records|value|items|entries)"\s*:\s*\[$')
 
 
 class _DocumentScanner:
-    """Pull objects out of a JSON array, a records/value/items wrapper, or a single object.
+    """Pull objects out of a JSON array, a records/value/items/entries wrapper, or a single object.
 
     The scanner only understands enough structure to slice values. Each slice is parsed
     as JSON. A bad slice becomes a ReadError and scanning continues when the braces

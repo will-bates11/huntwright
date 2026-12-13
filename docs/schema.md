@@ -18,7 +18,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | event.action | event_action | Operation, verb, or action |
 | event.outcome | event_outcome | success, failure, unknown |
 | event.dataset | event_dataset | Source table or Elastic dataset |
-| event.provider | event_provider | sentinel, defender, entra, ual, azure_activity, elastic, aws, okta, google |
+| event.provider | event_provider | sentinel, defender, entra, ual, azure_activity, elastic, aws, gcp, okta, google |
 | log.product | log_product | Sigma product |
 | log.service | log_service | Sigma service |
 | event.code | event_code | Event id or result code |
@@ -38,7 +38,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | session.id | session_id | Correlation or session id, redacted if it is secret-shaped |
 | session.token_hash | token_hash | 16 hex chars of SHA-256 of a redacted secret, when one was found |
 | service.name | service_name | Application or workload |
-| cloud.provider | cloud_provider | azure, aws, okta, or google |
+| cloud.provider | cloud_provider | azure, aws, gcp, okta, or google |
 | cloud.account.id | cloud_account_id | Tenant or subscription id |
 | cloud.region | cloud_region | Region |
 | cloud.service.name | cloud_service | Cloud service |
@@ -110,6 +110,7 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | aws | cloudtrail | CloudTrail records and EventBridge CloudTrail events |
 | okta | okta | Okta System Log events |
 | google_workspace | login, admin, token, saml, drive, and other application names | Google Workspace Reports API activities |
+| gcp | audit | Google Cloud audit log entries (`protoPayload` of type `AuditLog`) |
 
 Azure Monitor diagnostic exports (one JSON object per record with `time`, `category`, and `properties`) are classified by `category`, so a file of sign-ins is read as SigninLogs whatever it is called. Fields in `properties` win over the envelope, except that `TimeGenerated` is taken from the envelope `time`: Entra writes one record per MFA attempt with the same request id and creation time, and only the envelope time tells them apart. The envelope `identity` is a display name and is not used as the account.
 
@@ -138,3 +139,7 @@ IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are stored as the IPv4 address in 
 `alerts` stores one row per analytic group: id, title, severity, time span, description, comma-separated tactics and techniques, a JSON entity list, an evidence count, and up to one sample event id from Sigma.
 
 `chains` stores the correlated timeline as JSON. Scores prefer critical alerts and technique coverage. A chain title is "Web foothold to cloud privilege escalation" when analytic `TW-FOOTHOLD-001` is a member.
+
+Google Cloud audit entries keep the full `methodName` as `event.action` and the API host as `cloud_service`. The caller's mail address is the user, `requestMetadata.callerIp` the source address, `resourceName` the target, and the project id the account. A service account key name is stored only as `token_hash`. A non-zero `status.code` is a failure. `extra` keeps the log kind (`activity`, `data_access`, `system_event` or `policy`), the roles an IAM policy change added (`addedRoles`), and `privilegedRoleAdded` when one of them is owner, editor, or a role that manages IAM, service account keys or tokens, secrets, or compute, storage, GKE or Cloud Functions as an admin. Member names in the policy change are not copied.
+
+Azure OpenAI and AI Services request logs (`RequestResponse`) name no caller when an account key is used. The AI account in the resource id stands in for the identity, written as `resource:` and the lower-cased account id, so the account's usual networks can be learnt.
