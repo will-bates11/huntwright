@@ -151,7 +151,7 @@ def case(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[StoredAlert], P
             _signin(DAY + timedelta(hours=3, minutes=2 * index), "tired@example.test", "203.0.113.40", "500121")
         )
     signins.append(_signin(DAY + timedelta(hours=3, minutes=8), "tired@example.test", "203.0.113.40", "0"))
-    # Three denials, then the person signs in later from another address.
+    # Three denials from a new address, then a sign-in from another one: the attacker rotated proxies.
     for index in range(3):
         signins.append(
             _signin(DAY + timedelta(hours=5, minutes=2 * index), "denier@example.test", "203.0.113.41", "500121")
@@ -296,16 +296,17 @@ def test_distributed_spray_ignores_single_failures_and_private_addresses(detecte
     assert not any(address.startswith("10.9.0.") for address in addresses)
 
 
-def test_aes_kerberoasting_needs_ten_services(detected: list[StoredAlert]) -> None:
+def test_aes_kerberoasting_needs_ten_services_without_history(detected: list[StoredAlert]) -> None:
+    # Every ticket in this case is on one day, so there is no routine to compare against.
     users = _all(detected, "TW-KERB-001", "user")
     assert "roaster" in users
     assert "client" not in users
 
 
-def test_three_mfa_failures_count_only_when_approved_from_same_address(detected: list[StoredAlert]) -> None:
+def test_three_mfa_failures_from_a_new_address_then_a_sign_in(detected: list[StoredAlert]) -> None:
     users = _all(detected, "TW-MFA-001", "user")
     assert "tired@example.test" in users
-    assert "denier@example.test" not in users
+    assert "denier@example.test" in users
     assert "missed@example.test" not in users
 
 

@@ -538,11 +538,14 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
         ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
+            # Deployment pipelines add federated credentials as routine work. A change made by
+            # an application rather than a person stays reported, one level lower.
+            by_application = analytic == "TW-APP-001" and bool(user_name) and "@" not in str(user_name)
             alerts.append(
                 _alert(
                     analytic_id=analytic,
                     title=title,
-                    severity="high",
+                    severity="medium" if by_application else "high",
                     start=_as_dt(t0),
                     end=_as_dt(t1),
                     description=f"{title}: {detail}.",
@@ -701,6 +704,24 @@ class _PowerShellGroup:
         )
 
 
+def _organization_domains(store: CaseStore) -> frozenset[str]:
+    """Mail domains that at least 5 distinct accounts sign in with.
+
+    The threshold keeps a handful of guest or partner accounts from making their domain
+    look like the organization's own.
+    """
+    rows = store.execute(
+        """
+        SELECT lower(split_part(user_name, '@', 2)) AS domain
+        FROM events
+        WHERE log_service = 'signinlogs' AND event_outcome = 'success' AND user_name LIKE '%_@_%._%'
+        GROUP BY 1
+        HAVING count(DISTINCT lower(user_name)) >= 5
+        """
+    ).fetchall()
+    return frozenset(str(domain) for (domain,) in rows if domain)
+
+
 def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
     """Encoded PowerShell whose decoded script downloads and runs code, or whose parent is risky.
 
@@ -709,8 +730,9 @@ def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
     """
     found: list[StoredAlert] = []
     group: _PowerShellGroup | None = None
+    domains = _organization_domains(store)
     for event_id, when, host, user, command_line, parent in store.execute(encoded_powershell_rows_sql()).fetchall():
-        reasons = encoded_powershell_reasons(str(command_line), parent)
+        reasons = encoded_powershell_reasons(str(command_line), parent, domains)
         if not reasons:
             continue
         start = _as_dt(when)
