@@ -55,7 +55,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | event.severity | severity | critical, high, medium, low, info |
 | | src_file | Source path |
 | | src_line | Line or element number |
-| | extra | Small JSON object of non-secret scalars |
+| | extra | Small JSON object of non-secret scalars. Directory audit records add `ModifiedProperties`, the names of changed properties without their values. |
 
 ## Inventory
 

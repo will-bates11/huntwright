@@ -10,13 +10,18 @@ from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
 from tracewright.detect.native import (
+    app_new_address_sql,
     auth_spray_spread_sql,
     auth_spray_sql,
     cadence_sql,
     certificate_issued_sql,
     chain_sql,
     credential_burst_sql,
+    distributed_spray_sql,
+    encoded_powershell_reasons,
+    encoded_powershell_rows_sql,
     entities_for,
+    federated_credential_sql,
     foothold_sql,
     graph_enumeration_sql,
     graph_sql,
@@ -60,6 +65,8 @@ class StoredAlert:
 
 # Alert groups kept per Sigma rule. A rule that reaches it is reported as truncated.
 SIGMA_ROW_LIMIT = 20000
+# Addresses listed on one distributed spray alert. The description gives the full count.
+MAX_SPRAY_ADDRESSES = 50
 
 
 @dataclass
@@ -510,7 +517,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
         (
             kerberoast_sql(),
             "TW-KERB-001",
-            "Kerberoasting: RC4 tickets for many services",
+            "Kerberoasting: service tickets for many services",
             ["credential-access"],
             ["T1558.003"],
         ),
@@ -523,11 +530,11 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
             ["T1110.003"],
         ),
         (
-            graph_enumeration_sql(),
-            "TW-GRAPH-002",
-            "Broad directory enumeration through Graph",
-            ["discovery"],
-            ["T1087.004"],
+            federated_credential_sql(),
+            "TW-APP-001",
+            "Federated credential added to an application",
+            ["persistence"],
+            ["T1098.001"],
         ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
@@ -548,6 +555,73 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                     entity_key=str(entity),
                 )
             )
+    for entity, count, t0, t1, user_name, source_ip, _host, detail, established in store.execute(
+        graph_enumeration_sql()
+    ).fetchall():
+        # An address with sign-ins on earlier days is most often an admin export from the office.
+        where = "an address with sign-ins on earlier days" if established else "a new address"
+        alerts.append(
+            _alert(
+                analytic_id="TW-GRAPH-002",
+                title="Broad directory enumeration through Graph",
+                severity="medium" if established else "high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=f"Broad directory enumeration through Graph: {detail}, {int(count)} reads from {where}.",
+                tactics=["discovery"],
+                techniques=["T1087.004"],
+                entities=entities_for(user=user_name, ip=source_ip),
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for count, t0, t1, users, addresses, ips in store.execute(distributed_spray_sql()).fetchall():
+        alerts.append(
+            _alert(
+                analytic_id="TW-SPRAY-005",
+                title="Password spray spread across many addresses",
+                severity="high",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=(
+                    f"{int(users)} accounts failed from {int(addresses)} public addresses that never signed in "
+                    "successfully, each failing for 3 or more accounts."
+                ),
+                tactics=["credential-access"],
+                techniques=["T1110.003"],
+                entities=[Entity("ip", str(ip)[:200]) for ip in list(ips)[:MAX_SPRAY_ADDRESSES]],
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key="spray|" + ",".join(str(ip) for ip in list(ips)[:MAX_SPRAY_ADDRESSES]),
+            )
+        )
+    for entity, count, t0, t1, app, source_ip, actor, by_person in store.execute(app_new_address_sql()).fetchall():
+        changed_by = f" made by {actor}" if actor else ""
+        alerts.append(
+            _alert(
+                analytic_id="TW-APP-002",
+                title="Application used from a new address after a credential change",
+                # A change made by another application is usually a rotation pipeline.
+                severity="high" if by_person else "medium",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=(
+                    f"{app} signed in {int(count)} times from an address it had not used before, "
+                    f"within 7 days of a credential or consent change{changed_by}."
+                ),
+                tactics=["persistence"],
+                techniques=["T1078.004"],
+                entities=entities_for(user=str(app), ip=source_ip),
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    alerts.extend(_encoded_powershell(store))
     for row in store.execute(chain_sql()).fetchall():
         entity, entity_type, _sess, sequence, t0, t1, classes = row
         if not interesting_sequence(str(sequence)):
@@ -598,6 +672,65 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
             )
         )
     return alerts
+
+
+@dataclass
+class _PowerShellGroup:
+    host: str | None
+    user: str | None
+    start: datetime | None
+    end: datetime | None
+    event_ids: list[str] = field(default_factory=list)
+    reasons: set[str] = field(default_factory=set)
+
+    def alert(self) -> StoredAlert:
+        return _alert(
+            analytic_id="TW-PS-001",
+            title="Encoded PowerShell that downloads or runs code",
+            severity="high",
+            start=self.start,
+            end=self.end,
+            description="Encoded PowerShell " + "; ".join(sorted(self.reasons)) + ".",
+            tactics=["execution"],
+            techniques=["T1059.001", "T1027"],
+            entities=entities_for(host=self.host, user=self.user),
+            evidence_count=len(self.event_ids),
+            evidence_ids=self.event_ids[:50],
+            source="native",
+            entity_key=str(self.host),
+        )
+
+
+def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
+    """Encoded PowerShell whose decoded script downloads and runs code, or whose parent is risky.
+
+    Decoding happens here because SQL cannot read UTF-16 base64. Starts on one host within
+    30 minutes of each other become one alert.
+    """
+    found: list[StoredAlert] = []
+    group: _PowerShellGroup | None = None
+    for event_id, when, host, user, command_line, parent in store.execute(encoded_powershell_rows_sql()).fetchall():
+        reasons = encoded_powershell_reasons(str(command_line), parent)
+        if not reasons:
+            continue
+        start = _as_dt(when)
+        if (
+            group is not None
+            and group.host == host
+            and start is not None
+            and group.end is not None
+            and (start - group.end).total_seconds() <= 1800
+        ):
+            group.end = start
+            group.event_ids.append(str(event_id))
+            group.reasons.update(reasons)
+            continue
+        if group is not None:
+            found.append(group.alert())
+        group = _PowerShellGroup(host, user, start, start, [str(event_id)], set(reasons))
+    if group is not None:
+        found.append(group.alert())
+    return found
 
 
 def _simple_count(

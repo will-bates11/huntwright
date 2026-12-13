@@ -785,7 +785,34 @@ def _extra_microsoft(view: _View) -> str:
         value = view.get(key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool):
             extra[key] = value if not isinstance(value, str) else value[:200]
+    changed = _modified_property_names(view)
+    if changed:
+        extra["ModifiedProperties"] = changed
     return dumps(extra)
+
+
+def _modified_property_names(view: _View) -> str:
+    """Names of directory properties an audit record changed, without their values.
+
+    Values can hold credential material (key descriptions, federation subjects), so only
+    the names are kept. They are enough to tell a federated credential from a rename.
+    """
+    targets = _as_obj(view.get("TargetResources", "targetResources"))
+    if not isinstance(targets, list):
+        return ""
+    names: list[str] = []
+    for item in targets:
+        if not isinstance(item, dict):
+            continue
+        props = item.get("modifiedProperties")
+        if not isinstance(props, list):
+            continue
+        for prop in props:
+            if isinstance(prop, dict):
+                name = prop.get("displayName")
+                if isinstance(name, str) and name.strip():
+                    names.append(name.strip()[:80])
+    return ";".join(dict.fromkeys(names))[:200]
 
 
 def _extra_elastic(record: dict[str, Any]) -> str:

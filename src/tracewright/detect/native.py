@@ -6,6 +6,9 @@ miss slow operators and fire on legitimate automation.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from datetime import datetime
 
 from tracewright.models import Entity, stable_id
@@ -532,28 +535,39 @@ def vendor_sql() -> str:
 
 
 def kerberoast_sql() -> str:
-    """RC4 service tickets for many distinct services from one account (T1558.003)."""
+    """Service tickets for many distinct services from one account (T1558.003).
+
+    RC4 tickets are what most roasting tools ask for, so five services is enough. AES
+    tickets are what every client asks for, so it takes ten distinct services in one
+    session before AES requests alone look like roasting.
+    """
     return _sessions(
         entity="user_name",
         table="events_deduped",
         where="""event_code = '4769'
           AND event_outcome = 'success'
-          AND json_extract_string(extra, '$.TicketEncryptionType') IN ('0x17', '0x18')
           AND user_name IS NOT NULL AND user_name <> ''
           AND NOT ends_with(coalesce(service_name, ''), '$')
           AND lower(coalesce(service_name, '')) NOT LIKE 'krbtgt%'""",
         gap_minutes=10,
-        extra=", service_name, source_ip, host_name",
+        extra=""", service_name, source_ip, host_name,
+            json_extract_string(extra, '$.TicketEncryptionType') IN ('0x17', '0x18') AS rc4""",
         select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
                entity AS user_name, any_value(source_ip) AS source_ip, any_value(host_name) AS host_name,
-               count(DISTINCT service_name) || ' services with RC4 tickets' AS detail""",
-        having="count(DISTINCT service_name) >= 5",
+               count(DISTINCT service_name) || ' services, '
+                 || count(DISTINCT service_name) FILTER (WHERE rc4) || ' with RC4 tickets' AS detail""",
+        having="""count(DISTINCT service_name) FILTER (WHERE rc4) >= 5
+               OR count(DISTINCT service_name) >= 10""",
     )
 
 
 def mfa_fatigue_sql() -> str:
-    """Repeated MFA denials or timeouts for one user (T1621)."""
-    return _sessions(
+    """Repeated MFA denials or timeouts for one user (T1621).
+
+    Four failures alone are enough. Three are enough when the same user then signs in
+    from the same address within ten minutes, because that is the push that got through.
+    """
+    failures = _sessions(
         entity="user_name",
         table="events_deduped",
         where="""event_category = 'authentication'
@@ -562,10 +576,31 @@ def mfa_fatigue_sql() -> str:
         gap_minutes=20,
         extra=", source_ip",
         select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
-               entity AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
-               count(*) || ' MFA failures' AS detail""",
-        having="count(*) >= 4",
+               entity AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name""",
+        having="count(*) >= 3",
     )
+    return f"""
+    WITH f AS ({failures}),
+    ok AS (
+        SELECT user_name, source_ip, event_time FROM events_deduped
+        WHERE event_category = 'authentication' AND event_outcome = 'success'
+          AND user_name IS NOT NULL AND user_name <> ''
+    ),
+    joined AS (
+        SELECT f.*, min(ok.event_time) AS approved_at
+        FROM f LEFT JOIN ok
+          ON ok.user_name = f.user_name
+         AND ok.source_ip IS NOT DISTINCT FROM f.source_ip
+         AND ok.event_time > f.t1
+         AND ok.event_time <= f.t1 + INTERVAL 10 MINUTE
+        GROUP BY ALL
+    )
+    SELECT entity, n, t0, coalesce(approved_at, t1) AS t1, user_name, source_ip, host_name,
+        n || ' MFA failures'
+          || CASE WHEN approved_at IS NOT NULL THEN ', then a sign-in from the same address' ELSE '' END AS detail
+    FROM joined
+    WHERE n >= 4 OR approved_at IS NOT NULL
+    """
 
 
 def slow_spray_sql() -> str:
@@ -601,8 +636,13 @@ _GRAPH_ROOT = "lower(regexp_extract(url_path, '(?:v1\\.0|beta)/([A-Za-z]+)', 1))
 
 
 def graph_enumeration_sql() -> str:
-    """Broad read-only directory enumeration by one identity at any pace (T1087.004)."""
-    return _sessions(
+    """Broad read-only directory enumeration by one identity at any pace (T1087.004).
+
+    Either four object types, or two types read 200 times. The last column says whether
+    the address had successful sign-ins on two earlier days, which an admin export from
+    the office does and a stolen token used from elsewhere usually does not.
+    """
+    sessions = _sessions(
         entity="coalesce(nullif(user_id, ''), nullif(user_name, ''), source_ip) || '|' || coalesce(source_ip, '')",
         table="events_deduped",
         where=f"""log_service = 'graph'
@@ -615,8 +655,236 @@ def graph_enumeration_sql() -> str:
         select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
                any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
                count(DISTINCT root) || ' directory object types read' AS detail""",
-        having="count(*) >= 100 AND count(DISTINCT root) >= 4",
+        having="""(count(*) >= 100 AND count(DISTINCT root) >= 4)
+               OR (count(*) >= 200 AND count(DISTINCT root) >= 2)""",
     )
+    return f"""
+    WITH s AS ({sessions}),
+    seen AS (
+        SELECT source_ip, CAST(event_time AS DATE) AS day FROM events
+        WHERE event_category = 'authentication' AND event_outcome = 'success'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+        GROUP BY ALL
+    )
+    SELECT s.*, (
+        SELECT count(*) FROM seen WHERE seen.source_ip = s.source_ip AND seen.day < CAST(s.t0 AS DATE)
+    ) >= 2 AS established
+    FROM s
+    """
+
+
+def distributed_spray_sql() -> str:
+    """One spray split across many public addresses, each trying a few accounts (T1110.003).
+
+    Only addresses that never sign in successfully count, and each must fail for at least
+    3 accounts in the same episode. A person who mistypes on a phone fails for one account
+    from that address. Private addresses are left to the per-address analytics.
+    """
+    return f"""
+    WITH good AS (
+        SELECT DISTINCT source_ip FROM events
+        WHERE event_category = 'authentication' AND event_outcome = 'success'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+    ),
+    f AS (
+        SELECT event_time, user_name, source_ip
+        FROM events_deduped
+        WHERE event_category = 'authentication'
+          AND event_outcome = 'failure'
+          AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
+          AND event_time IS NOT NULL
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND NOT regexp_matches(lower(source_ip), '{_PRIVATE_IP}')
+          AND source_ip NOT IN (SELECT source_ip FROM good)
+    ),
+    marked AS (
+        SELECT *,
+            CASE WHEN lag(event_time) OVER (ORDER BY event_time) IS NULL
+                   OR date_diff('minute', lag(event_time) OVER (ORDER BY event_time), event_time) > 30
+                 THEN 1 ELSE 0 END AS new_sess
+        FROM f
+    ),
+    sess AS (
+        SELECT *, sum(new_sess) OVER (ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id FROM marked
+    ),
+    per_address AS (
+        SELECT sess_id, source_ip FROM sess GROUP BY ALL HAVING count(DISTINCT user_name) >= 3
+    ),
+    kept AS (
+        SELECT sess.* FROM sess JOIN per_address USING (sess_id, source_ip)
+    )
+    SELECT count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+        count(DISTINCT user_name) AS users, count(DISTINCT source_ip) AS addresses,
+        list(DISTINCT source_ip ORDER BY source_ip) AS ips
+    FROM kept
+    GROUP BY sess_id
+    HAVING count(DISTINCT user_name) >= 20
+       AND count(DISTINCT source_ip) >= 5
+       AND count(*) <= 3 * count(DISTINCT user_name)
+    """
+
+
+# Loopback, RFC 1918, link-local, unique-local IPv6, and IPv4-mapped forms of those.
+_PRIVATE_IP = (
+    r"^(::ffff:)?(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)"
+    r"|^::1$|^fe80:|^f[cd][0-9a-f]{0,2}:"
+)
+
+_CREDENTIAL_CHANGE = """(
+    lower(coalesce(event_action, '')) LIKE '%certificates and secrets%'
+    OR lower(coalesce(event_action, '')) LIKE '%add service principal credentials%'
+    OR lower(coalesce(event_action, '')) LIKE 'consent to application%'
+    OR lower(coalesce(json_extract_string(extra, '$.ModifiedProperties'), '')) LIKE '%keydescription%'
+    OR lower(coalesce(json_extract_string(extra, '$.ModifiedProperties'), '')) LIKE '%federatedidentitycredentials%'
+)"""
+
+
+def federated_credential_sql() -> str:
+    """A federated identity credential added to an application (T1098.001).
+
+    It lets an outside identity provider sign in as the app with no secret to rotate.
+    Seen as a Graph write to federatedIdentityCredentials or as a directory audit record
+    whose modified properties name it. Both records of one change share the address.
+    """
+    return _sessions(
+        entity="coalesce(nullif(source_ip, ''), nullif(user_name, ''), user_id)",
+        table="events_deduped",
+        where="""(log_service = 'graph'
+               AND upper(coalesce(http_method, '')) IN ('POST', 'PATCH', 'PUT')
+               AND lower(coalesce(url_path, '')) LIKE '%/federatedidentitycredentials%'
+               AND coalesce(http_status, 0) < 400)
+          OR (log_service = 'auditlogs'
+               AND lower(coalesce(json_extract_string(extra, '$.ModifiedProperties'), ''))
+                   LIKE '%federatedidentitycredentials%')""",
+        gap_minutes=10,
+        extra=", user_name, source_ip, target_user_name",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               max(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'federated credential added' || coalesce(' to ' || max(target_user_name), '') AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def app_new_address_sql() -> str:
+    """An application signs in from a new address within 7 days of a credential change (T1078.004).
+
+    The change is a secret, certificate, federated credential, or consent on that app.
+    "New" means the app had not signed in from that address earlier in the case. The last
+    column is true when a person, not another application, made the change.
+    """
+    return f"""
+    WITH change AS (
+        SELECT event_time AS changed_at, lower(target_user_name) AS app, user_name AS actor,
+            coalesce(user_name, '') LIKE '%@%' AS by_person
+        FROM events_deduped
+        WHERE log_service = 'auditlogs' AND {_CREDENTIAL_CHANGE}
+          AND target_user_name IS NOT NULL AND target_user_name <> ''
+    ),
+    sp AS (
+        SELECT event_time, user_name, source_ip FROM events_deduped
+        WHERE event_dataset ILIKE '%serviceprincipalsignin%'
+          AND event_outcome = 'success'
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND source_ip IS NOT NULL AND source_ip <> ''
+    ),
+    per_address AS (
+        SELECT lower(user_name) AS app, any_value(user_name) AS name, source_ip,
+            min(event_time) AS t0, max(event_time) AS t1, count(*) AS n
+        FROM sp GROUP BY 1, 3
+    ),
+    hits AS (
+        SELECT p.*, arg_max(c.actor, c.changed_at) AS actor, bool_or(c.by_person) AS by_person
+        FROM per_address p
+        JOIN change c ON c.app = p.app
+         AND p.t0 > c.changed_at
+         AND p.t0 <= c.changed_at + INTERVAL 7 DAY
+        GROUP BY ALL
+    )
+    SELECT name || '|' || source_ip AS entity, n, t0, t1, name, source_ip, actor, by_person FROM hits
+    """
+
+
+def encoded_powershell_rows_sql() -> str:
+    """Process starts of PowerShell with an encoded command, for decoding in Python."""
+    return """
+    SELECT event_id, event_time, host_name, user_name, process_command_line, parent_process_name
+    FROM events_deduped
+    WHERE process_command_line IS NOT NULL
+      AND regexp_matches(lower(process_command_line), '(powershell|pwsh)')
+      AND regexp_matches(lower(process_command_line), '(^|\\s)[-/]e[a-z]*\\s+[a-z0-9+/=]{8,}')
+    ORDER BY host_name, event_time
+    """
+
+
+_PS_FLAG = re.compile(r"(?:^|\s)[-/](e|ec|en[a-z]*)\s+([A-Za-z0-9+/=]{8,})", re.IGNORECASE)
+_PS_DOWNLOAD = re.compile(
+    r"downloadstring|downloadfile|downloaddata|net\.webclient|invoke-webrequest|\biwr\b|"
+    r"start-bitstransfer|invoke-restmethod|\birm\b",
+    re.IGNORECASE,
+)
+_PS_EXECUTE = re.compile(
+    r"\biex\b|invoke-expression|reflection\.assembly|::load\(|start-process|\.invoke\(",
+    re.IGNORECASE,
+)
+_PS_HIDDEN = re.compile(r"(^|\s)[-/]w[a-z]*\s+h(idden)?\b", re.IGNORECASE)
+_PS_RISKY_PARENTS = frozenset(
+    {
+        "w3wp.exe",
+        "winword.exe",
+        "excel.exe",
+        "powerpnt.exe",
+        "outlook.exe",
+        "msaccess.exe",
+        "onenote.exe",
+        "mshta.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "sqlservr.exe",
+        "httpd",
+        "nginx",
+        "php-cgi",
+    }
+)
+
+
+def decode_encoded_command(command_line: str) -> str | None:
+    """The script behind -EncodedCommand or any prefix of it, or None when absent or unreadable.
+
+    PowerShell takes base64 of UTF-16LE. Anything that does not decode that way is not a
+    command PowerShell would run, so it is reported as unreadable rather than guessed at.
+    """
+    for match in _PS_FLAG.finditer(command_line):
+        flag, blob = match.group(1).lower(), match.group(2)
+        if not ("encodedcommand".startswith(flag) or flag == "ec"):
+            continue
+        padded = blob + "=" * (-len(blob) % 4)
+        try:
+            return base64.b64decode(padded, validate=True).decode("utf-16-le")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            return None
+    return None
+
+
+def encoded_powershell_reasons(command_line: str, parent: str | None) -> list[str]:
+    """Why an encoded PowerShell start looks malicious. Empty when it does not."""
+    script = decode_encoded_command(command_line)
+    if script is None:
+        return []
+    reasons: list[str] = []
+    parent_name = (parent or "").strip().lower().rsplit("\\", 1)[-1]
+    if parent_name in _PS_RISKY_PARENTS:
+        reasons.append(f"started by {parent_name}")
+    download = bool(_PS_DOWNLOAD.search(script))
+    execute = bool(_PS_EXECUTE.search(script))
+    hidden = bool(_PS_HIDDEN.search(command_line) or _PS_HIDDEN.search(script))
+    if download and execute:
+        reasons.append("downloads and runs code")
+    elif download and hidden:
+        reasons.append("downloads in a hidden window")
+    elif execute and "frombase64string" in script.lower():
+        reasons.append("decodes and runs a second payload")
+    return reasons
 
 
 def interesting_sequence(sequence: str) -> bool:
