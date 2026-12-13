@@ -6,17 +6,15 @@ This is a measurement on a recorded intrusion, not a labelled score. The data is
 
 | | Day 1 | Day 2 |
 | --- | --- | --- |
-| Alerts | 15 | 18 |
+| Alerts | 20 | 25 |
 | Alerts not tied to an emulation step | 0 | 0 |
 | Chains | 1, across both hosts | 1, across all three hosts |
-| Steps with at least one alert | 8 of 10 | 6 of 10 |
+| Steps with at least one alert | 10 of 10 | 10 of 10 |
 | Ingest, detect | 26 s, 5 s | 88 s, 12 s |
 
-Steps with alerts: 1 (payload whose name hides its extension), 3 (UAC bypass), 4 (SDelete and the Sysinternals tools), 5 (service and Startup folder persistence), 6 (LSASS read), 8 (PsExec to NASHUA with a password on the command line), 9 (SDelete on NASHUA), 10 (encoded PowerShell when the persistence fired), 11 (Run key and encoded stager), 14 (UAC bypass, Mimikatz), 15 (WMI subscription), 16 (remote command to the domain controller and the krbtgt dump), 18 (`net use` to web storage), and 20 (golden ticket, new account, remote command to SCRANTON).
+Every step has at least one alert. Steps 2, 7, 12, 13, 17 and 19 are found only by the PowerShell script block rules: archiving files into AppData (2), screen capture and keystroke polling (7), timestamp changes and antivirus listing (12), Windows account and session functions imported with `DllImport` (13), reading mail through Outlook (17), and the reflective loader that ran SDelete from memory (19). Several of these match the implant's function library when it is loaded, which is earlier than the step that uses it. The step 19 hit joins an earlier memory injection alert on the same host, because the two are less than 15 minutes apart.
 
-Steps without alerts: 2 (file collection and compression), 7 (screen capture, clipboard, keystrokes, exfiltration), 12 (timestomping and antivirus discovery), 13 (local enumeration), 17 (mail collection), and 19 (SDelete loaded in memory rather than started as a program). These run inside PowerShell and leave script block records, which no shipped rule reads for these behaviors.
-
-Before the flat Windows reader, every record was stored as an Elastic document with no host, user or process, and detection raised nothing.
+Before the PowerShell script block rules, 14 of the 20 steps had alerts. Before the flat Windows reader, every record was stored as an Elastic document with no host, user or process, and detection raised nothing.
 
 ## Known issues
 

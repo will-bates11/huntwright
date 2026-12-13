@@ -1,0 +1,35 @@
+title: PowerShell script runs code from memory
+id: tw-powershell-memory-injection
+description: >-
+  A logged PowerShell script block turns a native function pointer into a delegate
+  next to memory allocation, thread or function lookup calls, or calls a known injection
+  function. This runs a program or shellcode without writing it to disk.
+status: experimental
+logsource:
+  product: windows
+  service: powershell
+detection:
+  selection_delegate:
+    process.command_line|contains: GetDelegateForFunctionPointer
+  selection_memory:
+    process.command_line|contains:
+      - VirtualAlloc
+      - VirtualProtect
+      - CreateRemoteThread
+      - WriteProcessMemory
+      - GetProcAddress
+  selection_named:
+    process.command_line|contains:
+      - Invoke-ReflectivePEInjection
+      - Invoke-Shellcode
+      - Inject-Shellcode
+      # Internal helpers of PowerSploit's reflective loader, which loggers record even
+      # when the loader itself is renamed or split across script blocks.
+      - Get-MemoryProcAddress
+      - Add-SignedIntAsUnsigned
+  condition: (selection_delegate and selection_memory) or selection_named
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1620
+  - attack.t1055

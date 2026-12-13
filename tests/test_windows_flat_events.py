@@ -348,3 +348,70 @@ def test_computer_account_domain_sign_ins_do_not_count_as_cadence(tmp_path: Path
         for index in range(120)
     ]
     assert "TW-CADENCE-001" not in _ids(_detect(tmp_path, rows))
+
+
+POWERSHELL = "Microsoft-Windows-PowerShell/Operational"
+
+
+def _script(text: str, when: datetime = DAY) -> dict:
+    return _flat(4104, when, channel=POWERSHELL, ScriptBlockText=text, UserID="CORP\\alee")
+
+
+POWERSHELL_CASES = [
+    (
+        "sigma:tw-powershell-screen-capture",
+        "$g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)",
+        "$bmp = New-Object Drawing.Bitmap 10, 10; $bmp.Save('C:\\Reports\\chart.png')",
+    ),
+    (
+        "sigma:tw-powershell-keylogger",
+        "$state = [Win32.User32]::GetAsyncKeyState($code); if ($state -eq -32767) { $log += $code }",
+        "$key = [Console]::ReadKey($true)",
+    ),
+    (
+        "sigma:tw-powershell-timestomp",
+        "$file = Get-Item $path -Force; $file.CreationTime = $date; $file.LastWriteTime=$date",
+        "Get-ChildItem C:\\Logs | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item",
+    ),
+    (
+        "sigma:tw-powershell-av-discovery",
+        "Get-WmiObject -Namespace root\\SecurityCenter2 -Class AntiVirusProduct",
+        "Get-WmiObject -Class Win32_OperatingSystem",
+    ),
+    (
+        "sigma:tw-powershell-mail-collection",
+        "$o = New-Object -ComObject Outlook.Application; $ns = $o.GetNameSpace('MAPI'); "
+        "$ns.GetDefaultFolder(6).Items | Select Subject, Body",
+        "$o = New-Object -ComObject Outlook.Application; $m = $o.CreateItem(0); $m.Subject = 'Weekly report'",
+    ),
+    (
+        "sigma:tw-powershell-memory-injection",
+        "$alloc = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($addr, $type); "
+        "$mem = $VirtualAlloc.Invoke([IntPtr]::Zero, $size, 0x3000, 0x40)",
+        "[Runtime.InteropServices.Marshal]::SizeOf([type][IntPtr])",
+    ),
+    (
+        "sigma:tw-powershell-api-discovery",
+        "Add-Type -TypeDefinition '[DllImport(\"netapi32.dll\")] public static extern int NetSessionEnum(...);'",
+        "Add-Type -TypeDefinition '[DllImport(\"user32.dll\")] public static extern int MessageBox(...);'",
+    ),
+    (
+        "sigma:tw-powershell-archive-staging",
+        "Compress-Archive -LiteralPath $files -DestinationPath $env:APPDATA\\notes.zip -Force",
+        "Compress-Archive -Path .\\build\\* -DestinationPath .\\dist\\release.zip",
+    ),
+]
+
+
+def test_powershell_script_checks_and_their_look_alikes(tmp_path: Path) -> None:
+    rows = []
+    for offset, (_, attack, benign) in enumerate(POWERSHELL_CASES):
+        # Two hours apart, so each check's hits stay in their own alert.
+        rows.append(_script(attack, DAY + timedelta(hours=2 * offset)))
+        rows.append(_script(benign, DAY + timedelta(hours=2 * offset + 1)))
+    alerts = _detect(tmp_path, rows)
+    for analytic, _, _ in POWERSHELL_CASES:
+        hits = [alert for alert in alerts if alert.analytic_id == analytic]
+        assert len(hits) == 1, analytic
+        # Only the attack script is evidence; its look-alike stays quiet.
+        assert hits[0].evidence_count == 1, analytic

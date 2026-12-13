@@ -1,0 +1,26 @@
+title: PowerShell script changes file timestamps
+id: tw-powershell-timestomp
+description: >-
+  A logged PowerShell script block sets a file's creation, write or access time, by
+  assigning the property or calling the .NET setter. Intruders do this so a dropped
+  file blends in with older system files. Build and sync scripts that copy
+  timestamps on purpose also match.
+status: experimental
+logsource:
+  product: windows
+  service: powershell
+detection:
+  selection_assign:
+    # An assignment, not a comparison such as LastWriteTime -lt or ==.
+    process.command_line|re: '(?i)\.(creation|lastwrite|lastaccess)time(utc)?\s*=[^=]'
+  selection_setter:
+    process.command_line|contains:
+      - '[IO.File]::SetCreationTime'
+      - '[System.IO.File]::SetCreationTime'
+      - '[IO.File]::SetLastWriteTime'
+      - '[System.IO.File]::SetLastWriteTime'
+  condition: selection_assign or selection_setter
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1070.006

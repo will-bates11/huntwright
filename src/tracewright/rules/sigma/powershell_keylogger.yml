@@ -1,0 +1,21 @@
+title: PowerShell script reads keystrokes
+id: tw-powershell-keylogger
+description: >-
+  A logged PowerShell script block polls the keyboard state through user32
+  (GetAsyncKeyState or GetKeyboardState), which is how PowerShell keyloggers record
+  what a person types.
+status: experimental
+logsource:
+  product: windows
+  service: powershell
+detection:
+  selection:
+    process.command_line|contains:
+      - GetAsyncKeyState
+      - GetKeyboardState
+  condition: selection
+level: high
+tags:
+  - attack.collection
+  - attack.credential_access
+  - attack.t1056.001
