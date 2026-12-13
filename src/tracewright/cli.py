@@ -11,6 +11,7 @@ from pathlib import Path
 from tracewright import __version__
 from tracewright.detect.run import packaged_rules_dir, run_detections
 from tracewright.evaluate import score_case
+from tracewright.export import iter_ecs, iter_ocsf, write_ndjson
 from tracewright.files import PathRefusal, case_db_path
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.ingest.run import MAX_WORKERS_ALLOWED, ingest_paths
@@ -81,10 +82,10 @@ def main(argv: list[str] | None = None) -> int:
         "report",
         parents=[pre],
         allow_abbrev=False,
-        help="write a redacted JSON or Markdown report, or an ATT&CK Navigator layer",
+        help="write a redacted JSON or Markdown report, an ATT&CK Navigator layer, or alerts as ECS or OCSF",
     )
     report.add_argument("--case", required=True)
-    report.add_argument("--format", choices=("json", "md", "navigator"), default="md")
+    report.add_argument("--format", choices=("json", "md", "navigator", "ecs", "ocsf"), default="md")
     report.add_argument("--output", required=True)
     report.add_argument(
         "--full",
@@ -193,6 +194,11 @@ def _hunt(args: argparse.Namespace) -> int:
 
 def _report(args: argparse.Namespace) -> int:
     with _open(args) as store:
+        if args.format in {"ecs", "ocsf"}:
+            documents = iter_ecs(store) if args.format == "ecs" else iter_ocsf(store)
+            count = write_ndjson(documents, args.output)
+            print(f"wrote {count} alerts to {args.output}")
+            return 0
         if args.format == "navigator":
             layer = build_navigator_layer(store, f"Tracewright case {args.case}")
             Path(args.output).write_text(json.dumps(layer, indent=2), encoding="utf-8")

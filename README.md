@@ -18,7 +18,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - A tuning file (`detect --tuning`) for one environment: allow known activity by analytic and user, address range, or host, with a reason and an optional expiry date; change an analytic's severity; change the count thresholds of the volume analytics; and list account aliases. See [Tuning](#tuning).
 - CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`.
 - A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
-- JSON and Markdown reports, and an ATT&CK Navigator layer (`report --format navigator`) of the techniques the case's alerts map to, scored by highest severity. The layer holds technique ids, analytic ids, counts, and severities only. Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
+- JSON and Markdown reports, and an ATT&CK Navigator layer (`report --format navigator`) of the techniques the case's alerts map to, scored by highest severity. The layer holds technique ids, analytic ids, counts, and severities only. Every alert can also be exported one per line as an Elastic Common Schema 8.17 document (`report --format ecs`) or an OCSF 1.5 Detection Finding (`report --format ocsf`), for loading into a SIEM. See [docs/export.md](docs/export.md). Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
 - An evaluation scorer for a documented label file. It runs without labels and scores when labels are supplied.
 
 ## Planned
@@ -78,6 +78,8 @@ tracewright hunt --case lab --query "SELECT event_time, event_action, user_name,
 tracewright report --case lab --format md --output case-report.md
 tracewright report --case lab --format json --output case-report.json --full
 tracewright report --case lab --format navigator --output case-layer.json
+tracewright report --case lab --format ecs --output alerts.ecs.ndjson
+tracewright report --case lab --format ocsf --output alerts.ocsf.ndjson
 tracewright serve --case lab
 ```
 
