@@ -1,0 +1,492 @@
+"""Map AWS CloudTrail, Okta System Log and Google Workspace audit records onto events.
+
+Each source is recognised by keys its own exports always carry, so a file needs no
+particular name. Only named fields are copied: request bodies, policy documents and
+debug blobs can hold secrets or bulk data and are never stored whole.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import unquote
+
+from tracewright.ingest.fields import ip, text
+from tracewright.jsonutil import dumps, loads
+from tracewright.models import Event
+from tracewright.redact import fingerprint
+from tracewright.timeutil import parse_time
+
+
+def saas_event(record: dict[str, Any]) -> Event | None:
+    """Return an event when the record is from one of these sources, otherwise None."""
+    detail = record.get("detail")
+    # EventBridge delivers CloudTrail records inside "detail".
+    if isinstance(detail, dict) and _is_cloudtrail(detail):
+        return _cloudtrail(detail)
+    if _is_cloudtrail(record):
+        return _cloudtrail(record)
+    if _is_okta(record):
+        return _okta(record)
+    if _is_workspace(record):
+        return _workspace(record)
+    return None
+
+
+def _obj(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _scalar(value: object, limit: int = 200) -> str | int | float | bool | None:
+    if isinstance(value, bool) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        return value
+    return text(value, limit)
+
+
+# AWS CloudTrail ----------------------------------------------------------------------
+
+
+def _is_cloudtrail(record: dict[str, Any]) -> bool:
+    return (
+        isinstance(record.get("eventSource"), str)
+        and isinstance(record.get("eventName"), str)
+        and "eventTime" in record
+        and ("userIdentity" in record or "eventVersion" in record)
+    )
+
+
+# Request parameters that name what a call acted on. Anything else in the request (policy
+# documents, tags, user data) is left out.
+_AWS_RESOURCE_PARAMETERS = (
+    "roleName",
+    "policyArn",
+    "policyName",
+    "groupName",
+    "bucketName",
+    "trailName",
+    "name",
+    "keyId",
+    "roleArn",
+    "instanceProfileName",
+    "serialNumber",
+    "secretId",
+    "functionName",
+    "dBInstanceIdentifier",
+    "detectorId",
+    "logGroupName",
+)
+
+
+def _aws_user(identity: dict[str, Any]) -> str | None:
+    kind = text(identity.get("type"), 40)
+    if kind == "Root":
+        return "root"
+    if kind == "AWSService":
+        return text(identity.get("invokedBy"), 200)
+    name = text(identity.get("userName"), 200)
+    if name and name != "HIDDEN_DUE_TO_SECURITY_REASONS":
+        return name
+    arn = text(identity.get("arn"), 400)
+    if kind == "AssumedRole" and arn and ":assumed-role/" in arn:
+        # arn:aws:sts::123:assumed-role/RoleName/SessionName
+        return arn.split(":assumed-role/", 1)[1] or None
+    if arn and "/" in arn:
+        return arn.rsplit("/", 1)[1] or None
+    return None
+
+
+_POLICY_DOCUMENT_MAX = 131_072
+_POLICY_WRITES = frozenset({"CreatePolicy", "CreatePolicyVersion", "PutUserPolicy", "PutRolePolicy", "PutGroupPolicy"})
+
+
+def _star(value: object) -> bool:
+    items = value if isinstance(value, list) else [value]
+    return any(isinstance(item, str) and item.strip() in {"*", "*:*"} for item in items)
+
+
+def _grants_everything(document: object) -> bool | None:
+    """True when an Allow statement grants every action on every resource.
+
+    CloudTrail logs the policy as a JSON string, URL-encoded by some API paths. Only this
+    flag is kept; the document itself is not stored.
+    """
+    if not isinstance(document, str) or len(document) > _POLICY_DOCUMENT_MAX:
+        return None
+    raw = document.strip()
+    if raw.startswith("%7B") or raw.startswith("%7b"):
+        raw = unquote(raw)
+    try:
+        parsed = loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    statements = parsed.get("Statement")
+    if isinstance(statements, dict):
+        statements = [statements]
+    if not isinstance(statements, list):
+        return None
+    for statement in statements[:100]:
+        if not isinstance(statement, dict) or str(statement.get("Effect", "")).lower() != "allow":
+            continue
+        if _star(statement.get("Action")) and _star(statement.get("Resource")):
+            return True
+    return False
+
+
+def _cloudtrail(record: dict[str, Any]) -> Event:
+    identity = _obj(record.get("userIdentity"))
+    request = _obj(record.get("requestParameters"))
+    response = _obj(record.get("responseElements"))
+    additional = _obj(record.get("additionalEventData"))
+    source = text(record.get("eventSource"), 200) or ""
+    name = text(record.get("eventName"), 200)
+    error = text(record.get("errorCode"), 200)
+    console = text(response.get("ConsoleLogin"), 40)
+
+    if source == "signin.amazonaws.com":
+        category = "authentication" if name in {"ConsoleLogin", "CheckMfa"} else "session"
+    elif source in {"iam.amazonaws.com", "sts.amazonaws.com", "sso.amazonaws.com"}:
+        category = "iam"
+    else:
+        category = "cloud"
+    if error or (console and console.lower() == "failure"):
+        outcome = "failure"
+    else:
+        outcome = "success"
+
+    resource = None
+    for key in _AWS_RESOURCE_PARAMETERS:
+        resource = text(request.get(key), 400)
+        if resource:
+            break
+
+    extra: dict[str, object] = {}
+    for key, value in (
+        ("identityType", identity.get("type")),
+        ("eventType", record.get("eventType")),
+        ("readOnly", record.get("readOnly")),
+        ("errorCode", error),
+        ("errorMessage", record.get("errorMessage")),
+        ("MFAUsed", additional.get("MFAUsed")),
+        ("ConsoleLogin", console),
+        ("mfaAuthenticated", _obj(_obj(identity.get("sessionContext")).get("attributes")).get("mfaAuthenticated")),
+        ("setAsDefault", request.get("setAsDefault")),
+    ):
+        kept = _scalar(value)
+        if kept is not None:
+            extra[key] = kept
+    if name in _POLICY_WRITES:
+        grants = _grants_everything(request.get("policyDocument"))
+        if grants is not None:
+            extra["grantsAllActions"] = grants
+    if request:
+        extra["requestParameters"] = ",".join(sorted(str(key)[:60] for key in list(request)[:30]))
+
+    account = text(record.get("recipientAccountId"), 40) or text(identity.get("accountId"), 40)
+    user = _aws_user(identity)
+    # The access key ID ties calls made with one credential together. Long-term AKIA keys
+    # are stored only as a fingerprint, matching how they are redacted from text fields;
+    # temporary ASIA keys name a session and expire, so they are kept as the session id.
+    access_key = text(identity.get("accessKeyId"), 128)
+    session = access_key if access_key and access_key.startswith("ASIA") else None
+    token = fingerprint(access_key) if access_key and access_key.startswith(("AKIA", "ASIA")) else None
+    return Event(
+        event_time=parse_time(record.get("eventTime")),
+        event_category=category,
+        event_type="start" if category == "authentication" else "info",
+        event_action=name,
+        event_outcome=outcome,
+        event_dataset="cloudtrail",
+        event_provider="aws",
+        log_product="aws",
+        log_service="cloudtrail",
+        event_code=error,
+        message=text(record.get("errorMessage"), 500),
+        user_name=user,
+        user_id=text(identity.get("arn"), 400),
+        target_user_name=text(request.get("userName"), 200),
+        target_resource=resource,
+        source_ip=ip(record.get("sourceIPAddress")),
+        user_agent=text(record.get("userAgent"), 800),
+        session_id=session,
+        token_hash=token,
+        cloud_provider="aws",
+        cloud_account_id=account,
+        cloud_region=text(record.get("awsRegion"), 40),
+        cloud_service=source or None,
+        extra=dumps(extra),
+    )
+
+
+# Okta System Log ---------------------------------------------------------------------
+
+
+def _is_okta(record: dict[str, Any]) -> bool:
+    return (
+        isinstance(record.get("eventType"), str)
+        and "published" in record
+        and isinstance(record.get("actor"), dict)
+        and isinstance(record.get("outcome"), dict)
+    )
+
+
+_OKTA_OUTCOME = {"success": "success", "allow": "success", "failure": "failure", "deny": "failure"}
+
+
+def _okta_category(event_type: str) -> str:
+    if event_type == "user.session.start" or event_type.startswith("user.authentication."):
+        return "authentication"
+    if event_type.startswith(("user.session.", "policy.evaluate_sign_on")):
+        return "session"
+    if event_type.startswith("security."):
+        return "alert"
+    if event_type.startswith(("user.", "group.", "system.", "application.", "app.", "device.")):
+        return "iam"
+    return "other"
+
+
+def _okta_severity(value: object) -> str | None:
+    level = (text(value, 20) or "").lower()
+    return {"debug": "low", "info": "info", "warn": "medium", "error": "high"}.get(level)
+
+
+def _okta_targets(record: dict[str, Any]) -> tuple[str | None, str | None]:
+    targets = record.get("target")
+    if not isinstance(targets, list):
+        return None, None
+    user = None
+    names: list[str] = []
+    for item in targets[:10]:
+        if not isinstance(item, dict):
+            continue
+        kind = text(item.get("type"), 40)
+        alternate = text(item.get("alternateId"), 200)
+        display = text(item.get("displayName"), 200)
+        if kind == "User" and user is None:
+            user = alternate if alternate and alternate != "unknown" else display
+            continue
+        label = display or (alternate if alternate != "unknown" else None)
+        if label and label not in names:
+            names.append(f"{kind}: {label}" if kind else label)
+    return user, ", ".join(names[:5]) or None
+
+
+def _okta(record: dict[str, Any]) -> Event:
+    actor = _obj(record.get("actor"))
+    client = _obj(record.get("client"))
+    outcome = _obj(record.get("outcome"))
+    context = _obj(record.get("authenticationContext"))
+    security = _obj(record.get("securityContext"))
+    debug = _obj(_obj(record.get("debugContext")).get("debugData"))
+    geo = _obj(client.get("geographicalContext"))
+    event_type = text(record.get("eventType"), 200) or ""
+    category = _okta_category(event_type)
+    result = (text(outcome.get("result"), 40) or "").lower()
+    target_user, target_resource = _okta_targets(record)
+    user = text(actor.get("alternateId"), 200)
+    if user == "unknown":
+        user = text(actor.get("displayName"), 200)
+    # ThreatInsight and rate-limit events name an address as the actor, not an account.
+    if user and ip(user):
+        user = None
+    session = text(context.get("externalSessionId"), 128)
+    if session == "unknown":
+        session = None
+
+    extra: dict[str, object] = {}
+    for key, value in (
+        ("result", outcome.get("result")),
+        ("reason", outcome.get("reason")),
+        ("actorType", actor.get("type")),
+        ("legacyEventType", record.get("legacyEventType")),
+        ("transactionType", _obj(record.get("transaction")).get("type")),
+        ("city", geo.get("city")),
+        ("country", geo.get("country")),
+        ("asOrg", security.get("asOrg")),
+        ("isProxy", security.get("isProxy")),
+        ("threatSuspected", debug.get("threatSuspected")),
+        ("credentialType", context.get("credentialType")),
+        ("authenticationStep", context.get("authenticationStep")),
+        ("factor", debug.get("factor")),
+        ("behaviors", debug.get("behaviors")),
+        ("risk", debug.get("risk")),
+    ):
+        kept = _scalar(value, 400)
+        if kept is not None:
+            extra[key] = kept
+
+    alert = event_type.startswith("security.threat.")
+    return Event(
+        event_time=parse_time(record.get("published")),
+        event_kind="alert" if alert else "event",
+        event_category=category,
+        event_type="start" if category == "authentication" else "info",
+        event_action=event_type,
+        event_outcome=_OKTA_OUTCOME.get(result, "unknown"),
+        event_dataset="okta.system",
+        event_provider="okta",
+        log_product="okta",
+        log_service="okta",
+        event_code=text(outcome.get("reason"), 200),
+        message=text(record.get("displayMessage"), 500),
+        user_name=user,
+        user_id=text(actor.get("id"), 100),
+        user_email=user if user and "@" in user else None,
+        target_user_name=target_user,
+        target_resource=target_resource,
+        source_ip=ip(client.get("ipAddress")),
+        user_agent=text(_obj(client.get("userAgent")).get("rawUserAgent"), 800),
+        session_id=session,
+        rule_name="Okta ThreatInsight" if alert else None,
+        severity=_okta_severity(record.get("severity")),
+        extra=dumps(extra),
+    )
+
+
+# Google Workspace Reports API --------------------------------------------------------
+
+
+def _is_workspace(record: dict[str, Any]) -> bool:
+    if record.get("kind") == "admin#reports#activity":
+        return True
+    ident = record.get("id")
+    return (
+        isinstance(ident, dict)
+        and isinstance(ident.get("applicationName"), str)
+        and "time" in ident
+        and isinstance(record.get("actor"), dict)
+    )
+
+
+# Parameters that name who or what an event acted on, in order of preference.
+_GWS_TARGET_USER = ("affected_email_address", "USER_EMAIL", "target_user", "target_user_email")
+_GWS_RESOURCE = (
+    "doc_title",
+    "ROLE_NAME",
+    "GROUP_EMAIL",
+    "app_name",
+    "SETTING_NAME",
+    "DOMAIN_NAME",
+    "client_id",
+)
+# Parameters copied to extra. Values of other parameters (scopes, message bodies, old and
+# new setting values) are left out.
+_GWS_EXTRA = (
+    "login_type",
+    "login_challenge_method",
+    "login_challenge_status",
+    "is_suspicious",
+    "is_second_factor",
+    "visibility",
+    "doc_type",
+    "owner_is_shared_drive",
+)
+_GWS_PARAMETERS_MAX = 200
+
+
+def _gws_parameters(events: list[dict[str, Any]]) -> dict[str, object]:
+    params: dict[str, object] = {}
+    for item in events:
+        raw = item.get("parameters")
+        if not isinstance(raw, list):
+            continue
+        for param in raw[:_GWS_PARAMETERS_MAX]:
+            if not isinstance(param, dict):
+                continue
+            name = param.get("name")
+            if not isinstance(name, str) or name in params:
+                continue
+            if "multiValue" in param and isinstance(param["multiValue"], list):
+                values = [text(value, 100) for value in param["multiValue"][:20]]
+                params[name] = ",".join(dict.fromkeys(value for value in values if value))
+                continue
+            for key in ("value", "boolValue", "intValue"):
+                if key in param:
+                    kept = _scalar(param[key], 400)
+                    if kept is not None:
+                        params[name] = kept
+                    break
+    return params
+
+
+def _gws_category(application: str, name: str) -> str:
+    if application == "login":
+        if name.startswith("login_"):
+            return "authentication"
+        if name == "logout":
+            return "session"
+        return "iam"
+    if application in {"admin", "token", "groups", "user_accounts", "saml"}:
+        return "authentication" if application == "saml" else "iam"
+    if application == "drive":
+        return "file"
+    return "cloud"
+
+
+def _gws_outcome(name: str, params: dict[str, object]) -> str:
+    status = str(params.get("login_challenge_status", "")).lower()
+    if "failed" in status:
+        return "failure"
+    if "passed" in status:
+        return "success"
+    lowered = name.lower()
+    if "failure" in lowered or lowered.endswith("_failed"):
+        return "failure"
+    return "success"
+
+
+def _workspace(record: dict[str, Any]) -> Event:
+    ident = _obj(record.get("id"))
+    actor = _obj(record.get("actor"))
+    raw_events = record.get("events")
+    if not isinstance(raw_events, list):
+        raw_events = [record.get("event")]
+    events = [item for item in raw_events[:20] if isinstance(item, dict)]
+    first = events[0] if events else {}
+    application = (text(ident.get("applicationName"), 60) or "unknown").lower()
+    name = text(first.get("name"), 200) or ""
+    params = _gws_parameters(events)
+
+    target_user = None
+    for key in _GWS_TARGET_USER:
+        target_user = text(params.get(key), 200)
+        if target_user:
+            break
+    resource = None
+    for key in _GWS_RESOURCE:
+        resource = text(params.get(key), 400)
+        if resource:
+            break
+
+    extra: dict[str, object] = {}
+    kind = text(first.get("type"), 100)
+    if kind:
+        extra["type"] = kind
+    names = [text(item.get("name"), 100) for item in events]
+    if len(events) > 1:
+        extra["events"] = ",".join(value for value in names if value)
+    for key in _GWS_EXTRA:
+        if key in params:
+            extra[key] = params[key]
+    category = _gws_category(application, name)
+    return Event(
+        event_time=parse_time(ident.get("time")),
+        event_category=category,
+        event_type="start" if category == "authentication" else "info",
+        event_action=name or None,
+        event_outcome=_gws_outcome(name, params),
+        event_dataset=f"google_workspace.{application}",
+        event_provider="google",
+        log_product="google_workspace",
+        log_service=application,
+        user_name=text(actor.get("email"), 200),
+        user_id=text(actor.get("profileId"), 100),
+        user_email=text(actor.get("email"), 200),
+        target_user_name=target_user,
+        target_resource=resource,
+        source_ip=ip(record.get("ipAddress")),
+        cloud_provider="google",
+        cloud_account_id=text(ident.get("customerId"), 60),
+        cloud_service=application,
+        extra=dumps(extra),
+    )

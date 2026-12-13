@@ -424,6 +424,258 @@
       "expect": [
         "sigma:tw-powershell-amsi"
       ]
+    },
+    {
+      "path": "T1078.004/aws_login_sfa/cloudtrail.json",
+      "sha256": "395d8a667d12577fe83116c5fd0d850ea1b27dd21b1e303d08529869a5872b9a",
+      "bytes": 2272,
+      "expect": [
+        "TW-AWS-001",
+        "sigma:tw-aws-root-activity"
+      ]
+    },
+    {
+      "path": "T1078.004/gcp_single_factor_auth/gws_login.log",
+      "sha256": "904f9822a9bc726d5e3be035c8fc55dd60cc4a6de8b3a0d39f16496d205fdcc6",
+      "bytes": 652,
+      "expect": [],
+      "known_miss": true,
+      "note": "One Google Workspace sign-in with a password only; whether that is a problem depends on the 2-Step Verification policy, which the log does not show."
+    },
+    {
+      "path": "T1078.004/okta_single_factor_auth/okta_single_factor_auth.log",
+      "sha256": "9a52cf20e183507921b96d11058b7e4d657a4bb97a449e0a0f5fdfbdaa435900",
+      "bytes": 12530,
+      "expect": [],
+      "known_miss": true,
+      "note": "Okta sign-ins without a second factor; whether that is allowed depends on the sign-on policy, which the log does not show."
+    },
+    {
+      "path": "T1078.004/okta_threatinsight_threat_detected/okta_threatinsight_threat_detected.log",
+      "sha256": "b2bbe7f52709d78cc8a3c4c4a5d8b71564538d49292533dd2aa4f1c3194bdaed",
+      "bytes": 10483,
+      "expect": [
+        "TW-VENDOR-001"
+      ]
+    },
+    {
+      "path": "T1078/aws_create_policy_version/aws_cloudtrail_events.json",
+      "sha256": "32d3c92ea259167fc48789e365caaf27ce25b3ac1a03679efa116c168bea753e",
+      "bytes": 1420,
+      "expect": [
+        "TW-AWS-003"
+      ]
+    },
+    {
+      "path": "T1078/aws_createaccesskey/aws_cloudtrail_events.json",
+      "sha256": "88c3aadd3cd9afc4db25fecd488b7eced3b1e0160f1f20592c043b327e853a8e",
+      "bytes": 89943,
+      "expect": [
+        "TW-AWS-002"
+      ]
+    },
+    {
+      "path": "T1098.001/okta_new_api_token_created/okta_new_api_token_created.log",
+      "sha256": "b52ec9b3b7c971523856959f16ac5da677ae7272410ac287d6d2ef250290625c",
+      "bytes": 2047,
+      "expect": [
+        "sigma:tw-okta-api-token-created"
+      ]
+    },
+    {
+      "path": "T1098.005/okta_new_device_enrolled/okta_new_device_enrolled.log",
+      "sha256": "f8ec2771496b383efc5e47d3d0686dfa7c6aa182ca9b75761f78e6375341e1b7",
+      "bytes": 4046,
+      "expect": [],
+      "known_miss": true,
+      "note": "Two device enrollments; enrolling a device is routine and is not flagged alone."
+    },
+    {
+      "path": "T1098/aws_iam_delete_policy/aws_iam_delete_policy.json",
+      "sha256": "862f9c73569bcdd38006b242bcdcd82b1424cabaaee01c4f931732e5f4c04b33",
+      "bytes": 107317,
+      "expect": [],
+      "known_miss": true,
+      "note": "IAM policy deletions spread over months; routine administration, not a burst."
+    },
+    {
+      "path": "T1098/aws_iam_successful_group_deletion/aws_iam_successful_group_deletion.json",
+      "sha256": "6f526a69b82e0d53ef733e79f44e6422bd599af51d2f31896b853ded069c3396",
+      "bytes": 77518,
+      "expect": [],
+      "known_miss": true,
+      "note": "IAM group deletions spread over months; routine administration, not a burst."
+    },
+    {
+      "path": "T1110.003/aws_mulitple_failed_console_login/aws_cloudtrail.json",
+      "sha256": "2933759d957ae69868dcd693567a3ffe1d335cdf20f06fee5173249d9f171fbd",
+      "bytes": 35113,
+      "expect": [
+        "TW-SPRAY-002",
+        "TW-SPRAY-004"
+      ]
+    },
+    {
+      "path": "T1110.003/aws_multiple_login_fail_per_user/cloudtrail.json",
+      "sha256": "c0a030b82103f8065913a3dd0285d0534ef421b807e06febbe73537f4f11b2e7",
+      "bytes": 26265,
+      "expect": [
+        "TW-SPRAY-002"
+      ]
+    },
+    {
+      "path": "T1110.003/gcp_gws_multiple_login_failure/gws_login.json",
+      "sha256": "c8e9f68c26e016e82d87f0e3bb3697b2b3f1d187ba16f5b02b2f07758b2d5672",
+      "bytes": 16311,
+      "expect": [
+        "TW-SPRAY-002",
+        "TW-SPRAY-004"
+      ]
+    },
+    {
+      "path": "T1110.003/okta_multiple_users_from_ip/okta_multiple_users_from_ip.log",
+      "sha256": "7c37e04ca34ea47c8bc3120573bb33a767feec758aead237c58f2e1a20087ac7",
+      "bytes": 31196,
+      "expect": [
+        "TW-SPRAY-004"
+      ]
+    },
+    {
+      "path": "T1110/okta_multiple_accounts_lockout/okta_multiple_accounts_lockout.log",
+      "sha256": "7d2c4716df07ec5044ebae5f17fa81d48d3e915343ab337a5aea236e8e8bf330",
+      "bytes": 14560,
+      "expect": [
+        "TW-SPRAY-006"
+      ]
+    },
+    {
+      "path": "T1185/aws_concurrent_sessions_from_different_ips/cloudtrail.json",
+      "sha256": "cf948583b0a978481ca3033c2d095ff4793b16c697a6de100dec18271067fad3",
+      "bytes": 2068,
+      "expect": [
+        "sigma:tw-aws-root-activity"
+      ]
+    },
+    {
+      "path": "T1486/aws_kms_key/aws_cloudtrail_events.json",
+      "sha256": "8c6869476565588356d30a0c20d3767b2d64de8f871af2e97b2b0d57c4cc64b7",
+      "bytes": 984076,
+      "expect": [
+        "sigma:tw-aws-kms-key-disabled"
+      ]
+    },
+    {
+      "path": "T1539/okta_web_session_multiple_ip/okta_web_session_multiple_ip.log",
+      "sha256": "88262a0ccadd5699a50f60d2f6ab628c601ba508db3eccee9e02b0f1266697c9",
+      "bytes": 6267,
+      "expect": [
+        "TW-SESSION-002"
+      ]
+    },
+    {
+      "path": "T1556.006/okta_mfa_method_disabled/okta_mfa_method_disabled.log",
+      "sha256": "2b95547e87b9d8511310889986848732a892a8188a013effe304f8e37db7ab55",
+      "bytes": 6363,
+      "expect": [
+        "sigma:tw-okta-mfa-factor-removed"
+      ]
+    },
+    {
+      "path": "T1556/okta_idp/okta.log",
+      "sha256": "68ad23906ec5fdf8a9fa46e259550f5a3662a419011de9bcf5792ee33ee43a6f",
+      "bytes": 10349,
+      "expect": [
+        "sigma:tw-okta-identity-provider"
+      ]
+    },
+    {
+      "path": "T1562.008/stop_delete_cloudtrail/aws_cloudtrail_events.json",
+      "sha256": "d5e6f187918ca7f668249c33e86a2dba91f37777bdb6195600512caa428d012b",
+      "bytes": 2964,
+      "expect": [
+        "sigma:tw-aws-cloudtrail-stopped"
+      ]
+    },
+    {
+      "path": "T1566.001/gsuite_susp_url/gsuite_susp_url.log",
+      "sha256": "65630ad3fff8065d987a7c9b99a29ad04df46168f97331e7f27a1a4858614002",
+      "bytes": 2736,
+      "expect": [],
+      "known_miss": true,
+      "note": "Gmail message log in the BigQuery export format, which Tracewright does not read."
+    },
+    {
+      "path": "T1567.002/gsuite_share_drive/gdrive_share_external.log",
+      "sha256": "9bb1068085fb4c31751bfca61bc88444d78c18e2a9535d040ceb5dd8b20cdb1f",
+      "bytes": 1673,
+      "expect": [],
+      "known_miss": true,
+      "note": "Drive events flattened by a Splunk add-on, not the Reports API format Tracewright reads."
+    },
+    {
+      "path": "T1580/aws_iam_assume_role_policy_brute_force/aws_iam_assume_role_policy_brute_force.json",
+      "sha256": "72d66507d3eb0f8a7469ca9a1ed92d5771f8ce4dc35a816473f1f997b4ab0dd6",
+      "bytes": 6924,
+      "expect": [
+        "TW-AWS-004"
+      ]
+    },
+    {
+      "path": "T1586.003/okta_multiple_city/okta_multiple_city_im2.log",
+      "sha256": "e38e5ba3f1c83737959772b9188ac6450182b38c0535511c5a7dfdcbb7e2c7d1",
+      "bytes": 4691,
+      "expect": [
+        "TW-SESSION-002"
+      ]
+    },
+    {
+      "path": "T1621/aws_failed_mfa/cloudtrail.json",
+      "sha256": "1e3ac75660a40010046fa2bf68865832a35da00869617344a1f0733c03f54408",
+      "bytes": 16397,
+      "expect": [
+        "TW-MFA-001"
+      ]
+    },
+    {
+      "path": "T1621/aws_mfa_disabled/cloudtrail.json",
+      "sha256": "e2c27d7f359285c133610b966062534315ca9dddd9aa383172ace47a5da3f34a",
+      "bytes": 1905,
+      "expect": [
+        "sigma:tw-aws-mfa-device-removed"
+      ]
+    },
+    {
+      "path": "T1621/multiple_failed_mfa_gws/gws_login.log",
+      "sha256": "47564819e66c99b9991c5690f41eef4ccf1d6f4ee2f676f4a38c02855e088d1b",
+      "bytes": 5830,
+      "expect": [
+        "TW-MFA-001"
+      ]
+    },
+    {
+      "path": "T1621/okta_mfa_login_failed/okta_mfa_login_failed.log",
+      "sha256": "5f24306adea518b5b924cdf74e721ce468bbec90b612988dfa7a4d770da91964",
+      "bytes": 2462,
+      "expect": [],
+      "known_miss": true,
+      "note": "A single failed MFA attempt; one failure is not enough to report."
+    },
+    {
+      "path": "T1621/okta_mismatch/okta_mismatch.log",
+      "sha256": "9bddf04baee66ccedccf4744a2c6f28c2cfa9385c5b4cc99aea45da62b1d42a8",
+      "bytes": 30925,
+      "expect": [
+        "TW-SESSION-002"
+      ]
+    },
+    {
+      "path": "T1621/okta_multiple_failed_mfa_pushes/okta_multiple_failed_mfa_pushes.log",
+      "sha256": "dda3d9c1afb6f538ffd04f666b05f1d386d38620c61cac1e6af504e625951515",
+      "bytes": 50857,
+      "expect": [
+        "TW-MFA-001",
+        "TW-SESSION-002"
+      ]
     }
   ]
 }

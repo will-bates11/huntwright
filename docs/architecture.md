@@ -27,7 +27,7 @@ Paths under memory-dump, disk-image, triage, or packet-capture directory names a
 
 ## Normalize
 
-Records are classified from file name and fields into a provider (`sentinel`, `defender`, `entra`, `ual`, `azure_activity`, `elastic`) and a Sigma log source (`log_product`, `log_service`). Vendor-specific objects such as Entra `initiatedBy`, Activity Log `operationName`, Kubernetes `objectRef`, and nested ECS documents are flattened into the common columns.
+Records are classified from file name and fields into a provider (`sentinel`, `defender`, `entra`, `ual`, `azure_activity`, `elastic`, `aws`, `okta`, `google`) and a Sigma log source (`log_product`, `log_service`). Vendor-specific objects such as Entra `initiatedBy`, Activity Log `operationName`, Kubernetes `objectRef`, and nested ECS documents are flattened into the common columns.
 
 ## Store
 

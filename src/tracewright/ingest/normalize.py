@@ -7,13 +7,16 @@ when a timestamp or an action is present.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from pathlib import Path
 from typing import Any
 
 from tracewright.files import dataset_name
-from tracewright.jsonutil import dumps, loads
+from tracewright.ingest.fields import as_obj as _as_obj
+from tracewright.ingest.fields import ip as _ip
+from tracewright.ingest.fields import text as _text
+from tracewright.ingest.saas import saas_event
+from tracewright.jsonutil import dumps
 from tracewright.models import Event
 from tracewright.timeutil import parse_time
 
@@ -131,10 +134,9 @@ def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
     if isinstance(source, dict) and ("_index" in record or "_id" in record):
         record = source
     merged = _unwrap_diagnostic(_unwrap_audit(record))
-    if _is_elastic(merged, path):
-        event = _from_elastic(merged, path)
-    else:
-        event = _from_microsoft(merged, path)
+    event = saas_event(merged)
+    if event is None:
+        event = _from_elastic(merged, path) if _is_elastic(merged, path) else _from_microsoft(merged, path)
     if event is None:
         return None
     if event.event_time is None and not event.event_action:
@@ -1315,56 +1317,11 @@ def _ecs_category(value: object) -> str | None:
     return aliases.get(lowered, "other")
 
 
-def _as_obj(value: object) -> object:
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped.startswith("{") or stripped.startswith("["):
-            try:
-                return loads(stripped)
-            except ValueError:
-                return value
-    return value
-
-
 def _name_of(value: object) -> str | None:
     value = _as_obj(value)
     if isinstance(value, dict):
         return _text(value.get("localizedValue") or value.get("value") or value.get("displayName"))
     return _text(value)
-
-
-def _text(value: object, limit: int = 2000) -> str | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (dict, list)):
-        try:
-            raw = dumps(value)
-        except (TypeError, ValueError):
-            raw = str(value)
-    else:
-        raw = str(value).strip()
-    if not raw or raw.lower() in {"null", "none", "-", "n/a"}:
-        return None
-    return raw[:limit]
-
-
-def _ip(value: object) -> str | None:
-    if isinstance(value, list):
-        value = value[0] if value else None
-    text = _text(value, 80)
-    if not text:
-        return None
-    if text.count(":") == 1 and "." in text:
-        text = text.split(":", 1)[0]
-    try:
-        address = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    # Domain controllers write IPv4 clients as ::ffff:a.b.c.d; store the IPv4 form so they
-    # join the same address seen elsewhere.
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return str(address.ipv4_mapped)
-    return str(address)
 
 
 def _port(value: object) -> int | None:

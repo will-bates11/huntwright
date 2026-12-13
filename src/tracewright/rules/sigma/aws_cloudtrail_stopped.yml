@@ -1,0 +1,21 @@
+title: CloudTrail logging stopped or trail deleted
+id: tw-aws-cloudtrail-stopped
+description: >-
+  A CloudTrail trail stopped logging or was deleted. Attackers do this to hide what they
+  do next in the account. Trail changes are rare outside a planned migration.
+status: stable
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    event.action:
+      - StopLogging
+      - DeleteTrail
+  filter_failed:
+    event.outcome: failure
+  condition: selection and not filter_failed
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1562.008

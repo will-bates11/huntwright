@@ -11,8 +11,10 @@ from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
 from tracewright.detect.native import (
+    admin_policy_sql,
     alternating_address_sql,
     app_new_address_sql,
+    assume_role_denied_sql,
     auth_spray_spread_sql,
     auth_spray_sql,
     cadence_sql,
@@ -27,6 +29,7 @@ from tracewright.detect.native import (
     entities_for,
     federated_credential_sql,
     foothold_sql,
+    foreign_access_key_sql,
     graph_enumeration_sql,
     graph_sql,
     inline_powershell_reasons,
@@ -34,10 +37,13 @@ from tracewright.detect.native import (
     kerberoast_rc4_sql,
     kerberoast_sql,
     key_vault_sql,
+    lockout_spread_sql,
     mailbox_sweep_sql,
     make_alert_id,
     mfa_fatigue_sql,
+    okta_session_addresses_sql,
     owner_added_sql,
+    root_console_without_mfa_sql,
     service_principal_burst_sql,
     service_principal_web_sql,
     slow_spray_sql,
@@ -642,6 +648,46 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
             ["T1136.003"],
             "high",
         ),
+        (
+            root_console_without_mfa_sql(),
+            "TW-AWS-001",
+            "AWS root sign-in without MFA",
+            ["initial-access", "privilege-escalation"],
+            ["T1078.004"],
+            "high",
+        ),
+        (
+            foreign_access_key_sql(),
+            "TW-AWS-002",
+            "Access key created for another IAM user",
+            ["persistence"],
+            ["T1098.001"],
+            "medium",
+        ),
+        (
+            admin_policy_sql(),
+            "TW-AWS-003",
+            "IAM policy allows every action on every resource",
+            ["privilege-escalation", "persistence"],
+            ["T1098"],
+            "high",
+        ),
+        (
+            assume_role_denied_sql(),
+            "TW-AWS-004",
+            "Repeated denied role assumptions",
+            ["discovery", "privilege-escalation"],
+            ["T1580"],
+            "medium",
+        ),
+        (
+            lockout_spread_sql(),
+            "TW-SPRAY-006",
+            "Accounts locked out from one address",
+            ["credential-access"],
+            ["T1110"],
+            "high",
+        ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
             # Deployment pipelines add federated credentials and create service principals as
@@ -703,6 +749,31 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                 ),
                 tactics=["credential-access", "lateral-movement"],
                 techniques=["T1550.004", "T1185"],
+                entities=entities_for(user=user_name) + [Entity("ip", ip[:200]) for ip in addresses],
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for entity, count, t0, t1, user_name, ips, countries in store.execute(okta_session_addresses_sql()).fetchall():
+        addresses = [str(ip) for ip in ips][:6]
+        abroad = int(countries or 0) > 1
+        alerts.append(
+            _alert(
+                analytic_id="TW-SESSION-002",
+                title="Okta session used from more than one address",
+                severity="high" if abroad else "medium",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=(
+                    f"Okta session used from more than one address: {user_name} had {int(count)} session(s) "
+                    f"seen from two or more of {', '.join(addresses)} within 10 minutes"
+                    + (", in more than one country" if abroad else "")
+                    + ". A stolen session cookie or a phishing proxy relaying the sign-in looks like this."
+                ),
+                tactics=["credential-access", "lateral-movement"],
+                techniques=["T1539", "T1185"],
                 entities=entities_for(user=user_name) + [Entity("ip", ip[:200]) for ip in addresses],
                 evidence_count=int(count),
                 evidence_ids=[],

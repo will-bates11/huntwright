@@ -903,6 +903,20 @@ def user_agent_rotation_sql() -> str:
     )
 
 
+# A failed second factor: Entra result codes for a denied or unanswered MFA prompt, an
+# Okta factor that failed, an AWS console sign-in that failed after MFA was used, and a
+# Google Workspace sign-in that failed after a second step
+# (any challenge method other than the password) was asked for.
+_MFA_FAILURE = """event_code IN ('500121', '50158')
+          OR (log_product = 'okta' AND event_action = 'user.authentication.auth_via_mfa'
+              AND event_outcome = 'failure')
+          OR (log_product = 'aws' AND event_action = 'ConsoleLogin' AND event_outcome = 'failure'
+              AND lower(coalesce(json_extract_string(extra, '$.MFAUsed'), '')) = 'yes')
+          OR (log_product = 'google_workspace' AND event_action = 'login_failure'
+              AND regexp_matches(coalesce(json_extract_string(extra, '$.login_challenge_method'), ''),
+                                 '(idv|phone|totp|security_key|google_prompt|backup_code|two_factor|sms)'))"""
+
+
 def mfa_fatigue_sql() -> str:
     """Repeated MFA denials or timeouts for one user (T1621).
 
@@ -915,8 +929,8 @@ def mfa_fatigue_sql() -> str:
     failures = _sessions(
         entity="user_name",
         table="events_deduped",
-        where="""event_category = 'authentication'
-          AND event_code IN ('500121', '50158')
+        where=f"""event_category = 'authentication'
+          AND ({_MFA_FAILURE})
           AND user_name IS NOT NULL AND user_name <> ''""",
         gap_minutes=20,
         extra=", source_ip",
@@ -1527,3 +1541,155 @@ def make_alert_id(analytic: str, entity: str, when: datetime | None, extra: str 
     # Microseconds keep two alerts that start in the same second from sharing an id.
     stamp = when.strftime("%Y-%m-%dT%H:%M:%S.%f") if when else ""
     return stable_id(analytic, entity, stamp, extra)
+
+
+_CLOUDTRAIL = "log_product = 'aws' AND log_service = 'cloudtrail'"
+
+
+def root_console_without_mfa_sql() -> str:
+    """A successful console sign-in as the AWS root user without MFA (T1078.004).
+
+    Root can close the account and change its billing and contacts, and AWS sign-in logs
+    whether MFA was used. A root sign-in with MFA is left to the root activity rule.
+    """
+    return _sessions(
+        entity="coalesce(cloud_account_id, '') || '|' || coalesce(source_ip, '')",
+        table="events_deduped",
+        where=f"""{_CLOUDTRAIL}
+          AND event_action = 'ConsoleLogin' AND event_outcome = 'success'
+          AND user_name = 'root'
+          AND lower(coalesce(json_extract_string(extra, '$.MFAUsed'), '')) = 'no'""",
+        gap_minutes=60,
+        extra=", source_ip, cloud_account_id",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               'root' AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'root signed in to account ' || coalesce(any_value(cloud_account_id), '?')
+               || ' without MFA' AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def foreign_access_key_sql() -> str:
+    """An access key created for a different IAM user (T1098.001).
+
+    A key for another user lets the creator act as that user from anywhere and outlives
+    the creator's own session. Users creating keys for themselves are left out; the
+    caller's name is compared without a role prefix or a mail domain.
+    """
+    caller = "lower(split_part(regexp_extract(user_name, '[^/]+$'), '@', 1))"
+    return _sessions(
+        entity="lower(user_name)",
+        table="events_deduped",
+        where=f"""{_CLOUDTRAIL}
+          AND event_action = 'CreateAccessKey' AND event_outcome = 'success'
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND target_user_name IS NOT NULL AND target_user_name <> ''
+          AND lower(target_user_name) <> {caller}""",
+        gap_minutes=60,
+        extra=", user_name, target_user_name, source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'created ' || count(*) || ' access key(s) for '
+               || string_agg(DISTINCT target_user_name, ', ' ORDER BY target_user_name) AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def admin_policy_sql() -> str:
+    """An IAM policy written that allows every action on every resource (T1098).
+
+    A new version of an existing managed policy is the quiet way to give an attached
+    role full rights; inline policies on a user, role or group do the same.
+    """
+    return _sessions(
+        entity="lower(coalesce(user_name, '')) || '|' || coalesce(target_resource, '')",
+        table="events_deduped",
+        where=f"""{_CLOUDTRAIL}
+          AND event_outcome = 'success'
+          AND coalesce(json_extract(extra, '$.grantsAllActions')::BOOLEAN, false)""",
+        gap_minutes=60,
+        extra=", user_name, source_ip, event_action, target_resource",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               string_agg(DISTINCT event_action, ', ' ORDER BY event_action) || ' on '
+               || coalesce(any_value(target_resource), 'a policy') || ' allows every action on every resource'
+               AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def assume_role_denied_sql() -> str:
+    """One principal denied AssumeRole four or more times within 10 minutes (T1580).
+
+    Tools that hunt for roles they can take over try names in turn and collect denials.
+    A misconfigured job retrying one role also fails repeatedly, so this is medium.
+    """
+    return _sessions(
+        entity="lower(user_name)",
+        table="events_deduped",
+        where=f"""{_CLOUDTRAIL}
+          AND event_action = 'AssumeRole' AND event_outcome = 'failure'
+          AND coalesce(event_code, '') = 'AccessDenied'
+          AND user_name IS NOT NULL AND user_name <> ''""",
+        gap_minutes=10,
+        extra=", user_name, source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               count(*) || ' denied AssumeRole calls' AS detail""",
+        having="count(*) >= 4",
+    )
+
+
+def lockout_spread_sql() -> str:
+    """Three or more accounts locked out from one address in one burst (T1110).
+
+    Okta logs the lockout itself, which survives when the failed attempts before it are
+    sampled or filtered out of an export. One person locks out one account.
+    """
+    return _sessions(
+        entity="source_ip",
+        table="events_deduped",
+        where="""log_product = 'okta' AND event_action = 'user.account.lock'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> ''""",
+        gap_minutes=60,
+        extra=", user_name",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               NULL AS user_name, entity AS source_ip, NULL AS host_name,
+               count(DISTINCT lower(user_name)) || ' accounts locked out' AS detail""",
+        having="count(DISTINCT lower(user_name)) >= 3",
+    )
+
+
+def okta_session_addresses_sql() -> str:
+    """Okta sessions seen from two or more addresses within 10 minutes (T1539, T1185).
+
+    A stolen session cookie, or a phishing proxy relaying the sign-in, puts the attacker's
+    address on the victim's session. Sessions are rolled up per user per day so a burst of
+    relayed MFA prompts is one alert. Also returns whether the addresses were in more than
+    one country, which a phone switching networks does not do.
+    """
+    sessions = _sessions(
+        entity="session_id",
+        table="events_deduped",
+        where="""log_product = 'okta'
+          AND session_id IS NOT NULL AND session_id <> ''
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> ''""",
+        gap_minutes=10,
+        extra=", user_name, source_ip, json_extract_string(extra, '$.country') AS country",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name,
+               list(DISTINCT source_ip) AS ips,
+               list(DISTINCT country) FILTER (WHERE country IS NOT NULL AND country <> '') AS countries""",
+        having="count(DISTINCT source_ip) >= 2",
+    )
+    return f"""
+    WITH s AS ({sessions})
+    SELECT lower(user_name) || '|' || CAST(date_trunc('day', t0) AS VARCHAR) AS entity,
+        count(*) AS sessions, min(t0) AS t0, max(t1) AS t1, any_value(user_name) AS user_name,
+        list_sort(list_distinct(flatten(list(ips)))) AS ips,
+        len(list_distinct(flatten(list(countries)))) AS countries
+    FROM s
+    GROUP BY lower(user_name), date_trunc('day', t0)
+    """

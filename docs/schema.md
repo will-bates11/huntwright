@@ -18,7 +18,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | event.action | event_action | Operation, verb, or action |
 | event.outcome | event_outcome | success, failure, unknown |
 | event.dataset | event_dataset | Source table or Elastic dataset |
-| event.provider | event_provider | sentinel, defender, entra, ual, azure_activity, elastic |
+| event.provider | event_provider | sentinel, defender, entra, ual, azure_activity, elastic, aws, okta, google |
 | log.product | log_product | Sigma product |
 | log.service | log_service | Sigma service |
 | event.code | event_code | Event id or result code |
@@ -38,7 +38,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | session.id | session_id | Correlation or session id, redacted if it is secret-shaped |
 | session.token_hash | token_hash | 16 hex chars of SHA-256 of a redacted secret, when one was found |
 | service.name | service_name | Application or workload |
-| cloud.provider | cloud_provider | Usually azure |
+| cloud.provider | cloud_provider | azure, aws, okta, or google |
 | cloud.account.id | cloud_account_id | Tenant or subscription id |
 | cloud.region | cloud_region | Region |
 | cloud.service.name | cloud_service | Cloud service |
@@ -107,6 +107,9 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | network | flow | VNet flow analytics |
 | azure | metrics | AzureMetrics, Usage |
 | azure | heartbeat | Heartbeat |
+| aws | cloudtrail | CloudTrail records and EventBridge CloudTrail events |
+| okta | okta | Okta System Log events |
+| google_workspace | login, admin, token, saml, drive, and other application names | Google Workspace Reports API activities |
 
 Azure Monitor diagnostic exports (one JSON object per record with `time`, `category`, and `properties`) are classified by `category`, so a file of sign-ins is read as SigninLogs whatever it is called. Fields in `properties` win over the envelope, except that `TimeGenerated` is taken from the envelope `time`: Entra writes one record per MFA attempt with the same request id and creation time, and only the envelope time tells them apart. The envelope `identity` is a display name and is not used as the account.
 
@@ -119,6 +122,12 @@ Splunk's text rendering of Windows events maps its header lines to the XML names
 Windows events saved as XML are read one `<Event>` at a time. A record with a DTD or entity declaration is refused, an event without `EventID` is counted as malformed, and an event larger than 8 MB is skipped.
 
 Windows event log files (`.evtx`) are read with the optional `evtx` package and each record goes through the same XML reader. A file that is not an event log is reported as `evtx`, a damaged record as `evtx_record` (reading continues with the next record), and a file with 10,000 damaged records in a row as `evtx_too_many_errors` (reading stops). When the package is not installed, each `.evtx` file is reported once as `evtx_reader_missing`.
+
+AWS CloudTrail records are recognized by `eventSource`, `eventName`, and `eventTime`. The actor is `root` for the root account, the invoking service for AWS services, the IAM user name, or `Role/Session` for an assumed role, with the ARN in `user_id`. `requestParameters.userName` is the target user, and the first of a fixed list of resource parameters (role, policy, group, bucket, trail, key, and similar names) is the target resource. A record with `errorCode`, or a console sign-in whose result is `Failure`, is a failure. An access key id is never stored as text: its fingerprint goes in `token_hash`, and only a temporary `ASIA` key is also the session id. `extra` keeps the names of request parameters, not their values. A policy document in a policy write is read to set `extra.grantsAllActions` (an Allow statement whose action and resource are both `*`) and then dropped; a document longer than 131,072 characters or one that does not parse sets nothing.
+
+Okta System Log events are recognized by `eventType`, `published`, `actor`, and `outcome`. The actor's `alternateId` is the user, except when it is an address (ThreatInsight), which leaves the user empty. A `User` target becomes the target user and other targets the target resource. `externalSessionId` is the session id. `extra` keeps the outcome reason, place, network, proxy flag, and authentication step, not the debug data. `security.threat.*` events are stored as vendor alerts.
+
+Google Workspace Reports API activities are recognized by `kind` or by an `id` with `applicationName` and `time`. Each activity becomes one row named by its first event. The actor's mail address is the user and `customerId` the account. Only listed parameters are kept (login type, challenge method and status, suspicious flag, visibility, document type), plus target names from user, group, and document parameters; other values, such as a new setting value, are dropped.
 
 IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are stored as the IPv4 address in `source_ip` and `destination_ip`.
 
