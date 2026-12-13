@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
 from tracewright.detect.native import (
+    alternating_address_sql,
     app_new_address_sql,
     auth_spray_spread_sql,
     auth_spray_sql,
@@ -37,6 +38,7 @@ from tracewright.detect.native import (
     make_alert_id,
     mfa_fatigue_sql,
     owner_added_sql,
+    service_principal_burst_sql,
     service_principal_web_sql,
     slow_spray_sql,
     source_anchor_sql,
@@ -632,11 +634,20 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
             ["T1078.004"],
             "high",
         ),
+        (
+            service_principal_burst_sql(tuning.threshold("TW-SPN-002")),
+            "TW-SPN-002",
+            "Many service principals created in a burst",
+            ["persistence"],
+            ["T1136.003"],
+            "high",
+        ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
-            # Deployment pipelines add federated credentials as routine work. A change made by
-            # an application rather than a person stays reported, one level lower.
-            by_application = analytic == "TW-APP-001" and bool(user_name) and "@" not in str(user_name)
+            # Deployment pipelines add federated credentials and create service principals as
+            # routine work. A change made by an application rather than a person stays
+            # reported, one level lower.
+            by_application = analytic in {"TW-APP-001", "TW-SPN-002"} and bool(user_name) and "@" not in str(user_name)
             alerts.append(
                 _alert(
                     analytic_id=analytic,
@@ -670,6 +681,29 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                 tactics=["discovery"],
                 techniques=["T1087.004"],
                 entities=entities_for(user=user_name, ip=source_ip),
+                evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for entity, count, t0, t1, user_name, ips in store.execute(alternating_address_sql()).fetchall():
+        addresses = list(dict.fromkeys(str(ip) for ip in ips))[:6]
+        alerts.append(
+            _alert(
+                analytic_id="TW-SESSION-001",
+                title="Sign-ins for one user alternate between networks",
+                severity="medium",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=(
+                    f"Sign-ins for one user alternate between networks: {user_name} signed in from "
+                    f"{', '.join(addresses)} in turn within 10 minutes, {int(count)} time(s). A session "
+                    "or token used from two places at once looks like this."
+                ),
+                tactics=["credential-access", "lateral-movement"],
+                techniques=["T1550.004", "T1185"],
+                entities=entities_for(user=user_name) + [Entity("ip", ip[:200]) for ip in addresses],
                 evidence_count=int(count),
                 evidence_ids=[],
                 source="native",

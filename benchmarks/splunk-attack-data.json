@@ -237,9 +237,9 @@
       "path": "T1098.003/o365_privileged_graph_perm_assigned/o365_privileged_graph_perm_assigned.log",
       "sha256": "54cfe81e08be3c9d04af3f9bfd41aa340b15d7c7a83fd0083797facc7c9287e0",
       "bytes": 12768,
-      "expect": [],
-      "known_miss": true,
-      "note": "Application requests privileged permissions without being granted them; no check yet."
+      "expect": [
+        "sigma:tw-app-permission-requested"
+      ]
     },
     {
       "path": "T1098.003/o365_spn_privesc/o365_spn_privesc.log",
@@ -269,9 +269,9 @@
       "path": "T1098.005/azure_ad_register_new_mfa_method/azure_ad_register_new_mfa_method.log",
       "sha256": "c99d21c5ffc0a698829aa9be7fc91f10e1ac5154c89dd12d9c16b3a9da1c8cc7",
       "bytes": 125080,
-      "expect": [],
-      "known_miss": true,
-      "note": "New MFA method registered; no check yet."
+      "expect": [
+        "sigma:tw-mfa-method-registered"
+      ]
     },
     {
       "path": "T1098/azure_ad_add_serviceprincipal_owner/azure-audit.log",
@@ -301,9 +301,9 @@
       "path": "T1110.001/azure_ad_successful_authentication_from_different_ips/azuread.log",
       "sha256": "7de7bf2e60ee2746ab4cabfb714ffc42e7a1d839e7b5f33b2b0d07f228266a86",
       "bytes": 58284,
-      "expect": [],
-      "known_miss": true,
-      "note": "Successful sign-ins from several addresses; no check yet."
+      "expect": [
+        "TW-SESSION-001"
+      ]
     },
     {
       "path": "T1110.001/o365_high_number_authentications_for_user/o365_high_number_authentications_for_user.log",
@@ -381,17 +381,17 @@
       "path": "T1185/azure_ad_concurrent_sessions_from_different_ips/azuread.log",
       "sha256": "e8dcbe04a2ee019a444a8242634c2eec2315a6cd29e2d464efe0300e238fc7d2",
       "bytes": 75840,
-      "expect": [],
-      "known_miss": true,
-      "note": "Concurrent sessions from different addresses; no check yet."
+      "expect": [
+        "TW-SESSION-001"
+      ]
     },
     {
       "path": "T1136.003/azure_ad_multiple_service_principals_created/azure_ad_multiple_service_principals_created.log",
       "sha256": "d1c451538151400bf9cfc488ade5c3f263d316b37fb183c4c773a2f97473e8d6",
       "bytes": 50500,
-      "expect": [],
-      "known_miss": true,
-      "note": "Many service principals created in a burst; no check yet."
+      "expect": [
+        "TW-SPN-002"
+      ]
     },
     {
       "path": "T1003.006/mimikatz/xml-windows-security.log",

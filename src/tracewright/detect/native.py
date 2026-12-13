@@ -130,6 +130,7 @@ THRESHOLD_DEFAULTS: dict[str, int] = {
     "TW-CRED-001": 8,
     "TW-STORAGE-001": 4,
     "TW-VAULT-001": 2,
+    "TW-SPN-002": 5,
 }
 
 
@@ -758,6 +759,114 @@ def mailbox_sweep_sql() -> str:
                || count(DISTINCT lower(target_user_name)) || ' mailboxes' AS detail""",
         having="count(DISTINCT lower(target_user_name)) >= 5",
     )
+
+
+def service_principal_burst_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPN-002"]) -> str:
+    """One account or application created many service principals in a short burst (T1136.003).
+
+    Attackers who control an account register several applications at once to hold more
+    than one way back in. Deployment pipelines do this too, so run.py reports a burst by
+    an application one level lower than a burst by a person.
+    """
+    return _sessions(
+        entity="lower(user_name)",
+        table="events_deduped",
+        where="""log_service = 'auditlogs'
+          AND regexp_matches(lower(event_action), '^add service principal\\.?$')
+          AND coalesce(event_outcome, 'success') <> 'failure'
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND target_user_name IS NOT NULL AND target_user_name <> ''""",
+        gap_minutes=10,
+        extra=", user_name, target_user_name, source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'created ' || count(DISTINCT lower(target_user_name)) || ' service principals: '
+               || array_to_string(list_slice(list_sort(list(DISTINCT target_user_name)), 1, 8), ', ') AS detail""",
+        having=f"count(DISTINCT lower(target_user_name)) >= {int(minimum)}",
+    )
+
+
+def alternating_address_sql() -> str:
+    """Sign-ins for one user that switch to another network and back within 10 minutes.
+
+    A stolen session cookie or token used from the attacker's machine while the user keeps
+    working gives sign-ins from two places in turn (T1550.004, T1185). A person who changes
+    networks moves once and stays. Addresses are compared by network (IPv4 /16, the first
+    three groups of IPv6) and only within one address family, so dual-stack clients and
+    moves inside one provider's range do not count. Private addresses are left out. When
+    the user signed in successfully from both networks on 2 or more earlier days of the
+    case, the pair is taken as routine, such as a split-tunnel VPN. MFA interrupts count as
+    sign-in activity for the first network, because the user's own sign-in often stops at
+    MFA while the attacker's replayed token succeeds.
+    """
+    net = """CASE WHEN contains(source_ip, ':')
+                THEN lower(array_to_string(list_slice(string_split(source_ip, ':'), 1, 3), ':'))
+                ELSE array_to_string(list_slice(string_split(source_ip, '.'), 1, 2), '.') END"""
+    return f"""
+    WITH s AS (
+        SELECT lower(user_name) AS u, user_name, source_ip, event_time,
+            event_outcome = 'success' AS ok,
+            contains(source_ip, ':') AS v6,
+            {net} AS net
+        FROM events_deduped
+        WHERE log_service = 'signinlogs' AND event_category = 'authentication'
+          AND event_time IS NOT NULL
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND NOT regexp_matches(lower(source_ip), '{_PRIVATE_IP}')
+          AND (event_outcome = 'success' OR coalesce(event_code, '') IN {_INTERRUPTS})
+    ),
+    marked AS (
+        SELECT *, CASE WHEN net IS DISTINCT FROM lag(net) OVER w THEN 1 ELSE 0 END AS new_run
+        FROM s WINDOW w AS (PARTITION BY u, v6 ORDER BY event_time, source_ip)
+    ),
+    numbered AS (
+        SELECT *, sum(new_run) OVER (PARTITION BY u, v6 ORDER BY event_time, source_ip
+                                     ROWS UNBOUNDED PRECEDING) AS run_id
+        FROM marked
+    ),
+    runs AS (
+        SELECT u, v6, run_id, any_value(user_name) AS user_name, net, min(event_time) AS t0,
+            max(event_time) AS t1, bool_or(ok) AS ok, min(source_ip) AS ip
+        FROM numbered GROUP BY u, v6, run_id, net
+    ),
+    triples AS (
+        SELECT * FROM (
+            SELECT u, user_name, net, t0, t1, ip,
+                lead(net, 1) OVER w AS net2, lead(ok, 1) OVER w AS ok2, lead(ip, 1) OVER w AS ip2,
+                lead(net, 2) OVER w AS net3, lead(ok, 2) OVER w AS ok3, lead(t0, 2) OVER w AS t3
+            FROM runs WINDOW w AS (PARTITION BY u, v6 ORDER BY run_id)
+        )
+        WHERE net3 = net AND ok2 AND ok3 AND date_diff('second', t1, t3) <= 600
+    ),
+    days AS (
+        SELECT lower(user_name) AS u, {net} AS net, CAST(event_time AS DATE) AS day
+        FROM events_deduped
+        WHERE log_service = 'signinlogs' AND event_outcome = 'success'
+          AND user_name IS NOT NULL AND source_ip IS NOT NULL AND source_ip <> ''
+        GROUP BY ALL
+    ),
+    judged AS (
+        SELECT t.*,
+            (SELECT count(*) FROM days d WHERE d.u = t.u AND d.net = t.net AND d.day < CAST(t.t0 AS DATE)) >= 2
+              AND (SELECT count(*) FROM days d WHERE d.u = t.u AND d.net = t.net2 AND d.day < CAST(t.t0 AS DATE)) >= 2
+              AS routine
+        FROM triples t
+    ),
+    kept AS (
+        SELECT *, CASE WHEN lag(t3) OVER (PARTITION BY u ORDER BY t0) IS NULL
+                         OR date_diff('minute', lag(t3) OVER (PARTITION BY u ORDER BY t0), t0) > 60
+                       THEN 1 ELSE 0 END AS new_sess
+        FROM judged WHERE NOT routine
+    ),
+    grouped AS (
+        SELECT *, sum(new_sess) OVER (PARTITION BY u ORDER BY t0 ROWS UNBOUNDED PRECEDING) AS sess_id FROM kept
+    )
+    SELECT u AS entity, count(*) AS n, min(t0) AS t0, max(t3) AS t1, any_value(user_name) AS user_name,
+        list(DISTINCT ip ORDER BY ip) || list(DISTINCT ip2 ORDER BY ip2) AS ips
+    FROM grouped
+    GROUP BY u, sess_id
+    """
 
 
 _OS_FAMILY = """CASE

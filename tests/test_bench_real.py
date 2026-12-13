@@ -46,7 +46,7 @@ def _manifest(tmp_path: Path, entries: list[dict[str, Any]]) -> Path:
 def test_shipped_manifest_is_valid() -> None:
     recordings = bench.load_manifest(bench.MANIFEST)
     assert len(recordings) == 53
-    assert sum(1 for r in recordings if r.known_miss) == 6
+    assert sum(1 for r in recordings if r.known_miss) == 1
     # A quiet recording must say why it is quiet.
     assert all(r.note for r in recordings if not r.expect)
 

@@ -795,6 +795,9 @@ def _targets(view: _View) -> tuple[str | None, str | None]:
     ual_resource = _ual_modified_resource(view) or _exchange_parameter_names(view)
     if ual_resource:
         resource = ual_resource
+    requested = _requested_permissions(view)
+    if requested:
+        resource = requested
     if not resource:
         resource = _text(view.get("GroupName", "TargetUserName"))
     return user, resource
@@ -878,6 +881,103 @@ def _exchange_parameter_names(view: _View) -> str | None:
         # First, so the 300 character cap never cuts it off.
         names.insert(0, f"MoveToFolder:{folder}")
     return ", ".join(dict.fromkeys(names))[:300] if names else None
+
+
+# Application permissions (app roles) that let an application take over the directory or
+# read every mailbox or file without a user. Ids are from Microsoft's Graph permissions
+# reference; full_access_as_app belongs to Exchange Online. Delegated scopes have other ids.
+_GRAPH = "00000003-0000-0000-c000-000000000000"
+_EXCHANGE = "00000002-0000-0ff1-ce00-000000000000"
+_PRIVILEGED_APP_ROLES = {
+    (_GRAPH, "9e3f62cf-ca93-4989-b6ce-bf83c28f9fe8"): "RoleManagement.ReadWrite.Directory",
+    (_GRAPH, "06b708a9-e830-4db3-a914-8e69da51d44f"): "AppRoleAssignment.ReadWrite.All",
+    (_GRAPH, "1bfefb4e-e0b5-418b-a88f-73c46d2cc8e9"): "Application.ReadWrite.All",
+    (_GRAPH, "19dbc75e-c2e2-444c-a770-ec69d8559fc7"): "Directory.ReadWrite.All",
+    (_GRAPH, "50483e42-d915-4231-9639-7fdb7fd190e5"): "UserAuthenticationMethod.ReadWrite.All",
+    (_GRAPH, "29c18626-4985-4dcd-85c0-193eef327366"): "Policy.ReadWrite.AuthenticationMethod",
+    (_GRAPH, "01c0a623-fc9b-48e9-b794-0756f8e8f067"): "Policy.ReadWrite.ConditionalAccess",
+    (_GRAPH, "7e05723c-0bb0-42da-be95-ae9f08a6e53c"): "Domain.ReadWrite.All",
+    (_GRAPH, "741f803b-c850-494e-b5df-cde7c675a1ca"): "User.ReadWrite.All",
+    (_GRAPH, "810c84a8-4a9e-49e6-bf7d-12d183f40d01"): "Mail.Read",
+    (_GRAPH, "e2a3a72e-5f79-4c64-b1b1-878b674786c9"): "Mail.ReadWrite",
+    (_GRAPH, "b633e1c5-b582-4048-a93e-9f11b44c7e96"): "Mail.Send",
+    (_GRAPH, "6931bccd-447a-43d1-b442-00a195474933"): "MailboxSettings.ReadWrite",
+    (_GRAPH, "75359482-378d-4052-8f01-80520e7db3cd"): "Files.ReadWrite.All",
+    (_GRAPH, "a82116e5-55eb-4c41-a434-62fe8a61c773"): "Sites.FullControl.All",
+    (_GRAPH, "9492366f-7969-46a4-8d15-ed1a20078fff"): "Sites.ReadWrite.All",
+    (_EXCHANGE, "dc890d15-9560-4a4c-9b7f-a736ec74ec40"): "full_access_as_app",
+}
+_REQUESTED_PREFIX = "Requested application permissions added: "
+_RESOURCE_ACCESS_MAX = 65_536
+
+
+def _requested_permissions(view: _View) -> str | None:
+    """Privileged application permissions newly added to an application's required list.
+
+    An application asks for permissions in RequiredResourceAccess before anyone consents
+    (T1098.003). Only the ids in that list are read, never other property values, and
+    only permissions that were not already in the old list and are in the table above
+    are named.
+    """
+    pairs: list[tuple[object, object]] = []
+    props = _as_obj(view.get("ModifiedProperties"))
+    if isinstance(props, list):
+        for prop in props[:50]:
+            if isinstance(prop, dict) and str(prop.get("Name") or "").lower() == "requiredresourceaccess":
+                pairs.append((prop.get("NewValue"), prop.get("OldValue")))
+    targets = _as_obj(view.get("TargetResources", "targetResources"))
+    if isinstance(targets, list):
+        for item in targets[:20]:
+            if not isinstance(item, dict) or not isinstance(item.get("modifiedProperties"), list):
+                continue
+            for prop in item["modifiedProperties"][:50]:
+                if isinstance(prop, dict) and str(prop.get("displayName") or "").lower() == "requiredresourceaccess":
+                    pairs.append((prop.get("newValue"), prop.get("oldValue")))
+    added: list[str] = []
+    for new_value, old_value in pairs:
+        before = _app_roles(old_value)
+        for key in _app_roles(new_value):
+            name = _PRIVILEGED_APP_ROLES.get(key)
+            if name and key not in before:
+                added.append(name)
+    if not added:
+        return None
+    return (_REQUESTED_PREFIX + ", ".join(sorted(set(added))))[:300]
+
+
+def _app_roles(value: object) -> set[tuple[str, str]]:
+    """(resource app id, app role id) pairs in a RequiredResourceAccess value.
+
+    The directory writes RequiredAppPermissions entries, where DirectAccessGrant marks an
+    application permission; Graph-shaped values use resourceAccess entries of type Role.
+    """
+    if isinstance(value, str):
+        if len(value) > _RESOURCE_ACCESS_MAX:
+            return set()
+        value = _as_obj(value)
+    if not isinstance(value, list):
+        return set()
+    found: set[tuple[str, str]] = set()
+    for resource in value[:100]:
+        if not isinstance(resource, dict):
+            continue
+        lowered = {str(key).lower(): item for key, item in resource.items()}
+        app = str(lowered.get("resourceappid") or "").strip().lower()
+        entries = lowered.get("requiredapppermissions") or lowered.get("resourceaccess")
+        if not app or not isinstance(entries, list):
+            continue
+        for entry in entries[:500]:
+            if not isinstance(entry, dict):
+                continue
+            fields = {str(key).lower(): item for key, item in entry.items()}
+            role = str(fields.get("entitlementid") or fields.get("id") or "").strip().lower()
+            if "directaccessgrant" in fields:
+                application = fields.get("directaccessgrant") is True
+            else:
+                application = str(fields.get("type") or "").lower() == "role"
+            if role and application:
+                found.add((app, role))
+    return found
 
 
 def _ual_modified_resource(view: _View) -> str | None:
