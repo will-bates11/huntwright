@@ -45,6 +45,7 @@ def build_report(
         "generator": "tracewright",
         **counts,
         "ingest": load_ingest(store),
+        "tuning": load_tuning_report(store),
         "attack_chains": chains,
         "alert_list": alerts,
         "chains_shown": len(chains),
@@ -281,6 +282,16 @@ def load_ingest(store: CaseStore) -> dict[str, Any]:
     return ingest if isinstance(ingest, dict) else {}
 
 
+def load_tuning_report(store: CaseStore) -> dict[str, Any]:
+    """What the tuning file used by the last detect run allowed or changed; empty without one."""
+    raw = store.meta_get("tuning_report")
+    try:
+        tuning = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return {}
+    return tuning if isinstance(tuning, dict) else {}
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     lines = [
         "# Tracewright case report",
@@ -345,6 +356,17 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- Malformed: {ingest.get('malformed', 0)}")
     lines.append(f"- Skipped records: {ingest.get('skipped_records', 0)}")
     lines.append("")
+    tuning = report.get("tuning") or {}
+    if tuning:
+        lines.append("## Tuning")
+        lines.append("")
+        lines.append(f"- File: {tuning.get('path', '')} (sha256 {str(tuning.get('sha256', ''))[:16]})")
+        lines.append(f"- Alerts allowed by the file and left out of this report: {tuning.get('suppressed', 0)}")
+        lines.append(f"- Alerts whose severity the file changed: {tuning.get('severity_changed', 0)}")
+        expired = tuning.get("expired") or []
+        if expired:
+            lines.append(f"- Expired entries, which allowed nothing: {len(expired)}")
+        lines.append("")
     lines.append("Secret-shaped values are replaced with type and position markers.")
     lines.append("")
     return "\n".join(lines)

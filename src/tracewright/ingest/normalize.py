@@ -438,7 +438,8 @@ def _strip_domain(name: str | None) -> str | None:
 def _windows_security(event: Event, view: _View) -> None:
     """Give Windows logon, Kerberos and certificate events the fields analytics join on.
 
-    4624/4625 are authentication, keyed on the target account and IpAddress. 4769 names
+    4624/4625 are authentication, keyed on the target account and IpAddress. 4768 is a
+    Kerberos ticket-granting ticket request, a sign-in to the domain controller. 4769 names
     the requesting account in TargetUserName. 4886/4887 keep Requester and the SAN inside
     EventData, which is where ESC1 shows up.
     """
@@ -453,6 +454,18 @@ def _windows_security(event: Event, view: _View) -> None:
         if target and target != "-":
             event.user_name = target
         event.source_ip = _ip(view.get("IpAddress")) or event.source_ip
+    elif code == "4768":
+        # A TGT request. A failed one (0x6 unknown account, 0x12 disabled, 0x18 wrong
+        # password where 4771 is not audited) is a failed sign-in for spray analytics.
+        event.event_category = "authentication"
+        event.event_type = "start"
+        event.event_action = "kerberos authentication ticket requested"
+        account = _strip_domain(_text(view.get("TargetUserName")))
+        if account and account != "-":
+            event.user_name = account.split("@")[0]
+        event.source_ip = _ip(view.get("IpAddress")) or event.source_ip
+        status = (_text(view.get("Status")) or "").lower()
+        event.event_outcome = "success" if status in {"0x0", "0"} else "failure" if status else event.event_outcome
     elif code == "4769":
         event.event_category = "authentication"
         event.event_action = "kerberos service ticket requested"
@@ -1223,9 +1236,14 @@ def _ip(value: object) -> str | None:
     if text.count(":") == 1 and "." in text:
         text = text.split(":", 1)[0]
     try:
-        return str(ipaddress.ip_address(text))
+        address = ipaddress.ip_address(text)
     except ValueError:
         return None
+    # Domain controllers write IPv4 clients as ::ffff:a.b.c.d; store the IPv4 form so they
+    # join the same address seen elsewhere.
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(address)
 
 
 def _port(value: object) -> int | None:

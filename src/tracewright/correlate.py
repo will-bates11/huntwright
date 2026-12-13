@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -31,7 +31,13 @@ _DEFAULT_WINDOW = timedelta(hours=8)
 _MAX_SPAN = timedelta(hours=12)
 
 
-def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDOW) -> list[dict[str, object]]:
+def build_chains(
+    alerts: Sequence[AlertView],
+    window: timedelta = _DEFAULT_WINDOW,
+    link_key: Callable[[Entity], tuple[str, str]] | None = None,
+) -> list[dict[str, object]]:
+    """Group alerts into chains. link_key decides when two entities are the same; by default
+    that is the same type and the same value ignoring case."""
     if not alerts:
         return []
     order = sorted(range(len(alerts)), key=lambda index: alerts[index].event_time or datetime.min)
@@ -67,7 +73,7 @@ def build_chains(alerts: Sequence[AlertView], window: timedelta = _DEFAULT_WINDO
         for entity in alert.entities:
             if entity.type not in _LINK_TYPES:
                 continue
-            buckets[entity.key()].append(index)
+            buckets[link_key(entity) if link_key else entity.key()].append(index)
     for indexes in buckets.values():
         if len(indexes) > 40:
             # A value on dozens of alerts is usually a shared service account, not one chain.

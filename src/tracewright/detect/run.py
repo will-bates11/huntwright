@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
@@ -47,10 +48,12 @@ from tracewright.detect.native import (
     web_spray_sql,
 )
 from tracewright.detect.sigma import CompiledRule, load_rules
+from tracewright.identity import IdentityResolver
 from tracewright.ingest.inventory import annotate_alerts
 from tracewright.models import Entity
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
+from tracewright.tuning import Tuning, apply_tuning, resolver_for
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -86,9 +89,14 @@ class DetectReport:
     sigma_alerts: int = 0
     native_alerts: int = 0
     truncated_rules: list[str] = field(default_factory=list)
+    suppressed: int = 0
+    tuning: dict[str, object] | None = None
 
 
-def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, list[StoredAlert]]:
+def run_detections(
+    store: CaseStore, rules_dir: Path, tuning: Tuning | None = None, today: date | None = None
+) -> tuple[DetectReport, list[StoredAlert]]:
+    tuning = tuning or Tuning()
     store.rebuild_deduped()
     store.clear_findings()
     report = DetectReport()
@@ -107,13 +115,20 @@ def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, lis
             report.truncated_rules.append(rule.path)
         alerts.extend(hits)
     report.sigma_alerts = len(alerts)
-    native = _native_hits(store)
+    native = _native_hits(store, tuning)
     report.native_alerts = len(native)
     alerts.extend(native)
+    resolver = resolver_for(tuning, _organization_domains(store))
+    # Allowed activity is removed before recurring alerts fold, so it cannot hold a fold open.
+    alerts, tuning_report = apply_tuning(alerts, tuning, resolver, today or datetime.now(UTC).date())
+    report.suppressed = tuning_report.suppressed
+    if tuning.sha256:
+        report.tuning = tuning_report.as_dict()
+    store.meta_set("tuning_report", json.dumps(report.tuning) if report.tuning else "")
     alerts = collapse_recurring(alerts)
     annotate_alerts(store, alerts)
     _insert_alerts(store, alerts)
-    chains = build_chains(alerts)
+    chains = build_chains(alerts, link_key=_link_key(resolver))
     rows = chain_rows(chains)
     if rows:
         store.con.executemany(
@@ -297,12 +312,12 @@ class RuleFailureError(Exception):
         self.error = error
 
 
-def _native_hits(store: CaseStore) -> list[StoredAlert]:
+def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
     alerts: list[StoredAlert] = []
     alerts.extend(
         _simple_count(
             store,
-            cadence_sql(),
+            cadence_sql(tuning.threshold("TW-CADENCE-001")),
             analytic="TW-CADENCE-001",
             title="Machine-speed request cadence",
             severity="high",
@@ -317,7 +332,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
     alerts.extend(
         _simple_count(
             store,
-            web_spray_sql(),
+            web_spray_sql(tuning.threshold("TW-SPRAY-001")),
             analytic="TW-SPRAY-001",
             title="High-volume authentication attempts against a web login",
             severity="high",
@@ -326,7 +341,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
             description="Many login requests from one address in a short window.",
         )
     )
-    for row in store.execute(auth_spray_sql()).fetchall():
+    for row in store.execute(auth_spray_sql(tuning.threshold("TW-SPRAY-002"))).fetchall():
         entity, count, users, t0, t1 = row
         # The same burst against a single account is brute force rather than a spray.
         single = int(users) == 1
@@ -351,7 +366,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 entity_key=str(entity),
             )
         )
-    for row in store.execute(auth_spray_spread_sql()).fetchall():
+    for row in store.execute(auth_spray_spread_sql(tuning.threshold("TW-SPRAY-003"))).fetchall():
         entity, count, users, t0, t1 = row
         alerts.append(
             _alert(
@@ -372,7 +387,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 entity_key=str(entity),
             )
         )
-    for row in store.execute(key_vault_sql()).fetchall():
+    for row in store.execute(key_vault_sql(tuning.threshold("TW-VAULT-001"))).fetchall():
         entity, count, t0, t1 = row
         alerts.append(
             _alert(
@@ -391,7 +406,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 entity_key=str(entity),
             )
         )
-    for row in store.execute(storage_read_sql()).fetchall():
+    for row in store.execute(storage_read_sql(tuning.threshold("TW-STORAGE-001"))).fetchall():
         entity, count, t0, t1 = row
         alerts.append(
             _alert(
@@ -448,7 +463,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 entity_key="|".join([str(user_name or ""), str(target_user or "")]),
             )
         )
-    for row in store.execute(credential_burst_sql()).fetchall():
+    for row in store.execute(credential_burst_sql(tuning.threshold("TW-CRED-001"))).fetchall():
         entity, count, t0, t1, source_ip, user_name = row
         alerts.append(
             _alert(
@@ -843,6 +858,17 @@ def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
     if group is not None:
         found.append(group.alert())
     return found
+
+
+def _link_key(resolver: IdentityResolver) -> Callable[[Entity], tuple[str, str]]:
+    """Chain key for an entity: user names go through the resolver so one account's names join."""
+
+    def key(entity: Entity) -> tuple[str, str]:
+        if entity.type == "user":
+            return ("user", resolver.user_key(entity.value))
+        return entity.key()
+
+    return key
 
 
 def _simple_count(

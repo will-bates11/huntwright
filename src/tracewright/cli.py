@@ -18,6 +18,7 @@ from tracewright.ingest.run import ingest_paths
 from tracewright.report import build_navigator_layer, build_report, render_markdown
 from tracewright.store import CaseStore
 from tracewright.timeutil import parse_time, parse_zone
+from tracewright.tuning import load_tuning
 from tracewright.web.server import serve
 
 
@@ -50,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     detect = sub.add_parser("detect", parents=[pre], allow_abbrev=False, help="run Sigma rules and native analytics")
     detect.add_argument("--case", required=True)
     detect.add_argument("--rules", default="")
+    detect.add_argument(
+        "--tuning",
+        default="",
+        help="YAML file of allowed activity, severity and threshold changes, and account aliases",
+    )
 
     hunt = sub.add_parser("hunt", parents=[pre], allow_abbrev=False, help="run a read-only SQL query")
     hunt.add_argument("--case", required=True)
@@ -131,8 +137,10 @@ def _ingest(args: argparse.Namespace) -> int:
 
 def _detect(args: argparse.Namespace) -> int:
     rules = Path(args.rules) if args.rules else packaged_rules_dir()
+    # Read the tuning file before opening the case, so a bad file changes nothing.
+    tuning = load_tuning(Path(args.tuning)) if args.tuning else None
     with _open(args) as store:
-        report, _alerts = run_detections(store, rules)
+        report, _alerts = run_detections(store, rules, tuning)
     print(
         json.dumps(
             {
@@ -142,6 +150,8 @@ def _detect(args: argparse.Namespace) -> int:
                 "sigma_alerts": report.sigma_alerts,
                 "native_alerts": report.native_alerts,
                 "truncated_rules": report.truncated_rules,
+                "suppressed": report.suppressed,
+                "tuning": report.tuning,
             },
             indent=2,
         )

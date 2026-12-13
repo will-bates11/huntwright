@@ -118,6 +118,10 @@ Splunk's text rendering of Windows events maps its header lines to the XML names
 
 Windows events saved as XML are read one `<Event>` at a time. A record with a DTD or entity declaration is refused, an event without `EventID` is counted as malformed, and an event larger than 8 MB is skipped.
 
+Windows event log files (`.evtx`) are read with the optional `evtx` package and each record goes through the same XML reader. A file that is not an event log is reported as `evtx`, a damaged record as `evtx_record` (reading continues with the next record), and a file with 10,000 damaged records in a row as `evtx_too_many_errors` (reading stops). When the package is not installed, each `.evtx` file is reported once as `evtx_reader_missing`.
+
+IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are stored as the IPv4 address in `source_ip` and `destination_ip`.
+
 `event.category` is set from the same classification, or from ECS `event.category` when the document already has one.
 
 ## Alerts and chains

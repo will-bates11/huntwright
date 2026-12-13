@@ -1,5 +1,5 @@
-"""Streaming readers for JSONL, NDJSON, JSON documents, TSV, Windows event XML, and
-Splunk's text rendering of Windows event logs.
+"""Streaming readers for JSONL, NDJSON, JSON documents, TSV, Windows event XML, Windows
+event log files (.evtx), and Splunk's text rendering of Windows event logs.
 
 Malformed records are counted and skipped. A single bad line never aborts the file.
 Line and element buffers are capped so one huge record cannot exhaust memory.
@@ -41,6 +41,9 @@ def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, 
     name = path.name.lower()
     if name.endswith((".tsv", ".tsv.gz")):
         yield from _iter_tsv(path)
+        return
+    if name.endswith(".evtx"):
+        yield from _iter_evtx(path)
         return
     try:
         handle = open_bytes(path)
@@ -419,6 +422,55 @@ def _iter_xml_events(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, o
             del buf[: end + len(_EVENT_CLOSE)]
             number += 1
             yield from _parse_event_xml(number, raw)
+
+
+# Consecutive unreadable records after which an .evtx file is treated as not a log.
+_EVTX_MAX_CONSECUTIVE_ERRORS = 10_000
+
+
+def _iter_evtx(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    """Records of a Windows .evtx file, rendered to event XML and read like an XML export.
+
+    The binary format is parsed by the evtx package (Rust), an optional dependency. Each
+    record renders inside one 64 KiB chunk, so a record cannot grow past the XML cap. A
+    record or chunk that cannot be parsed is counted and the rest of the file is read.
+    """
+    try:
+        from evtx import PyEvtxParser
+    except ImportError:
+        yield ReadError(1, "evtx_reader_missing")
+        return
+    try:
+        records = PyEvtxParser(str(path), indent=False).records()
+    except (OSError, RuntimeError, ValueError):
+        yield ReadError(1, "evtx")
+        return
+    number = 0
+    failures = 0
+    while True:
+        try:
+            record = next(records)
+        except StopIteration:
+            return
+        except (OSError, RuntimeError, ValueError):
+            number += 1
+            failures += 1
+            yield ReadError(number, "evtx_record")
+            if failures >= _EVTX_MAX_CONSECUTIVE_ERRORS:
+                yield ReadError(number, "evtx_too_many_errors")
+                return
+            continue
+        number += 1
+        failures = 0
+        data = record.get("data") if isinstance(record, dict) else None
+        if not isinstance(data, str):
+            yield ReadError(number, "evtx_record")
+            continue
+        raw = data.encode("utf-8", "replace")
+        if len(raw) > MAX_RECORD_BYTES:
+            yield ReadError(number, "line_too_large")
+            continue
+        yield from _parse_event_xml(number, raw)
 
 
 def _local(tag: str) -> str:

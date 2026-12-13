@@ -56,11 +56,19 @@ Volume analytics group rows into sessions per entity: a session ends when the en
 
 Entra sign-in interrupts (result codes 50074, 50076, 50079, 50140, 50072, 50097, 50125, 50158, 50199, and 500121) ask for MFA or another step. They are not wrong passwords and are not counted as failures by the spray analytics.
 
-Windows logon events 4624, 4625, 4771, and 4776 are stored as authentication with the target account and client address, so the spray analytics count RDP and SMB brute force. Event 4769 names the requesting account and the service, and keeps the ticket encryption type in `extra`. Events 4886 and 4887 take the requester and the SAN UPN from `EventData`, which is what `TW-ADCS-001` compares. For Azure Activity, `event.action` is the provider operation (`OperationNameValue`, for example `MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE`) when the record has one; the display name moves to the message. Directory audit records keep the names of the properties they changed, not the values, in `extra.ModifiedProperties`; values can hold credential material.
+Windows logon events 4624, 4625, 4768, 4771, and 4776 are stored as authentication with the target account and client address, so the spray analytics count RDP and SMB brute force and Kerberos password guessing. A 4768 with status `0x0` is a success and any other status a failure. Domain controllers write client addresses as IPv4-mapped IPv6 (`::ffff:10.0.0.5`); these are stored as the IPv4 address, so they match the same address from other sources. Event 4769 names the requesting account and the service, and keeps the ticket encryption type in `extra`. Events 4886 and 4887 take the requester and the SAN UPN from `EventData`, which is what `TW-ADCS-001` compares. For Azure Activity, `event.action` is the provider operation (`OperationNameValue`, for example `MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE`) when the record has one; the display name moves to the message. Directory audit records keep the names of the properties they changed, not the values, in `extra.ModifiedProperties`; values can hold credential material.
 
 Privileged cloud changes include directory role assignment, Azure `roleAssignments/write`, VM run command, Global Administrator and the other privileged directory roles listed in the Entra rule, and Graph directory-role URLs.
 
 Cadence and TW-SPRAY-001 to 004 read the `events` table. The other analytics read `events_deduped`.
+
+## Tuning
+
+`detect --tuning FILE` reads a YAML tuning file (format in the README). Thresholds in the table above marked as counts for TW-CADENCE-001, TW-SPRAY-001, TW-SPRAY-002, TW-SPRAY-003, TW-CRED-001, TW-STORAGE-001, and TW-VAULT-001 can be changed there; the defaults are the values shown. Allow entries and severity changes are applied after all analytics run and before routine repeats are folded, so an allowed alert does not count toward a `Recurring` alert. A tuning file that fails to load stops detection before the case is changed.
+
+## Linking accounts across sources
+
+Before alerts are correlated, each user name is reduced to a key. `DOMAIN\name` becomes `name`, and `name@domain` becomes `name` when `domain` is an organization domain: a mail domain that at least 5 distinct accounts signed in with successfully in the case, or one listed under `domains` in the tuning file. Other domains keep the full name, so a guest `alex@partner.com` does not join a local `alex`. Names ending in `$`, built-in names (Administrator, Guest, krbtgt, SYSTEM, and similar), and Windows service domains (NT AUTHORITY, NT SERVICE, IIS APPPOOL, and similar) are never shortened. `identities` in the tuning file joins names that differ. Keys are used only to group alerts into chains and to match `user` allow entries; stored alerts keep the names the logs used.
 
 ## Routine repeats
 

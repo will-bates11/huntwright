@@ -6,7 +6,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Implemented
 
-- Streaming ingest of Microsoft Sentinel / Log Analytics `.jsonl` and `.jsonl.gz` tables, Defender XDR advanced hunting tables, Entra ID sign-in and directory audit exports, Microsoft 365 Unified Audit Log JSONL and TSV (including records from the Office 365 Management Activity API), Azure Monitor diagnostic exports of Entra sign-in, audit, and Graph activity logs, Exchange message-trace JSON, Azure Activity Log JSON, and Elastic NDJSON (Windows Security, Sysmon, PowerShell, Linux auth, auditd, syslog, IIS, Kubernetes audit, Falco, and other ECS documents in the same files), Windows events saved as XML (`.xml`, `.xml.gz`), and Splunk's text rendering of Windows event logs (`.log`, `.log.gz`). A `.log` file is read only when its content is one of these formats; other `.log` files are reported as unrecognized.
+- Streaming ingest of Microsoft Sentinel / Log Analytics `.jsonl` and `.jsonl.gz` tables, Defender XDR advanced hunting tables, Entra ID sign-in and directory audit exports, Microsoft 365 Unified Audit Log JSONL and TSV (including records from the Office 365 Management Activity API), Azure Monitor diagnostic exports of Entra sign-in, audit, and Graph activity logs, Exchange message-trace JSON, Azure Activity Log JSON, and Elastic NDJSON (Windows Security, Sysmon, PowerShell, Linux auth, auditd, syslog, IIS, Kubernetes audit, Falco, and other ECS documents in the same files), Windows events saved as XML (`.xml`, `.xml.gz`), Windows event log files (`.evtx`, with the optional `evtx` package), and Splunk's text rendering of Windows event logs (`.log`, `.log.gz`). A `.log` file is read only when its content is one of these formats; other `.log` files are reported as unrecognized.
 - Malformed records are counted and reported. A bad line does not stop the run. Record buffers are capped.
 - Memory dumps, disk images, triage collections, and packet captures are refused by path so those trees are not parsed by mistake.
 - Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
@@ -14,7 +14,8 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus original rules shipped in `src/tracewright/rules/sigma/`. SigmaHQ rules are not included. See [ADR 0003](docs/adr/0003-sigma-engine.md).
 - Native analytics for machine-speed cadence, web and account sprays (including slow sprays from addresses that never succeed and sprays split across many addresses), MFA push fatigue, Kerberoasting, Graph directory enumeration, federated credentials added to applications, an account made owner of an application by someone else, a user's on-premises anchor changed outside directory sync, one application reading many mailboxes, single RC4 service tickets for user-run services, applications used from a new address after a credential change, PowerShell that downloads or runs code (encoded or written out), device code sign-ins, attack tool user agents, one user cycling through many operating systems from one address, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, and web activity followed by a cloud privilege change. Volume analytics split each entity into sessions on idle gaps. See [docs/detections.md](docs/detections.md).
 - Alerts that one identity triggers on 3 or more days fold into one low `Recurring` alert, except occurrences from a public address that identity used on no other day.
-- Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques.
+- Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques. A user is matched across sources: `CONTOSO\alex` in Windows logs and `alex@contoso.com` in Entra ID join one chain when `contoso.com` is one of the organization's mail domains (domains at least 5 accounts sign in with, plus any listed in the tuning file). Machine accounts, built-in accounts, and other domains are never joined by name. Accounts whose names differ are joined through `identities` in the tuning file.
+- A tuning file (`detect --tuning`) for one environment: allow known activity by analytic and user, address range, or host, with a reason and an optional expiry date; change an analytic's severity; change the count thresholds of the volume analytics; and list account aliases. See [Tuning](#tuning).
 - CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, `download-artex`.
 - A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
 - JSON and Markdown reports, and an ATT&CK Navigator layer (`report --format navigator`) of the techniques the case's alerts map to, scored by highest severity. The layer holds technique ids, analytic ids, counts, and severities only. Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
@@ -29,7 +30,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Limitations
 
-- Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check. Known gaps include a spray whose victims happen to sign in within 10 minutes of the guess, AES Kerberoasting of fewer than 5 services or of the same services every day, MFA fatigue of 3 prompts sent from an address the user already uses, Graph enumeration below 50 reads or by an identity that already reads the directory, and encoded PowerShell obfuscated in ways other than ticks, joined strings, character codes, and compressed base64. An administrator who requests AES tickets for 5 new service accounts looks the same as roasting.
+- Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check. A small spray, such as 9 Kerberos pre-authentication failures from one address, stays below the defaults; `thresholds` in the tuning file can lower them for an environment. Known gaps include a spray whose victims happen to sign in within 10 minutes of the guess, AES Kerberoasting of fewer than 5 services or of the same services every day, MFA fatigue of 3 prompts sent from an address the user already uses, Graph enumeration below 50 reads or by an identity that already reads the directory, and encoded PowerShell obfuscated in ways other than ticks, joined strings, character codes, and compressed base64. An administrator who requests AES tickets for 5 new service accounts looks the same as roasting.
 - Splunk's text rendering of Windows event logs carries no time zone. Its times are taken as UTC unless `ingest --text-time-zone` names the forwarder's zone (an IANA name such as `America/Chicago`). One zone applies to every text log in that ingest run. In the hour repeated when daylight time ends, the earlier of the two times is used.
 - TW-KERB-002 leaves out services that 5 or more accounts asked RC4 tickets for in the case, so roasting a service that many legacy clients use is not reported. A case with only one ticket cannot tell a legacy client from a roasting tool, and is reported at medium.
 - Office 365 audit records keep the names of Exchange cmdlet parameters that were set, not their values, so a forwarding alert names the mailbox and the cmdlet but not the address mail goes to. The one value read is an inbox rule's target folder, and only when it is one attackers use to hide mail (RSS Feeds, RSS Subscriptions, Conversation History, Deleted Items, Junk Email). A hiding rule that files mail in any other folder and neither deletes it nor marks it read is reported only as a low plain inbox rule.
@@ -58,11 +59,14 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
+Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `dev` extra includes. Outside a development install, use `pip install -e ".[evtx]"`. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped.
+
 ## Quick start
 
 ```bash
 tracewright ingest --case lab --input ./exports
 tracewright detect --case lab
+tracewright detect --case lab --tuning tuning.yaml
 tracewright hunt --case lab --query "SELECT event_time, event_action, user_name, source_ip FROM events_deduped ORDER BY event_time LIMIT 20"
 tracewright report --case lab --format md --output case-report.md
 tracewright report --case lab --format json --output case-report.json --full
@@ -71,6 +75,35 @@ tracewright serve --case lab
 ```
 
 The UI listens on `http://127.0.0.1:8765/`. Cases are stored under `./cases/`, which is gitignored.
+
+## Tuning
+
+A tuning file is YAML. Every key is checked: an unknown key, a malformed entry, or an allow entry wider than the rules below stops `detect` with exit code 1 and leaves the case unchanged.
+
+```yaml
+version: 1
+domains: [contoso.com]          # added to the domains found in the sign-in logs
+identities:
+  - user: alex@contoso.com
+    also: [abarnes, CONTOSO\abarnes]
+suppress:
+  - analytic: TW-SPRAY-002
+    ip: 10.20.0.0/16
+    reason: Load balancer health checks with a bad password
+    expires: 2027-06-30
+  - analytic: sigma:tw-inbox-rule
+    user: svc-archive*
+    reason: Archiving service creates rules nightly
+severity:
+  TW-DEVICECODE-001: low
+thresholds:
+  TW-SPRAY-002: 10
+```
+
+- `suppress` entries need `analytic`, `reason`, and at least one of `user`, `ip`, or `host`. All given fields must match. `user` and `host` take `*` and `?` wildcards but not a pattern of wildcards alone. `ip` takes an address or a range no wider than /8 (IPv4) or /16 (IPv6). A `host` without a dot also matches a host's short name. `expires` is a date; after it, the entry allows nothing and is listed as expired.
+- `severity` sets an analytic's severity to critical, high, medium, low, or info.
+- `thresholds` sets the minimum count for TW-CADENCE-001, TW-SPRAY-001, TW-SPRAY-002, TW-SPRAY-003, TW-CRED-001, TW-STORAGE-001, and TW-VAULT-001, from 1 to 1,000,000. Other thresholds are fixed.
+- The file's name and SHA-256, the alerts each entry allowed (including entries that allowed none), the severity changes, and the expired entries are stored in the case and shown in the JSON and Markdown reports. Running `detect` again without the file returns to the defaults.
 
 ## Dataset
 

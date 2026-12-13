@@ -121,8 +121,20 @@ def _sessions(
     """
 
 
-def cadence_sql() -> str:
-    return """
+# The main count each analytic needs before it fires. A tuning file can change these.
+THRESHOLD_DEFAULTS: dict[str, int] = {
+    "TW-CADENCE-001": 12,
+    "TW-SPRAY-001": 30,
+    "TW-SPRAY-002": 20,
+    "TW-SPRAY-003": 25,
+    "TW-CRED-001": 8,
+    "TW-STORAGE-001": 4,
+    "TW-VAULT-001": 2,
+}
+
+
+def cadence_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CADENCE-001"]) -> str:
+    return f"""
     WITH base AS (
         SELECT source_ip AS entity, event_time
         FROM events
@@ -150,13 +162,13 @@ def cadence_sql() -> str:
            median(CASE WHEN gap_ms IS NOT NULL THEN gap_ms END) AS med_gap
     FROM gaps
     GROUP BY 1, 2
-    HAVING count(*) >= 12
+    HAVING count(*) >= {int(minimum)}
        AND date_diff('second', min(event_time), max(event_time)) BETWEEN 5 AND 60
        AND median(CASE WHEN gap_ms IS NOT NULL THEN gap_ms END) BETWEEN 0 AND 1200
     """
 
 
-def web_spray_sql() -> str:
+def web_spray_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-001"]) -> str:
     return _sessions(
         entity="source_ip",
         where="""event_category = 'web'
@@ -169,11 +181,11 @@ def web_spray_sql() -> str:
           )""",
         gap_minutes=10,
         select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
-        having="count(*) >= 30 AND date_diff('minute', min(event_time), max(event_time)) <= 10",
+        having=f"count(*) >= {int(minimum)} AND date_diff('minute', min(event_time), max(event_time)) <= 10",
     )
 
 
-def auth_spray_spread_sql() -> str:
+def auth_spray_spread_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-003"]) -> str:
     """Failures from one address across several accounts, even when no 15 minute burst hits 20."""
     return _sessions(
         entity="source_ip",
@@ -187,11 +199,11 @@ def auth_spray_spread_sql() -> str:
         select=(
             "entity, count(*) AS n, count(DISTINCT user_name) AS users, min(event_time) AS t0, max(event_time) AS t1"
         ),
-        having="count(*) >= 25 AND count(DISTINCT user_name) >= 3",
+        having=f"count(*) >= {int(minimum)} AND count(DISTINCT user_name) >= 3",
     )
 
 
-def key_vault_sql() -> str:
+def key_vault_sql(minimum: int = THRESHOLD_DEFAULTS["TW-VAULT-001"]) -> str:
     return _sessions(
         entity="source_ip",
         where="""source_ip IS NOT NULL AND source_ip <> ''
@@ -202,11 +214,11 @@ def key_vault_sql() -> str:
           )""",
         gap_minutes=30,
         select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
-        having="count(*) >= 2",
+        having=f"count(*) >= {int(minimum)}",
     )
 
 
-def storage_read_sql() -> str:
+def storage_read_sql(minimum: int = THRESHOLD_DEFAULTS["TW-STORAGE-001"]) -> str:
     return _sessions(
         entity="source_ip",
         where="""source_ip IS NOT NULL AND source_ip <> ''
@@ -219,11 +231,11 @@ def storage_read_sql() -> str:
           )""",
         gap_minutes=60,
         select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
-        having="count(*) >= 4",
+        having=f"count(*) >= {int(minimum)}",
     )
 
 
-def auth_spray_sql() -> str:
+def auth_spray_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-002"]) -> str:
     return _sessions(
         entity="source_ip",
         where=f"""event_category = 'authentication'
@@ -235,11 +247,11 @@ def auth_spray_sql() -> str:
         select=(
             "entity, count(*) AS n, count(DISTINCT user_name) AS users, min(event_time) AS t0, max(event_time) AS t1"
         ),
-        having="count(*) >= 20 AND date_diff('minute', min(event_time), max(event_time)) <= 60",
+        having=f"count(*) >= {int(minimum)} AND date_diff('minute', min(event_time), max(event_time)) <= 60",
     )
 
 
-def credential_burst_sql() -> str:
+def credential_burst_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CRED-001"]) -> str:
     return _sessions(
         entity="coalesce(nullif(user_name, ''), source_ip)",
         table="events_deduped",
@@ -248,7 +260,7 @@ def credential_burst_sql() -> str:
         extra=", source_ip, user_name",
         select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
                any_value(source_ip) AS source_ip, any_value(user_name) AS user_name""",
-        having="count(*) >= 8",
+        having=f"count(*) >= {int(minimum)}",
     )
 
 
