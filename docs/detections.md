@@ -2,18 +2,61 @@
 
 Rules ship under `src/tracewright/rules/sigma/`. They are original rules. SigmaHQ content is not vendored: the Detection Rule License is not accepted for this repository ([ADR 0003](adr/0003-sigma-engine.md)). Native analytics are implemented in `src/tracewright/detect/native.py`. Both write the `alerts` table.
 
-## Sigma subset
+## Sigma rules
 
 Supported:
 
-- `logsource.product`, `logsource.service`, `logsource.category`
-- Selections as field maps or keyword lists
+- `logsource.product`, `logsource.service`, `logsource.category`, including Sigma's Windows categories (below)
+- Selections as field maps, lists of field maps (any one may match), or keyword lists
 - Condition tokens `and`, `or`, `not`, parentheses, `1 of <pattern>`, `all of <pattern>`, and `them`
-- Modifiers `contains`, `startswith`, `endswith`, `re`, `all`, `gt`, `gte`, `lt`, `lte`, `cidr` (IPv4 and IPv6)
+- Wildcards `*` and `?` in values, with `\*`, `\?` and `\\` for the literal characters; any other backslash, as in a Windows path, is a plain character
+- A `null` value, which matches a missing or empty field
+- Modifiers `contains`, `startswith`, `endswith`, `re` (with `i`, `m` and `s`), `all`, `gt`, `gte`, `lt`, `lte`, `cidr` (IPv4 and IPv6), `windash`, `cased`, `exists`, `base64`, `base64offset`, `utf16le`, `utf16be`, `utf16` and `wide`
 
-`cidr` is matched by SQL macros built from core DuckDB functions, so it needs no extension download and works offline. An IPv4 network also matches the same address written as IPv4-mapped IPv6 (`::ffff:203.0.113.9`). A missing or malformed address does not match, so a `cidr` filter under `not` keeps rows that have no address.
+`cidr` is matched by SQL macros built from core DuckDB functions, so it needs no extension download and works offline. An IPv4 network also matches the same address written as IPv4-mapped IPv6 (`::ffff:203.0.113.9`). A missing or malformed address does not match, so a `cidr` filter under `not` keeps rows that have no address. A field that lists several networks parses each address once and compares it with every range, and may list up to 1024 networks.
 
-String comparison is case-insensitive. Values are bound as parameters. Field names must be in the schema map. `timeframe` is accepted only with a condition of the form `selection | count() > N` (also `>=`, `<`, `<=`). The count is a tumbling `time_bucket` over that duration, grouped by user, address, and host. Any other `timeframe` or aggregation fails that rule and is skipped. Sigma hits that are not counts are split when the gap between events for the same user, address, and host is longer than 15 minutes, so one alert does not cover a multi-day span.
+String comparison is case-insensitive unless the field has `cased`, and `re` is case-insensitive too. Regular expressions run on RE2, so a pattern with lookaround or a backreference fails that rule. Values are bound as parameters. `timeframe` is accepted only with a condition of the form `selection | count() > N` (also `>=`, `<`, `<=`). The count is a tumbling `time_bucket` over that duration, grouped by user, address, and host. Any other `timeframe` or aggregation, and any modifier not listed above (`fieldref`, `expand`), fails that rule and is skipped. Sigma hits that are not counts are split when the gap between events for the same user, address, and host is longer than 15 minutes, so one alert does not cover a multi-day span.
+
+### Your own and community rules
+
+`detect --rules DIR` runs the Sigma rules under `DIR`, subdirectories included, beside the packaged rules. The option can be repeated. `--no-default-rules` runs only the given directories. A rule whose `id` was already loaded is skipped and reported, so a copy cannot double its alerts. A directory may hold at most 20,000 rule files of at most 256 KiB each. The `detect` output counts rules that failed (`rule_error_count`, with each one and its reason under `rule_errors`) and rules that loaded with fields Tracewright does not keep (`partial_rule_count`, `partial_rules`).
+
+Rules may name fields with Tracewright's dotted names (the schema map) or with the names community rules use for Sysmon, Windows Security, PowerShell and CloudTrail:
+
+| Field | Column |
+| --- | --- |
+| `CommandLine`, `ScriptBlockText`, `Payload` | `process.command_line` |
+| `Image`, `NewProcessName`, `SourceImage` | `process.name` |
+| `ParentImage`, `ParentProcessName` | `process.parent.name` |
+| `TargetImage`, `TargetObject` | `target.resource` |
+| `TargetFilename`, `ImageLoaded` | `file.path` |
+| `EventID`, `errorCode` | `event.code` |
+| `Computer` | `host.name` |
+| `QueryName` | `dns.question.name` |
+| `DestinationIp`, `DestinationPort` | `destination.ip`, `destination.port` |
+| `IpAddress`, `sourceIPAddress` | `source.ip` |
+| `eventName`, `eventSource` | `event.action`, `cloud.service.name` |
+| `userIdentity.arn`, `userAgent`, `awsRegion`, `recipientAccountId` | `user.id`, `user_agent.original`, `cloud.region`, `cloud.account.id` |
+
+Windows event log records also keep these fields, clipped to 400 characters, in `extra` under their own names, where rules read them: `OriginalFileName`, `Details`, `Description`, `ParentCommandLine`, `Hashes`, `Product`, `Company`, `Initiated`, `IntegrityLevel`, `ObjectName`, `DestinationHostname`, `ServiceFileName`, `User`, `ObjectType`, `RelativeTargetName`, `PipeName`, `CallTrace`, `GrantedAccess`, `SubjectUserName`, `ContextInfo`, `ProcessName`, `ShareName`, `Signed`, `LogonType`, `TargetUserName`, `AccessMask`, `AccessList`, `AttributeLDAPDisplayName`, `SignatureStatus`, `CurrentDirectory`, `AttributeValue`, `ServiceName`, `AuthenticationPackageName`, `EventType`, `LogonProcessName`, `ObjectClass`, `Signature`, `StartModule` and `StartFunction`. Events read from Elastic do not keep them.
+
+Sigma's Windows log source categories select these events:
+
+| Category | Events |
+| --- | --- |
+| `process_creation` | Sysmon 1, Security 4688 |
+| `network_connection`, `dns_query` | Sysmon 3, 22 |
+| `image_load`, `driver_load` | Sysmon 7, 6 |
+| `process_access`, `create_remote_thread`, `raw_access_thread` | Sysmon 10, 8, 9 |
+| `file_event`, `file_delete`, `create_stream_hash` | Sysmon 11, 23 and 26, 15 |
+| `registry_event`, `registry_set` | Sysmon 12 to 14, 13 |
+| `registry_add`, `registry_delete`, `registry_rename` | Sysmon 12 (`CreateKey`), 12 (`DeleteKey`, `DeleteValue`), 14 |
+| `pipe_created`, `wmi_event`, `process_tampering` | Sysmon 17 and 18, 19 to 21, 25 |
+| `ps_script`, `ps_module`, `ps_classic_start` | PowerShell 4104, 4103, 400 |
+
+Windows services `security`, `sysmon`, `powershell` and `powershell-classic` are read. A rule for another Windows channel (`system`, `application`, `windefend` and others), for a Sigma Windows category on another product (Linux or macOS `process_creation`), or for a category Tracewright does not write (`proxy`, `webserver`) fails with an unsupported log source error rather than loading and matching nothing.
+
+A field that is in neither list is unknown. A check on an unknown field compiles to SQL NULL, so it is never what makes a rule fire: it cannot match on its own, and in a filter under `not` it drops the rows it would decide rather than letting them through. A rule that could only match through unknown fields fails, naming them. One that loads with some is listed under `partial_rules`, so a misspelled field in your own rule shows up there.
 
 Ordinary `.aspx` and `.php` paths are not suspicious. The web rule looks for command, traversal, injection, and `shell.aspx` markers.
 

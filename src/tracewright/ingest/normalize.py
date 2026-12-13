@@ -18,6 +18,7 @@ from tracewright.ingest.fields import text as _text
 from tracewright.ingest.saas import saas_event
 from tracewright.jsonutil import dumps
 from tracewright.models import Event
+from tracewright.schema import SIGMA_EXTRA_FIELDS
 from tracewright.timeutil import parse_time
 
 Kind = tuple[str, str, str, str]  # provider, product, service, category
@@ -551,6 +552,9 @@ def _sysmon(event: Event, view: _View) -> None:
             event.event_action = f"process access {access}"
     elif code in {"12", "13", "14"}:
         event.target_resource = _text(view.get("TargetObject"), 500) or event.target_resource
+    elif code in {"6", "7"}:
+        # The driver or module that was loaded, which is what image load checks name.
+        event.file_path = _text(view.get("ImageLoaded"), 500) or event.file_path
 
 
 def _activity_operation(event: Event, view: _View) -> None:
@@ -1195,6 +1199,14 @@ def _extra_microsoft(view: _View) -> str:
         value = view.get(key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool):
             extra[key] = value if not isinstance(value, str) else value[:200]
+    if view.get("Channel"):
+        # Windows event log records: the fields community Sigma rules check.
+        for key in SIGMA_EXTRA_FIELDS:
+            if key in extra:
+                continue
+            value = view.get(key)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                extra[key] = value if not isinstance(value, str) else value[:400]
     changed = _modified_property_names(view)
     if changed:
         extra["ModifiedProperties"] = changed

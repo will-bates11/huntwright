@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -63,7 +63,7 @@ from tracewright.detect.native import (
     vendor_sql,
     web_spray_sql,
 )
-from tracewright.detect.sigma import CompiledRule, load_rules
+from tracewright.detect.sigma import CompiledRule, RuleFailure, load_rules
 from tracewright.identity import IdentityResolver
 from tracewright.ingest.inventory import annotate_alerts
 from tracewright.models import Entity
@@ -101,6 +101,9 @@ MAX_SPRAY_ADDRESSES = 50
 class DetectReport:
     rules_loaded: int = 0
     rule_errors: list[dict[str, str]] = field(default_factory=list)
+    # Rules that loaded but name fields Tracewright does not keep, so some of their checks
+    # can never match.
+    partial_rules: list[dict[str, object]] = field(default_factory=list)
     alerts: int = 0
     sigma_alerts: int = 0
     native_alerts: int = 0
@@ -110,15 +113,21 @@ class DetectReport:
 
 
 def run_detections(
-    store: CaseStore, rules_dir: Path, tuning: Tuning | None = None, today: date | None = None
+    store: CaseStore,
+    rules_dir: Path | Sequence[Path],
+    tuning: Tuning | None = None,
+    today: date | None = None,
 ) -> tuple[DetectReport, list[StoredAlert]]:
     tuning = tuning or Tuning()
     store.rebuild_deduped()
     store.clear_findings()
     report = DetectReport()
-    rules, failures = load_rules(rules_dir)
+    rules, failures = load_rule_dirs([rules_dir] if isinstance(rules_dir, Path) else list(rules_dir))
     report.rules_loaded = len(rules)
     report.rule_errors = [{"path": item.path, "error": item.error} for item in failures]
+    report.partial_rules = [
+        {"path": rule.path, "unknown_fields": rule.unknown_fields} for rule in rules if rule.unknown_fields
+    ]
     alerts: list[StoredAlert] = []
     for rule in rules:
         try:
@@ -1271,6 +1280,31 @@ def _vendor_severity(value: object) -> str:
 
 def packaged_rules_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "rules" / "sigma"
+
+
+def load_rule_dirs(directories: Sequence[Path]) -> tuple[list[CompiledRule], list[RuleFailure]]:
+    """Load rules from each directory in turn.
+
+    A rule whose id was already loaded is reported and skipped, so a copy of a rule in a
+    second directory cannot double its alerts.
+    """
+    rules: list[CompiledRule] = []
+    failures: list[RuleFailure] = []
+    first_seen: dict[str, str] = {}
+    for directory in directories:
+        loaded, failed = load_rules(directory)
+        failures.extend(failed)
+        for rule in loaded:
+            if rule.rule_id in first_seen:
+                failures.append(
+                    RuleFailure(
+                        rule.path, rule.title, f"duplicate rule id, first loaded from {first_seen[rule.rule_id]}"
+                    )
+                )
+                continue
+            first_seen[rule.rule_id] = rule.path
+            rules.append(rule)
+    return rules, failures
 
 
 RECURRING_MIN_DAYS = 3

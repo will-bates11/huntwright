@@ -101,11 +101,18 @@ def ensure_case_name(name: str) -> str:
     return name
 
 
-def case_db_path(case: str, root: Path) -> Path:
+def case_db_path(case: str, root: Path, *, create: bool = True) -> Path:
+    """Path of a case database. Only ingest creates a case; other commands need it to exist,
+    so a mistyped case name fails instead of reporting an empty case as clean."""
     ensure_case_name(case)
     directory = root / case
+    path = directory / "case.duckdb"
+    if not create:
+        if not path.is_file():
+            raise ValueError(f"no case named {case} in {root}; ingest logs into it first")
+        return path
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / "case.duckdb"
+    return path
 
 
 def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]], list[Path]]:

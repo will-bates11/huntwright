@@ -6,6 +6,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 
 from tracewright import netmatch
 from tracewright.detect.sigma import compile_rule
@@ -195,3 +196,74 @@ def test_cidr_filter_under_not_keeps_rows_without_an_address(tmp_path: Path) -> 
     ).fetchall()
     store.close()
     assert [row[0] for row in rows] == ["2", "3", "4"]
+
+
+_MANY = [
+    "10.0.0.0/8",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "::1/128",
+    "fe80::/10",
+    "fc00::/7",
+    "2620:1ec:c11::/48",
+]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "10.1.2.3",
+        "172.31.255.255",
+        "172.32.0.1",
+        "8.8.8.8",
+        "::ffff:192.168.1.1",
+        "::1",
+        "fe80::1%eth0",
+        "fd12::5",
+        "2620:1ec:c11::200",
+        "2620:1ec:c12::1",
+        "2001:db8::1",
+        "not an address",
+        "",
+        None,
+    ],
+)
+def test_networks_predicate_matches_any_network(con: duckdb.DuckDBPyConnection, text: str | None) -> None:
+    sql = netmatch.networks_predicate("$1", _MANY)
+    row = con.execute(f"SELECT {sql}", [text]).fetchone()
+    assert row is not None
+    expected = any(
+        con.execute(f"SELECT {netmatch.network_predicate('$1', cidr)}", [text]).fetchone() == (True,) for cidr in _MANY
+    )
+    assert row[0] is expected
+
+
+def test_networks_predicate_rejects_too_many() -> None:
+    with pytest.raises(ValueError):
+        netmatch.networks_predicate("x", ["10.0.0.0/8"] * (netmatch.MAX_NETWORKS + 1))
+
+
+def test_many_cidr_values_stay_small(tmp_path: Path) -> None:
+    # Rules that list every private range under "not" once expanded the address parser per
+    # network and ran the process out of memory on real data.
+    nets = "\n".join(f"            - '10.{i}.0.0/16'" for i in range(200))
+    rule_path = tmp_path / "many.yml"
+    rule_path.write_text(
+        f"""title: Many networks
+id: many-networks
+status: test
+level: low
+logsource: {{product: windows, category: network_connection}}
+detection:
+    selection:
+        Image|endswith: '\\\\winword.exe'
+    filter:
+        DestinationIp|cidr:
+{nets}
+    condition: selection and not filter
+"""
+    )
+    rule = compile_rule(yaml.safe_load(rule_path.read_text()))
+    assert rule.where_sql.count("tw_ipv4_value(") == 1

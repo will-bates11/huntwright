@@ -11,7 +11,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - Memory dumps, disk images, triage collections, and packet captures are refused by path so those trees are not parsed by mistake.
 - Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
 - Directory snapshots in folders named `entra-state` or `azure-state` (optionally with a label between, such as `entra-contoso-state`) and `mailboxes.json` files load into inventory tables (principals, roles, applications). They are not events. A role-assignment alert notes when the target was already privileged in that snapshot.
-- A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus original rules shipped in `src/tracewright/rules/sigma/`. SigmaHQ rules are not included. See [ADR 0003](docs/adr/0003-sigma-engine.md).
+- A Sigma-compatible rule runner, plus original rules shipped in `src/tracewright/rules/sigma/`. `detect --rules DIR` runs your own or community Sigma rules beside the shipped ones: rules written for Sysmon, Windows Security, PowerShell and CloudTrail use their own field names and log source categories, and each rule that cannot run is listed with the reason. SigmaHQ rules are not included. See [docs/detections.md](docs/detections.md#sigma-rules) and [ADR 0003](docs/adr/0003-sigma-engine.md).
 - Native analytics for machine-speed cadence, web and account sprays (including slow sprays from addresses that never succeed and sprays split across many addresses), MFA push fatigue, Kerberoasting, Graph directory enumeration, federated credentials added to applications, an account made owner of an application by someone else, a user's on-premises anchor changed outside directory sync, one application reading many mailboxes, single RC4 service tickets for user-run services, applications used from a new address after a credential change, PowerShell that downloads or runs code (encoded or written out), device code sign-ins, attack tool user agents, one user cycling through many operating systems from one address, one user's sign-ins alternating between two networks within minutes, many service principals created in a burst, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, web activity followed by a cloud privilege change, AWS root sign-in without MFA, an access key created for another IAM user, an IAM policy that allows every action on every resource, repeated denied role assumptions, accounts locked out from one address, an Okta session used from more than one address, sessions worked in agent turns, identities worked for 12 hours without a break, sensitive changes from a network the identity never used, AI models on AWS Bedrock, Azure OpenAI and Google Vertex AI invoked after checking or unlocking model access, and coding agents or MCP servers started by web servers, run with approvals off by scripts, or given settings in a web root. AWS, Google Cloud, Okta and Google Workspace share one list of attack stages and one key per person, so a stage chain can cross them. Volume analytics split each entity into sessions on idle gaps. See [docs/detections.md](docs/detections.md).
 - Alerts that one identity triggers on 3 or more days fold into one low `Recurring` alert, except occurrences from a public address that identity used on no other day.
 - Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques. A user is matched across sources: `CONTOSO\alex` in Windows logs and `alex@contoso.com` in Entra ID join one chain when `contoso.com` is one of the organization's mail domains (domains at least 5 accounts sign in with, plus any listed in the tuning file). Machine accounts, built-in accounts, and other domains are never joined by name. Accounts whose names differ are joined through `identities` in the tuning file.
@@ -23,7 +23,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Planned
 
-- Full Sigma modifier and aggregation parity, including correlation rules. `timeframe` with `count()` is implemented. Other aggregations are not.
+- Sigma aggregations and correlation rules. `timeframe` with `count()` is implemented. Other aggregations, and the `fieldref` and `expand` modifiers, are not.
 - OCSF export alongside the ECS-aligned store.
 - Conditional Access policies and resource-graph documents as inventory. Records that are not principals, roles, or applications are counted and not stored.
 - A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
@@ -41,7 +41,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - TW-DEVICECODE-001 also fires on legitimate device code sign-ins from command line tools and shared-device apps. TW-TOOL-001 only knows tools that announce themselves; a renamed user agent is not reported.
 - Folding repeated alerts can lower the severity of an intrusion that recurs daily from the same addresses. The folded alert keeps the span and evidence count.
 - Ingesting both a Sentinel export and an Elastic export of the same activity stores both copies. The per-address spray analytics count every stored row. Other analytics read `events_deduped`: a session or correlation id collapses across files, and without one the file with the most copies of that activity is kept in full so repeated requests inside one export stay distinct.
-- The Sigma runner matches the normalized columns, not the original vendor field names. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
+- The Sigma runner matches normalized columns. Community rule field names are mapped to them only for Sysmon, Windows Security, PowerShell and CloudTrail, and only where ingest keeps the field; a check on any other field never makes a rule fire. Windows channels other than Security, Sysmon and PowerShell, and Linux and macOS process rules, are not read. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
 - A case file cannot be used to recover a password, token, or cookie. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)).
 - Two exports of the same action collapse in `events_deduped`. Two different script blocks do not. Identical requests inside the richer file do not collapse just because they share a second.
 - The default report and the UI show a page of chains and alerts. `tracewright report --full` writes every chain and alert.
@@ -73,6 +73,7 @@ Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or A
 tracewright ingest --case lab --input ./exports
 tracewright detect --case lab
 tracewright detect --case lab --tuning tuning.yaml
+tracewright detect --case lab --rules ./my-rules
 tracewright hunt --case lab --query "SELECT event_time, event_action, user_name, source_ip FROM events_deduped ORDER BY event_time LIMIT 20"
 tracewright report --case lab --format md --output case-report.md
 tracewright report --case lab --format json --output case-report.json --full
@@ -80,7 +81,7 @@ tracewright report --case lab --format navigator --output case-layer.json
 tracewright serve --case lab
 ```
 
-The UI listens on `http://127.0.0.1:8765/`. Cases are stored under `./cases/`, which is gitignored.
+The UI listens on `http://127.0.0.1:8765/`. Cases are stored under `./cases/`, which is gitignored. Only `ingest` creates a case; the other commands stop with an error when the case name does not exist.
 
 Ingest normalizes records in worker processes when the input is 32 MB or more and the machine has at least 3 CPUs: one process per CPU, less one for reading and writing, up to 8. `--workers N` sets the count, and `--workers 0` keeps everything in one process. The stored rows and the ingest report are the same either way. On a 4-CPU machine a simulated week of 139 MB (339,000 records) loads in about 26 seconds with workers and 53 seconds without.
 

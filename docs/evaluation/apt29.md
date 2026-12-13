@@ -16,6 +16,19 @@ Every step has at least one alert. Steps 2, 7, 12, 13, 17 and 19 are found only 
 
 Before the PowerShell script block rules, 14 of the 20 steps had alerts. Before the flat Windows reader, every record was stored as an Elastic document with no host, user or process, and detection raised nothing.
 
+## With the SigmaHQ Windows rules added
+
+Run with `detect --rules` pointed at a SigmaHQ checkout (commit 97a340d, not part of the repository). Of its 2,426 Windows rules, 2,120 load fully and 18 load as partial. The rest are reported and skipped: 194 name a log source Tracewright does not keep (mostly the System and Application logs and Defender's own log), 91 match only on fields Tracewright does not keep, and 3 use `fieldref`.
+
+| | Day 1 | Day 2 |
+| --- | --- | --- |
+| Alerts, shipped rules only | 20 | 25 |
+| Alerts, shipped and SigmaHQ rules | 125 | 162 |
+| Alerts from routine activity | 17 | 17 |
+| Detect | 35 s | 61 s |
+
+Most of the added alerts name the same steps in more detail, such as Mimikatz by name, the sdclt UAC bypass, WMI persistence, the WebDAV drive mapping, timestamp changes and the new account. The routine alerts are logoff events, root certificate updates, the Azure guest agent reading LSASS and Defender writing its own settings. Every step still has at least one alert.
+
 ## Known issues
 
 - The day 1 Sysinternals upload is labelled as credential dumping, because its PowerShell record names `procdump` among the unpacked tools.

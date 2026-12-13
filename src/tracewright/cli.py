@@ -55,7 +55,17 @@ def main(argv: list[str] | None = None) -> int:
 
     detect = sub.add_parser("detect", parents=[pre], allow_abbrev=False, help="run Sigma rules and native analytics")
     detect.add_argument("--case", required=True)
-    detect.add_argument("--rules", default="")
+    detect.add_argument(
+        "--rules",
+        action="append",
+        default=[],
+        help="directory of Sigma rules to run beside the packaged ones (repeatable, searched recursively)",
+    )
+    detect.add_argument(
+        "--no-default-rules",
+        action="store_true",
+        help="run only the --rules directories, not the packaged Sigma rules",
+    )
     detect.add_argument(
         "--tuning",
         default="",
@@ -117,8 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _open(args: argparse.Namespace) -> CaseStore:
-    path = case_db_path(args.case, Path(args.case_dir))
+def _open(args: argparse.Namespace, *, create: bool = False) -> CaseStore:
+    path = case_db_path(args.case, Path(args.case_dir), create=create)
     return CaseStore(path)
 
 
@@ -135,14 +145,19 @@ def _workers(text: str) -> int:
 def _ingest(args: argparse.Namespace) -> int:
     inputs = [Path(item) for item in args.inputs]
     zone = parse_zone(args.text_time_zone)
-    with _open(args) as store:
+    with _open(args, create=True) as store:
         report = ingest_paths(store, inputs, text_zone=zone, workers=args.workers)
     print(report.to_json())
     return 0
 
 
 def _detect(args: argparse.Namespace) -> int:
-    rules = Path(args.rules) if args.rules else packaged_rules_dir()
+    rules = [Path(item) for item in args.rules]
+    if not args.no_default_rules:
+        rules.insert(0, packaged_rules_dir())
+    elif not rules:
+        print("detect: --no-default-rules needs at least one --rules directory", file=sys.stderr)
+        return 2
     # Read the tuning file before opening the case, so a bad file changes nothing.
     tuning = load_tuning(Path(args.tuning)) if args.tuning else None
     with _open(args) as store:
@@ -151,7 +166,10 @@ def _detect(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "rules_loaded": report.rules_loaded,
+                "rule_error_count": len(report.rule_errors),
+                "partial_rule_count": len(report.partial_rules),
                 "rule_errors": report.rule_errors,
+                "partial_rules": report.partial_rules,
                 "alerts": report.alerts,
                 "sigma_alerts": report.sigma_alerts,
                 "native_alerts": report.native_alerts,

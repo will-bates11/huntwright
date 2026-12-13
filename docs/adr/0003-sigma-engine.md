@@ -30,3 +30,11 @@ Some community rules will not load. `timeframe` with `count()` and IPv6 CIDR are
 The owner confirmed option 1 on 2026-12-09. The engine stays the in-house Apache-2.0 subset. pySigma and an external converter were not selected.
 
 The same decision rejects SigmaHQ vendoring. The Detection Rule License is not accepted. Shipped rules remain the original files under `src/tracewright/rules/sigma/` only.
+
+## Update, 2026-12-13
+
+The engine now reads rules written for community field names and log sources, so operators can point `detect --rules` at a SigmaHQ checkout they obtained themselves. The rules still are not vendored, and the licence position above is unchanged. `--rules` adds to the shipped rules instead of replacing them, and `--no-default-rules` runs only the given directories.
+
+An unknown field no longer fails the rule outright. It compiles to SQL NULL, so it can never be what makes a rule fire, and the rule is reported as partial. A rule that could only match through unknown fields still fails. This keeps a community rule's checks on fields Tracewright does keep, without guessing at fields it does not.
+
+Measured on the public APT29 evaluation recordings with the SigmaHQ Windows rules added, day 1 (196,081 events) runs in 35 seconds and day 2 (587,286 events) in 61 seconds. Before the address parser was rewritten to bind each value once, planning a single rule with many `cidr` ranges took minutes and day 2 ran out of memory.

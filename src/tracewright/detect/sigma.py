@@ -1,24 +1,35 @@
-"""A small Sigma-compatible matcher.
+"""A Sigma-compatible matcher.
 
-This is an original implementation of a practical subset: selections, keyword lists,
-boolean conditions, and the modifiers contains, startswith, endswith, re, all, gt,
-gte, lt, lte, and cidr (IPv4 and IPv6). It exists so Tracewright can ship Apache-2.0
-rules without a copyleft Sigma engine. A timeframe is accepted only as a count() over one
-selection. Any other aggregation is rejected with a rule error.
+This is an original implementation of the parts of Sigma that detection rules use:
+selections (a mapping, or a list of mappings that any one may match), keyword lists,
+boolean conditions with `1 of` and `all of`, wildcards in values, null values, and the
+modifiers contains, startswith, endswith, re (with i, m and s), cidr (IPv4 and IPv6),
+all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset and the utf16
+encodings. It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma
+engine. A timeframe is accepted only as a count() over one selection. Any other
+aggregation, and any modifier not listed here, is rejected with a rule error.
+
+Community rules name fields the way Sysmon, Windows Security and CloudTrail do
+(CommandLine, Image, eventName). Those that Tracewright keeps map through
+SIGMA_FIELD_MAP. A field it does not keep compiles to SQL NULL, so under three-valued
+logic a check on it is never what makes a rule fire: it cannot match on its own, and a
+filter on it suppresses rather than passes. A rule that could only fire through such
+fields is rejected, and one that loads with some of them is reported as partial.
 """
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from tracewright.netmatch import network_predicate
-from tracewright.schema import FIELD_MAP, INT_COLUMNS, KEYWORD_COLUMNS
+from tracewright.netmatch import MAX_NETWORKS, network_predicate, networks_predicate
+from tracewright.schema import FIELD_MAP, INT_COLUMNS, KEYWORD_COLUMNS, SIGMA_EXTRA_FIELDS, SIGMA_FIELD_MAP
 
 _COUNT = re.compile(
     r"^(?P<sel>[A-Za-z_][A-Za-z0-9_]*)\s*\|\s*count\(\s*\)\s*(?P<op>>=|<=|>|<)\s*(?P<n>\d+)\s*$",
@@ -27,6 +38,92 @@ _COUNT = re.compile(
 _TIMEFRAME = re.compile(r"^(?P<n>\d+)\s*(?P<unit>[smhd])$", re.IGNORECASE)
 _COUNT_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<="}
 _TIMEFRAME_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_FIELD_NAME = re.compile(r"^[A-Za-z_@][A-Za-z0-9_.@-]{0,127}$")
+
+# Rule files are read from a directory a user points at, so bound the work.
+MAX_RULE_FILES = 20_000
+MAX_RULE_FILE_BYTES = 256 * 1024
+# Values one field check may expand to after windash and base64offset.
+_MAX_VALUES = 512
+
+_MATCH_MODIFIERS = ("contains", "startswith", "endswith", "re", "cidr", "gt", "gte", "lt", "lte")
+_ENCODINGS = {"utf16le": "utf-16-le", "wide": "utf-16-le", "utf16be": "utf-16-be", "utf16": "utf-16"}
+_KNOWN_MODIFIERS = {
+    *_MATCH_MODIFIERS,
+    *_ENCODINGS,
+    "all",
+    "windash",
+    "cased",
+    "exists",
+    "base64",
+    "base64offset",
+    "i",
+    "m",
+    "s",
+}
+# The dash and slash forms Windows programs accept for a command line switch. Escapes keep
+# the en dash, em dash and horizontal bar out of the source text.
+_WINDASH = ("-", "/", "\u2013", "\u2014", "\u2015")
+_SWITCH = re.compile(r"(?:(?<=\s)|^)[-/](?=\w)")
+# DuckDB matches with RE2, which has no lookaround or backreferences.
+_RE2_UNSUPPORTED = re.compile(r"\(\?<?[=!]|\(\?>|\\[1-9]")
+
+# Sigma's Windows log source categories, and the channel and event ids each one means.
+_WINDOWS_CATEGORIES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+    "process_creation": (("sysmon", ("1",)), ("security", ("4688",))),
+    "network_connection": (("sysmon", ("3",)),),
+    "dns_query": (("sysmon", ("22",)),),
+    "image_load": (("sysmon", ("7",)),),
+    "driver_load": (("sysmon", ("6",)),),
+    "process_access": (("sysmon", ("10",)),),
+    "create_remote_thread": (("sysmon", ("8",)),),
+    "raw_access_thread": (("sysmon", ("9",)),),
+    "file_event": (("sysmon", ("11",)),),
+    "file_delete": (("sysmon", ("23", "26")),),
+    "create_stream_hash": (("sysmon", ("15",)),),
+    "registry_event": (("sysmon", ("12", "13", "14")),),
+    "registry_set": (("sysmon", ("13",)),),
+    "pipe_created": (("sysmon", ("17", "18")),),
+    "wmi_event": (("sysmon", ("19", "20", "21")),),
+    "process_tampering": (("sysmon", ("25",)),),
+    "ps_script": (("powershell", ("4104",)),),
+    "ps_module": (("powershell", ("4103",)),),
+    "ps_classic_start": (("powershell", ("400",)),),
+}
+# Sysmon registry events tell a new key, a delete and a rename apart only by EventType.
+_REGISTRY_EVENT_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "registry_add": ("12", ("CreateKey",)),
+    "registry_delete": ("12", ("DeleteKey", "DeleteValue")),
+    "registry_rename": ("14", ("RenameKey",)),
+}
+_EXTRA_FIELDS = frozenset(SIGMA_EXTRA_FIELDS)
+# Windows channels ingest keeps under their own service name.
+_WINDOWS_SERVICES = {"security": "security", "sysmon": "sysmon", "powershell": "powershell"}
+_WINDOWS_SERVICES["powershell-classic"] = "powershell"
+# event.category values ingest writes, which Tracewright's own rules may name.
+_OWN_CATEGORIES = {
+    "authentication",
+    "configuration",
+    "iam",
+    "network",
+    "process",
+    "file",
+    "web",
+    "host",
+    "cloud",
+    "email",
+    "session",
+    "alert",
+    "database",
+    "malware",
+    "intrusion_detection",
+    "package",
+    "driver",
+    "registry",
+    "api",
+    "metric",
+    "other",
+}
 
 _TACTIC = {
     "attack.reconnaissance": "reconnaissance",
@@ -44,6 +141,11 @@ _TACTIC = {
     "attack.exfiltration": "exfiltration",
     "attack.impact": "impact",
 }
+
+# Three-valued results a compiled check can take: true, false, or unknown (SQL NULL).
+_T, _F, _N = "T", "F", "N"
+_KNOWN = frozenset({_T, _F})
+_UNKNOWN = frozenset({_N})
 
 
 class RuleError(Exception):
@@ -66,6 +168,8 @@ class CompiledRule:
     timeframe: str | None = None
     count_op: str | None = None
     count_value: int | None = None
+    # Fields the rule names that Tracewright does not keep. Checks on them never match.
+    unknown_fields: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -95,16 +199,44 @@ class _Or:
     items: list[object]
 
 
+@dataclass
+class _Fragment:
+    sql: str
+    params: list[Any]
+    # The values the fragment can take over all rows, used to tell whether a rule can fire.
+    outcomes: frozenset[str]
+
+
+@dataclass
+class _Context:
+    unknown: list[str] = field(default_factory=list)
+
+    def note(self, name: str) -> None:
+        if name not in self.unknown:
+            self.unknown.append(name)
+
+
 def load_rules(directory: Path) -> tuple[list[CompiledRule], list[RuleFailure]]:
+    """Compile every .yml and .yaml file under directory, subdirectories included."""
     rules: list[CompiledRule] = []
     failures: list[RuleFailure] = []
     if not directory.is_dir():
         failures.append(RuleFailure(str(directory), "", "rules directory not found"))
         return rules, failures
-    for path in sorted(directory.glob("*.yml")) + sorted(directory.glob("*.yaml")):
+    paths = sorted(path for path in directory.rglob("*") if path.suffix.lower() in {".yml", ".yaml"})
+    if len(paths) > MAX_RULE_FILES:
+        failures.append(
+            RuleFailure(str(directory), "", f"more than {MAX_RULE_FILES} rule files; only the first were read")
+        )
+        paths = paths[:MAX_RULE_FILES]
+    for path in paths:
         try:
+            if not path.is_file():
+                continue
+            if path.stat().st_size > MAX_RULE_FILE_BYTES:
+                raise RuleError("rule file is too large")
             rules.append(compile_rule_file(path))
-        except (RuleError, yaml.YAMLError, OSError) as exc:
+        except (RuleError, yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             failures.append(RuleFailure(str(path), "", str(exc)[:300]))
     return rules, failures
 
@@ -124,7 +256,9 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
     selections = {key: value for key, value in detection.items() if key not in {"condition", "timeframe"}}
     if not selections:
         raise RuleError(f"{title}: no selections")
-    condition = str(detection["condition"]).strip()
+    if not isinstance(detection["condition"], str):
+        raise RuleError(f"{title}: condition must be one expression")
+    condition = detection["condition"].strip()
     count = _COUNT.fullmatch(condition)
     timeframe = _timeframe_interval(title, detection.get("timeframe")) if "timeframe" in detection else None
     if timeframe is not None and count is None:
@@ -133,38 +267,28 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
         raise RuleError(f"{title}: count() requires a timeframe")
     tactics, techniques = _tags(raw.get("tags") or [])
     level = _level(raw.get("level"))
-    if count is not None and timeframe is not None:
-        sel_name = count.group("sel")
-        if sel_name not in selections:
-            raise RuleError(f"{title}: unknown selection {sel_name}")
-        sql, params = _selection_sql(sel_name, selections[sel_name])
-        count_value = int(count.group("n"))
-        if count_value > 1_000_000:
-            raise RuleError(f"{title}: count threshold is too large")
-        source_sql, source_params = _logsource_sql(raw.get("logsource") or {})
-        where = f"({source_sql}) AND ({sql})" if source_sql else sql
-        return CompiledRule(
-            rule_id=str(raw.get("id") or title),
-            title=title,
-            level=level,
-            description=str(raw.get("description") or "").strip(),
-            tactics=tactics,
-            techniques=techniques,
-            where_sql=where,
-            params=[*source_params, *params],
-            path=source,
-            timeframe=timeframe,
-            count_op=_COUNT_OPS[count.group("op")],
-            count_value=count_value,
-        )
-    fragments: dict[str, tuple[str, list[Any]]] = {}
-    for name, body in selections.items():
-        fragments[name] = _selection_sql(name, body)
-    tree = _parse_condition(condition, list(selections))
-    sql, params = _emit(tree, fragments)
-    source_sql, source_params = _logsource_sql(raw.get("logsource") or {})
-    where = f"({source_sql}) AND ({sql})" if source_sql else sql
-    return CompiledRule(
+    source_sql, source_params = _logsource_sql(title, raw.get("logsource") or {})
+    context = _Context()
+    try:
+        if count is not None and timeframe is not None:
+            sel_name = count.group("sel")
+            if sel_name not in selections:
+                raise RuleError(f"unknown selection {sel_name}")
+            fragment = _selection_sql(sel_name, selections[sel_name], context)
+            count_value = int(count.group("n"))
+            if count_value > 1_000_000:
+                raise RuleError("count threshold is too large")
+        else:
+            fragments = {name: _selection_sql(name, body, context) for name, body in selections.items()}
+            tree = _parse_condition(condition, list(selections))
+            fragment = _emit(tree, fragments)
+    except RuleError as exc:
+        raise RuleError(f"{title}: {exc}") from exc
+    if _T not in fragment.outcomes:
+        names = ", ".join(context.unknown[:8])
+        raise RuleError(f"{title}: unknown field; the rule can only match on fields Tracewright does not keep: {names}")
+    where = f"({source_sql}) AND ({fragment.sql})" if source_sql else fragment.sql
+    rule = CompiledRule(
         rule_id=str(raw.get("id") or title),
         title=title,
         level=level,
@@ -172,9 +296,15 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
         tactics=tactics,
         techniques=techniques,
         where_sql=where,
-        params=[*source_params, *params],
+        params=[*source_params, *fragment.params],
         path=source,
+        unknown_fields=list(context.unknown),
     )
+    if count is not None and timeframe is not None:
+        rule.timeframe = timeframe
+        rule.count_op = _COUNT_OPS[count.group("op")]
+        rule.count_value = count_value
+    return rule
 
 
 def _level(value: object) -> str:
@@ -215,92 +345,282 @@ def _tags(tags: object) -> tuple[list[str], list[str]]:
     return tactics, techniques
 
 
-def _logsource_sql(logsource: object) -> tuple[str, list[Any]]:
+def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
+    """Restrict a rule to the events its log source names.
+
+    A log source Tracewright cannot tell apart is rejected rather than compiled to a
+    clause that silently matches nothing, so the rule shows up as unsupported.
+    """
     if not isinstance(logsource, dict):
         return "", []
     clauses: list[str] = []
     params: list[Any] = []
-    product = logsource.get("product")
-    service = logsource.get("service")
-    category = logsource.get("category")
+    product = str(logsource.get("product") or "").lower()
+    service = str(logsource.get("service") or "").lower()
+    category = str(logsource.get("category") or "").lower()
     if product:
         clauses.append("lower(log_product) = ?")
-        params.append(str(product).lower())
+        params.append(product)
     if service:
+        if product == "windows":
+            if service not in _WINDOWS_SERVICES:
+                raise RuleError(f"{title}: unsupported log source windows/{service}")
+            service = _WINDOWS_SERVICES[service]
         clauses.append("lower(log_service) = ?")
-        params.append(str(service).lower())
+        params.append(service)
     if category:
-        clauses.append("lower(event_category) = ?")
-        params.append(str(category).lower())
+        if category in _WINDOWS_CATEGORIES:
+            if product not in {"", "windows"}:
+                raise RuleError(f"{title}: unsupported log source {product}/{category}")
+            sources: list[str] = []
+            for channel, codes in _WINDOWS_CATEGORIES[category]:
+                marks = ", ".join("?" for _ in codes)
+                sources.append(f"(lower(log_service) = ? AND event_code IN ({marks}))")
+                params.extend([channel, *codes])
+            clauses.append("(" + " OR ".join(sources) + ")")
+        elif category in _REGISTRY_EVENT_TYPES:
+            if product not in {"", "windows"}:
+                raise RuleError(f"{title}: unsupported log source {product}/{category}")
+            code, kinds = _REGISTRY_EVENT_TYPES[category]
+            marks = ", ".join("?" for _ in kinds)
+            clauses.append(
+                "lower(log_service) = 'sysmon' AND event_code = ? "
+                f"AND json_extract_string(extra, '$.EventType') IN ({marks})"
+            )
+            params.extend([code, *kinds])
+        elif category in _OWN_CATEGORIES:
+            clauses.append("lower(event_category) = ?")
+            params.append(category)
+        else:
+            raise RuleError(f"{title}: unsupported log source category {category}")
     return " AND ".join(clauses), params
 
 
-def _selection_sql(name: str, body: object) -> tuple[str, list[Any]]:
+def _selection_sql(name: str, body: object, context: _Context) -> _Fragment:
     if isinstance(body, list):
-        if not body or not all(isinstance(item, str) for item in body):
+        if body and all(isinstance(item, dict) for item in body):
+            # A list of mappings matches when any one of them does.
+            return _any_of([_mapping_sql(name, item, context) for item in body])
+        if not body or not all(isinstance(item, (str, int, float)) and not isinstance(item, bool) for item in body):
             raise RuleError(f"selection {name} has an unsupported list")
         return _keywords_sql([str(item) for item in body])
+    if isinstance(body, str):
+        return _keywords_sql([body])
+    return _mapping_sql(name, body, context)
+
+
+def _mapping_sql(name: str, body: object, context: _Context) -> _Fragment:
     if not isinstance(body, dict) or not body:
         raise RuleError(f"selection {name} must be a mapping or keyword list")
-    parts: list[str] = []
-    params: list[Any] = []
+    parts: list[_Fragment] = []
     for key, value in body.items():
-        sql, bound = _field_sql(str(key), value)
-        parts.append(sql)
-        params.extend(bound)
-    return " AND ".join(f"({part})" for part in parts), params
+        parts.append(_field_sql(str(key), value, context))
+    return _all_of(parts)
 
 
-def _keywords_sql(words: list[str]) -> tuple[str, list[Any]]:
+def _keywords_sql(words: list[str]) -> _Fragment:
     clauses: list[str] = []
     params: list[Any] = []
     for word in words:
-        pattern = _like(word, "contains")
+        pattern = "%" + _sigma_pattern(word)[1] + "%"
         per_column = " OR ".join(f"{column} ILIKE ? ESCAPE '\\'" for column in KEYWORD_COLUMNS)
         clauses.append(f"({per_column})")
         params.extend([pattern] * len(KEYWORD_COLUMNS))
     if len(clauses) == 1:
-        return clauses[0], params
-    return "(" + " OR ".join(clauses) + ")", params
+        return _Fragment(clauses[0], params, _KNOWN)
+    return _Fragment("(" + " OR ".join(clauses) + ")", params, _KNOWN)
 
 
-def _field_sql(key: str, value: object) -> tuple[str, list[Any]]:
-    field_name, modifiers = _split_field(key)
-    column = FIELD_MAP.get(field_name)
+def _column(field_name: str, context: _Context) -> str | None:
+    if not _FIELD_NAME.fullmatch(field_name):
+        raise RuleError(f"unknown field {field_name[:60]!r}")
+    column = FIELD_MAP.get(field_name) or SIGMA_FIELD_MAP.get(field_name)
+    if column is None and field_name in _EXTRA_FIELDS:
+        # The name comes from a fixed list, never from rule text, so it is safe in SQL.
+        column = f"json_extract_string(extra, '$.\"{field_name}\"')"
     if column is None:
-        raise RuleError(f"unknown field {field_name}")
-    match = "equals"
-    for name in ("contains", "startswith", "endswith", "re", "cidr", "gt", "gte", "lt", "lte"):
-        if name in modifiers:
-            match = name
-    require_all = "all" in modifiers
+        context.note(field_name)
+    return column
+
+
+def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
+    field_name, modifiers = _split_field(key)
+    unknown = [name for name in modifiers if name not in _KNOWN_MODIFIERS]
+    if unknown:
+        raise RuleError(f"unsupported modifier {unknown[0]}")
+    column = _column(field_name, context)
+    matches = [name for name in modifiers if name in _MATCH_MODIFIERS]
+    if len(matches) > 1:
+        raise RuleError(f"field {field_name} has more than one match modifier")
+    match = matches[0] if matches else "equals"
+    if {"i", "m", "s"} & set(modifiers) and match != "re":
+        raise RuleError(f"field {field_name}: i, m and s apply only to re")
     values = value if isinstance(value, list) else [value]
     if not values:
         raise RuleError(f"field {key} has no values")
-    joiner = " AND " if require_all else " OR "
+    if "exists" in modifiers:
+        if len(values) != 1 or not isinstance(values[0], bool):
+            raise RuleError(f"field {field_name}: exists takes true or false")
+        if column is None:
+            return _Fragment("CAST(NULL AS BOOLEAN)", [], _UNKNOWN)
+        present = f"({column} IS NOT NULL AND CAST({column} AS VARCHAR) <> '')"
+        return _Fragment(present if values[0] else f"NOT {present}", [], _KNOWN)
+    if column is None:
+        # Still check the values, so a broken rule is reported whatever fields it names.
+        for item in values:
+            _expand_value(item, modifiers)
+        return _Fragment("CAST(NULL AS BOOLEAN)", [], _UNKNOWN)
+    transforms = {"all", "windash", "base64", "base64offset", *_ENCODINGS}
+    if match == "cidr" and not transforms & set(modifiers):
+        # One parse of the address for every network listed, see networks_predicate.
+        networks = [_cidr_network(str(item)) for item in values if item is not None]
+        if len(networks) != len(values):
+            raise RuleError("null cannot be used with cidr")
+        if len(networks) > MAX_NETWORKS:
+            raise RuleError(f"field {field_name} lists more than {MAX_NETWORKS} networks")
+        return _Fragment(networks_predicate(column, networks), [], _KNOWN)
+    joiner = " AND " if "all" in modifiers else " OR "
     parts: list[str] = []
     params: list[Any] = []
     for item in values:
-        sql, bound = _predicate(column, match, item)
-        parts.append(sql)
-        params.extend(bound)
-    return joiner.join(parts), params
+        variants = _expand_value(item, modifiers)
+        sqls: list[str] = []
+        for variant in variants:
+            sql, bound = _predicate(column, match, variant, modifiers)
+            sqls.append(sql)
+            params.extend(bound)
+        parts.append(sqls[0] if len(sqls) == 1 else "(" + " OR ".join(sqls) + ")")
+    return _Fragment(joiner.join(f"({part})" for part in parts), params, _KNOWN)
 
 
-def _split_field(key: str) -> tuple[str, set[str]]:
-    parts = [part.strip() for part in key.split("|") if part.strip()]
-    if not parts:
-        raise RuleError("empty field name")
-    return parts[0], {part.lower() for part in parts[1:]}
+def _split_field(key: str) -> tuple[str, list[str]]:
+    parts = [part.strip() for part in key.split("|")]
+    if not parts or not parts[0] or any(not part for part in parts[1:]):
+        raise RuleError("empty field name or modifier")
+    return parts[0], [part.lower() for part in parts[1:]]
 
 
-def _predicate(column: str, match: str, value: object) -> tuple[str, list[Any]]:
+@dataclass(frozen=True)
+class _Literal:
+    """A value after encoding modifiers. Wildcards in it are plain characters."""
+
+    text: str
+
+
+def _expand_value(value: object, modifiers: list[str]) -> list[object]:
+    """Apply windash and the encoding modifiers, in the order the rule gives them."""
+    if value is None:
+        if any(name in modifiers for name in ("windash", "base64", "base64offset", *_ENCODINGS)):
+            raise RuleError("null cannot be encoded")
+        return [None]
+    if isinstance(value, (dict, list)):
+        raise RuleError("a field value must be a string or number")
+    current: list[object] = [value]
+    encoding = "utf-8"
+    for name in modifiers:
+        if name == "windash":
+            current = [variant for item in current for variant in _windash(item)]
+        elif name in _ENCODINGS:
+            encoding = _ENCODINGS[name]
+        elif name in {"base64", "base64offset"}:
+            encoded: list[object] = []
+            for item in current:
+                text = item.text if isinstance(item, _Literal) else _plain(item)
+                data = text.encode(encoding)
+                if name == "base64":
+                    encoded.append(_Literal(base64.b64encode(data).decode("ascii")))
+                else:
+                    encoded.extend(_Literal(part) for part in _base64_offsets(data))
+            current = encoded
+        if len(current) > _MAX_VALUES:
+            raise RuleError("value expands to too many alternatives")
+    return list(dict.fromkeys(current))
+
+
+def _plain(value: object) -> str:
+    """A value with Sigma's escapes undone and its wildcards kept as written."""
+    text = str(value)
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and index + 1 < len(text) and text[index + 1] in "*?\\":
+            out.append(text[index + 1])
+            index += 2
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _windash(value: object) -> list[object]:
+    if isinstance(value, _Literal):
+        return [value]
+    text = str(value)
+    variants = [_SWITCH.sub(dash.replace("\\", "\\\\"), text) for dash in _WINDASH]
+    return list(dict.fromkeys(variants))
+
+
+def _base64_offsets(data: bytes) -> list[str]:
+    """The three base64 forms of data at each byte offset, trimmed to the stable middle.
+
+    Text embedded in a longer base64 string encodes differently depending on where it
+    starts, so all three alignments are searched for.
+    """
+    start = (0, 2, 3)
+    end = (None, -3, -2)
+    out: list[str] = []
+    for shift in range(3):
+        encoded = base64.b64encode(b" " * shift + data).decode("ascii")
+        part = encoded[start[shift] : end[(len(data) + shift) % 3]]
+        if part:
+            out.append(part)
+    return out
+
+
+def _sigma_pattern(value: str) -> tuple[str, str, bool]:
+    """Split a Sigma value into its literal text and a LIKE pattern.
+
+    * and ? are wildcards; a backslash before *, ? or another backslash escapes it. Any
+    other backslash, as in a Windows path, is a plain character.
+    """
+    literal: list[str] = []
+    pattern: list[str] = []
+    wild = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == "\\" and index + 1 < len(value) and value[index + 1] in "*?\\":
+            literal.append(value[index + 1])
+            pattern.append(_escape_like(value[index + 1]))
+            index += 2
+            continue
+        if char == "*":
+            pattern.append("%")
+            wild = True
+        elif char == "?":
+            pattern.append("_")
+            wild = True
+        else:
+            pattern.append(_escape_like(char))
+        literal.append(char)
+        index += 1
+    return "".join(literal), "".join(pattern), wild
+
+
+def _escape_like(char: str) -> str:
+    return "\\" + char if char in "\\%_" else char
+
+
+def _predicate(column: str, match: str, value: object, modifiers: list[str]) -> tuple[str, list[Any]]:
+    if value is None:
+        if match != "equals":
+            raise RuleError(f"null cannot be used with {match}")
+        return f"({column} IS NULL OR CAST({column} AS VARCHAR) = '')", []
     if match == "re":
-        pattern = str(value)
-        if not pattern.startswith("(?i)"):
-            pattern = "(?i)" + pattern
-        _compile_regex(pattern)
-        return f"regexp_matches(coalesce({column}, ''), ?)", [pattern]
+        if isinstance(value, _Literal):
+            raise RuleError("re cannot follow an encoding modifier")
+        return _regex_predicate(column, str(value), modifiers)
     if match == "cidr":
         # A malformed address does not match and does not fail the query, and the match
         # needs no DuckDB extension download.
@@ -311,22 +631,42 @@ def _predicate(column: str, match: str, value: object) -> tuple[str, list[Any]]:
         if column in INT_COLUMNS:
             return f"{column} {op} ?", [number]
         return f"try_cast({column} AS DOUBLE) {op} ?", [number]
-    if match in {"contains", "startswith", "endswith"}:
-        return f"coalesce({column}, '') ILIKE ? ESCAPE '\\'", [_like(str(value), match)]
-    if column in INT_COLUMNS:
-        return f"{column} = ?", [_number(value)]
-    return f"lower(coalesce({column}, '')) = lower(?)", [str(value)]
+    if isinstance(value, _Literal):
+        literal, pattern, wild = value.text, "".join(_escape_like(c) for c in value.text), False
+    else:
+        literal, pattern, wild = _sigma_pattern(str(value))
+    if column in INT_COLUMNS and match == "equals" and not wild:
+        return f"{column} = ?", [_number(literal)]
+    text = f"coalesce(CAST({column} AS VARCHAR), '')" if column in INT_COLUMNS else f"coalesce({column}, '')"
+    like = "LIKE" if "cased" in modifiers else "ILIKE"
+    if match == "equals" and not wild:
+        if "cased" in modifiers:
+            return f"{text} = ?", [literal]
+        return f"lower({text}) = lower(?)", [literal]
+    if match == "contains":
+        pattern = f"%{pattern}%"
+    elif match == "startswith":
+        pattern = f"{pattern}%"
+    elif match == "endswith":
+        pattern = f"%{pattern}"
+    return f"{text} {like} ? ESCAPE '\\'", [pattern]
 
 
-def _like(value: str, mode: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    if mode == "contains":
-        return f"%{escaped}%"
-    if mode == "startswith":
-        return f"{escaped}%"
-    if mode == "endswith":
-        return f"%{escaped}"
-    return escaped
+def _regex_predicate(column: str, pattern: str, modifiers: list[str]) -> tuple[str, list[Any]]:
+    if _RE2_UNSUPPORTED.search(pattern):
+        raise RuleError("regex uses lookaround or a backreference, which is not supported")
+    flags = "i"
+    if "m" in modifiers:
+        flags += "m"
+    if "s" in modifiers:
+        flags += "s"
+    if not pattern.startswith("(?i)"):
+        pattern = f"(?{flags})" + pattern
+    elif flags != "i":
+        pattern = f"(?{flags})" + pattern[4:]
+    _compile_regex(pattern)
+    text = f"CAST({column} AS VARCHAR)" if column in INT_COLUMNS else column
+    return f"regexp_matches(coalesce({text}, ''), ?)", [pattern]
 
 
 def _number(value: object) -> float:
@@ -457,25 +797,55 @@ def _expand(pattern: str, names: list[str]) -> list[str]:
     return []
 
 
-def _emit(node: object, fragments: dict[str, tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
+def _emit(node: object, fragments: dict[str, _Fragment]) -> _Fragment:
     if isinstance(node, _Name):
-        sql, params = fragments[node.name]
-        return f"({sql})", list(params)
+        item = fragments[node.name]
+        return _Fragment(f"({item.sql})", list(item.params), item.outcomes)
     if isinstance(node, _Not):
-        sql, params = _emit(node.item, fragments)
-        return f"NOT ({sql})", params
+        inner = _emit(node.item, fragments)
+        return _Fragment(f"NOT ({inner.sql})", inner.params, frozenset(_kleene_not(v) for v in inner.outcomes))
     if isinstance(node, _And):
-        return _join(" AND ", node.items, fragments)
+        return _all_of([_emit(item, fragments) for item in node.items])
     if isinstance(node, _Or):
-        return _join(" OR ", node.items, fragments)
+        return _any_of([_emit(item, fragments) for item in node.items])
     raise RuleError("bad condition tree")
 
 
-def _join(op: str, items: list[object], fragments: dict[str, tuple[str, list[Any]]]) -> tuple[str, list[Any]]:
-    parts: list[str] = []
+def _all_of(items: list[_Fragment]) -> _Fragment:
+    return _combine(" AND ", items, _kleene_and)
+
+
+def _any_of(items: list[_Fragment]) -> _Fragment:
+    return _combine(" OR ", items, _kleene_or)
+
+
+def _combine(op: str, items: list[_Fragment], rule: Any) -> _Fragment:
+    if len(items) == 1:
+        return items[0]
     params: list[Any] = []
+    outcomes = items[0].outcomes
     for item in items:
-        sql, bound = _emit(item, fragments)
-        parts.append(sql)
-        params.extend(bound)
-    return "(" + op.join(parts) + ")", params
+        params.extend(item.params)
+    for item in items[1:]:
+        outcomes = frozenset(rule(a, b) for a in outcomes for b in item.outcomes)
+    return _Fragment("(" + op.join(f"({item.sql})" for item in items) + ")", params, outcomes)
+
+
+def _kleene_not(value: str) -> str:
+    return {_T: _F, _F: _T}.get(value, _N)
+
+
+def _kleene_and(left: str, right: str) -> str:
+    if _F in (left, right):
+        return _F
+    if _N in (left, right):
+        return _N
+    return _T
+
+
+def _kleene_or(left: str, right: str) -> str:
+    if _T in (left, right):
+        return _T
+    if _N in (left, right):
+        return _N
+    return _F

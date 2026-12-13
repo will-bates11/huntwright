@@ -155,7 +155,7 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
         if isinstance(value, str):
             red = redact_text(value)
             prints.extend(red.fingerprints)
-            return clip(red.text, 200)
+            return clip(red.text, 400)
         if isinstance(value, list):
             return [walk(item) for item in value[:20]]
         if isinstance(value, dict):
@@ -164,6 +164,12 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
 
     cleaned = walk(obj)
     encoded = json.dumps(cleaned, separators=(",", ":"), default=str)
+    if isinstance(cleaned, dict):
+        # Drop whole fields rather than cut the text, so the column stays valid JSON that
+        # rules can read fields from.
+        while len(encoded) > 4000 and cleaned:
+            cleaned.popitem()
+            encoded = json.dumps(cleaned, separators=(",", ":"), default=str)
     return clip(encoded, 4000) or "{}", prints
 
 

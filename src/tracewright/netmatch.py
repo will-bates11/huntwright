@@ -21,6 +21,10 @@ _IPV4 = rf"({_OCTET}\.){{3}}{_OCTET}"
 _MAPPED_LOW = 0xFFFF_0000_0000
 _MAPPED_HIGH = 0xFFFF_FFFF_FFFF
 
+# DuckDB expands a macro argument at every place the body uses it, so nested macros grow
+# multiplicatively and a query naming the parser a few times took seconds just to plan.
+# list_transform([value], lambda x: ...)[1] binds a value once, like a "let", which keeps
+# each macro's expansion linear in its input.
 MACROS = (
     f"""
     CREATE OR REPLACE TEMP MACRO tw_ipv4_int(s) AS
@@ -34,44 +38,40 @@ MACROS = (
     # Lower case, drop a zone id, and turn a dotted IPv4 tail into two hex groups.
     f"""
     CREATE OR REPLACE TEMP MACRO tw_ipv6_hex(v) AS
-    CASE WHEN regexp_full_match(v, '.*:{_IPV4}') THEN
-        regexp_extract(v, '^(.*:)', 1)
-        || printf('%x:%x',
-            tw_ipv4_int(regexp_extract(v, '([^:]*)$', 1)) // 65536,
-            tw_ipv4_int(regexp_extract(v, '([^:]*)$', 1)) % 65536)
-    ELSE v END
+    list_transform([v], lambda hx: CASE WHEN regexp_full_match(hx, '.*:{_IPV4}') THEN
+        regexp_extract(hx, '^(.*:)', 1)
+        || list_transform([tw_ipv4_int(regexp_extract(hx, '([^:]*)$', 1))],
+            lambda n4: printf('%x:%x', n4 // 65536, n4 % 65536))[1]
+    ELSE hx END)[1]
     """,
     """
     CREATE OR REPLACE TEMP MACRO tw_ipv6_split(head, tail) AS
-    CASE WHEN head = '' THEN []::VARCHAR[] ELSE string_split(head, ':') END
-    || ['0' for x in range(
-        8
-        - len(CASE WHEN head = '' THEN []::VARCHAR[] ELSE string_split(head, ':') END)
-        - len(CASE WHEN tail = '' THEN []::VARCHAR[] ELSE string_split(tail, ':') END))]
-    || CASE WHEN tail = '' THEN []::VARCHAR[] ELSE string_split(tail, ':') END
+    list_transform([[
+        CASE WHEN head = '' THEN []::VARCHAR[] ELSE string_split(head, ':') END,
+        CASE WHEN tail = '' THEN []::VARCHAR[] ELSE string_split(tail, ':') END
+    ]], lambda sp: sp[1] || ['0' for x in range(8 - len(sp[1]) - len(sp[2]))] || sp[2])[1]
     """,
     # "::" must stand for at least one group, so a compressed form has at most 7 written.
     """
     CREATE OR REPLACE TEMP MACRO tw_ipv6_groups(h) AS
-    CASE
-        WHEN NOT regexp_full_match(h, '[0-9a-f:]{2,39}') THEN NULL
-        WHEN contains(h, ':::') OR h LIKE '%::%::%' THEN NULL
-        WHEN contains(h, '::') THEN
-            CASE WHEN len(regexp_extract_all(h, '[0-9a-f]+')) <= 7
-                AND len(tw_ipv6_split(string_split(h, '::')[1], string_split(h, '::')[2])) = 8
-                THEN tw_ipv6_split(string_split(h, '::')[1], string_split(h, '::')[2])
-            END
-        ELSE string_split(h, ':')
-    END
+    list_transform([h], lambda gh: CASE
+        WHEN NOT regexp_full_match(gh, '[0-9a-f:]{2,39}') THEN NULL
+        WHEN contains(gh, ':::') OR gh LIKE '%::%::%' THEN NULL
+        WHEN contains(gh, '::') THEN
+            list_transform([tw_ipv6_split(string_split(gh, '::')[1], string_split(gh, '::')[2])],
+                lambda gs: CASE WHEN len(regexp_extract_all(gh, '[0-9a-f]+')) <= 7 AND len(gs) = 8
+                    THEN gs END)[1]
+        ELSE string_split(gh, ':')
+    END)[1]
     """,
     """
     CREATE OR REPLACE TEMP MACRO tw_ipv6_value(g) AS
-    CASE WHEN len(g) = 8
-        AND list_bool_and(list_transform(g, lambda x: regexp_full_match(x, '[0-9a-f]{1,4}')))
+    list_transform([g], lambda gv: CASE WHEN len(gv) = 8
+        AND list_bool_and(list_transform(gv, lambda x: regexp_full_match(x, '[0-9a-f]{1,4}')))
     THEN list_reduce(
-        list_transform(g, lambda x, i: try_cast('0x' || x AS UHUGEINT) << (16 * (8 - i))::UHUGEINT),
+        list_transform(gv, lambda x, i: try_cast('0x' || x AS UHUGEINT) << (16 * (8 - i))::UHUGEINT),
         lambda a, b: a | b)
-    END
+    END)[1]
     """,
     """
     CREATE OR REPLACE TEMP MACRO tw_ipv6_int(s) AS
@@ -81,7 +81,8 @@ MACROS = (
     """,
     f"""
     CREATE OR REPLACE TEMP MACRO tw_ipv4_unmap(v6) AS
-    CASE WHEN v6 BETWEEN {_MAPPED_LOW} AND {_MAPPED_HIGH} THEN (v6 - {_MAPPED_LOW})::UBIGINT END
+    list_transform([v6], lambda um: CASE WHEN um BETWEEN {_MAPPED_LOW} AND {_MAPPED_HIGH}
+        THEN (um - {_MAPPED_LOW})::UBIGINT END)[1]
     """,
     """
     CREATE OR REPLACE TEMP MACRO tw_ipv4_value(s) AS
@@ -93,6 +94,44 @@ MACROS = (
 def register(con: duckdb.DuckDBPyConnection) -> None:
     for macro in MACROS:
         con.execute(macro)
+
+
+MAX_NETWORKS = 1024
+
+
+def networks_predicate(column: str, cidrs: list[str]) -> str:
+    """SQL that is true when column holds an address inside any of cidrs, false otherwise.
+
+    The address is parsed once per row and then compared with every range. Writing one
+    network_predicate per network repeats the whole parse in the expression for each
+    network, and rules that list dozens of private ranges under "not" grew large enough
+    to exhaust memory. A missing or malformed address is false, as in network_predicate.
+    """
+    if not cidrs:
+        raise ValueError("no networks")
+    if len(cidrs) > MAX_NETWORKS:
+        raise ValueError(f"more than {MAX_NETWORKS} networks")
+    v4: list[tuple[int, int]] = []
+    v6: list[tuple[int, int]] = []
+    for cidr in cidrs:
+        network = ipaddress.ip_network(cidr, strict=False)
+        bounds = (int(network.network_address), int(network.broadcast_address))
+        (v4 if network.version == 4 else v6).append(bounds)
+    parts: list[str] = []
+    if v4:
+        ranges = ", ".join(f"[{low}, {high}]" for low, high in sorted(set(v4)))
+        parts.append(
+            f"list_transform([tw_ipv4_value({column})], lambda v: "
+            f"list_bool_or(list_transform([{ranges}]::UBIGINT[][], "
+            f"lambda r: v BETWEEN r[1] AND r[2])))[1]"
+        )
+    if v6:
+        ranges = ", ".join(f"[CAST('{low}' AS UHUGEINT), CAST('{high}' AS UHUGEINT)]" for low, high in sorted(set(v6)))
+        parts.append(
+            f"list_transform([tw_ipv6_int({column})], lambda v: "
+            f"list_bool_or(list_transform([{ranges}], lambda r: v BETWEEN r[1] AND r[2])))[1]"
+        )
+    return "coalesce(" + " OR ".join(f"coalesce({part}, false)" for part in parts) + ", false)"
 
 
 def network_predicate(column: str, cidr: str) -> str:
