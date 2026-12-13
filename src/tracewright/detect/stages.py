@@ -1,0 +1,197 @@
+"""One list of attack stages for AWS, Okta and Google Workspace events, and one key per person.
+
+The Microsoft markers in native.py match free-text display names. The sources here name
+each operation exactly, so stages are an exact list of operation names. Only operations
+that succeeded count, except recon, because a denied listing is still an attempt to map
+the estate.
+
+Stages: recon, credential, priv_esc, persistence, defense_evasion, execution, collection.
+"""
+
+from __future__ import annotations
+
+PLATFORM_SOURCES = "('aws', 'okta', 'google_workspace')"
+
+
+def _names(values: tuple[str, ...]) -> str:
+    for value in values:
+        if "'" in value:
+            raise ValueError(f"operation name {value!r} must not contain a quote")
+    return "(" + ", ".join(f"'{value}'" for value in values) + ")"
+
+
+# AWS operations. Enumeration of identity, organization and secret inventory is recon;
+# ordinary Describe calls on compute are not, because every engineer and pipeline makes them.
+AWS_RECON_SERVICES = ("iam", "organizations", "sso", "identitystore", "access-analyzer")
+AWS_RECON = (
+    "GetCallerIdentity",
+    "GetAccountAuthorizationDetails",
+    "ListSecrets",
+    "DescribeParameters",
+    "ListFoundationModels",
+    "GetFoundationModelAvailability",
+)
+AWS_CREDENTIAL = (
+    "GetSecretValue",
+    "BatchGetSecretValue",
+    "GetParameter",
+    "GetParameters",
+    "GetParametersByPath",
+    "GetPasswordData",
+    "GetFederationToken",
+)
+AWS_PRIV_ESC = (
+    "AttachUserPolicy",
+    "AttachRolePolicy",
+    "AttachGroupPolicy",
+    "CreatePolicyVersion",
+    "SetDefaultPolicyVersion",
+    "AddUserToGroup",
+    "UpdateAssumeRolePolicy",
+    "PutUserPermissionsBoundary",
+    "DeleteUserPermissionsBoundary",
+    "DeleteRolePermissionsBoundary",
+)
+# Inline policy writes are routine for pipelines; they count only when the policy grants
+# every action on every resource (extra.grantsAllActions, set at ingest).
+AWS_INLINE_POLICY = ("PutUserPolicy", "PutRolePolicy", "PutGroupPolicy", "CreatePolicy")
+AWS_PERSISTENCE = (
+    "CreateUser",
+    "CreateAccessKey",
+    "CreateLoginProfile",
+    "UpdateLoginProfile",
+    "CreateServiceSpecificCredential",
+    "UploadSSHPublicKey",
+    "CreateSAMLProvider",
+    "CreateOpenIDConnectProvider",
+    "UpdateSAMLProvider",
+    "EnableMFADevice",
+)
+AWS_DEFENSE_EVASION = (
+    "StopLogging",
+    "DeleteTrail",
+    "UpdateTrail",
+    "PutEventSelectors",
+    "DeleteDetector",
+    "UpdateDetector",
+    "DisassociateFromMasterAccount",
+    "DisassociateFromAdministratorAccount",
+    "DeleteFlowLogs",
+    "DisableKey",
+    "ScheduleKeyDeletion",
+    "StopConfigurationRecorder",
+    "DeleteConfigurationRecorder",
+    "DeactivateMFADevice",
+    "DeleteVirtualMFADevice",
+    "DeleteLogGroup",
+    "PutBucketLogging",
+)
+AWS_EXECUTION = ("SendCommand", "StartSession", "InvokeFunction", "RunInstances")
+AWS_COLLECTION = ("GetObject", "CopyObject", "Scan", "ExportTableToPointInTime", "CreateSnapshot", "CopySnapshot")
+
+OKTA_RECON = ("user.session.access_admin_app",)
+OKTA_PRIV_ESC = (
+    "user.account.privilege.grant",
+    "group.privilege.grant",
+    "iam.resourceset.bindings.add",
+    "iam.role.create",
+)
+OKTA_PERSISTENCE = (
+    "system.api_token.create",
+    "application.lifecycle.create",
+    "application.lifecycle.activate",
+    "app.oauth2.as.consent.grant",
+    "system.idp.lifecycle.create",
+    "system.idp.lifecycle.activate",
+    "user.mfa.factor.reset_all",
+    "user.mfa.factor.activate",
+    "user.account.reset_password",
+)
+OKTA_DEFENSE_EVASION = (
+    "policy.lifecycle.deactivate",
+    "policy.lifecycle.delete",
+    "policy.rule.deactivate",
+    "policy.rule.delete",
+    "zone.deactivate",
+    "zone.delete",
+    "system.log_stream.lifecycle.deactivate",
+    "system.log_stream.lifecycle.delete",
+    "user.mfa.factor.deactivate",
+)
+
+GWS_PRIV_ESC = (
+    "ASSIGN_ROLE",
+    "GRANT_ADMIN_PRIVILEGE",
+    "CREATE_ROLE",
+    "ADD_PRIVILEGE",
+    "GRANT_DELEGATED_ADMIN_PRIVILEGES",
+)
+GWS_PERSISTENCE = (
+    "AUTHORIZE_API_CLIENT_ACCESS",
+    "CREATE_USER",
+    "ADD_TO_TRUSTED_OAUTH2_APPS",
+    "CREATE_APPLICATION_SETTING",
+    "ADD_RECOVERY_EMAIL",
+    "CHANGE_RECOVERY_EMAIL",
+)
+GWS_DEFENSE_EVASION = (
+    "ENFORCE_STRONG_AUTHENTICATION",
+    "CHANGE_ALLOWED_TWO_STEP_VERIFICATION",
+    "CHANGE_TWO_STEP_VERIFICATION_ENROLLMENT_PERIOD_DURATION",
+    "TOGGLE_ALLOW_ADMIN_PASSWORD_RESET",
+    "REMOVE_FROM_BLOCKED_OAUTH2_APPS",
+)
+GWS_COLLECTION = ("download", "TAKEOUT_DATA_EXPORT", "EMAIL_LOG_SEARCH")
+
+SENSITIVE_STAGES = "('credential', 'priv_esc', 'persistence', 'defense_evasion')"
+
+_OK = "event_outcome = 'success'"
+_ACTION = "coalesce(event_action, '')"
+_SERVICE = "lower(split_part(coalesce(cloud_service, ''), '.', 1))"
+
+# CASE branches for the three sources. native.py puts them ahead of the Microsoft markers,
+# which match words such as "secret" or "password" anywhere in an action name.
+PLATFORM_STAGE_BRANCHES = f"""
+  WHEN log_product = 'aws' AND {_OK} AND {_ACTION} IN {_names(AWS_DEFENSE_EVASION)} THEN 'defense_evasion'
+  WHEN log_product = 'aws' AND {_OK} AND ({_ACTION} IN {_names(AWS_PRIV_ESC)}
+       OR ({_ACTION} IN {_names(AWS_INLINE_POLICY)}
+           AND coalesce(json_extract_string(extra, '$.grantsAllActions'), '') = 'true')) THEN 'priv_esc'
+  WHEN log_product = 'aws' AND {_OK} AND {_ACTION} IN {_names(AWS_PERSISTENCE)} THEN 'persistence'
+  WHEN log_product = 'aws' AND {_OK} AND {_ACTION} IN {_names(AWS_CREDENTIAL)} THEN 'credential'
+  WHEN log_product = 'aws' AND {_OK} AND {_ACTION} IN {_names(AWS_EXECUTION)} THEN 'execution'
+  WHEN log_product = 'aws' AND {_OK} AND {_ACTION} IN {_names(AWS_COLLECTION)} THEN 'collection'
+  WHEN log_product = 'aws' AND ({_ACTION} IN {_names(AWS_RECON)}
+       OR ({_SERVICE} IN {_names(AWS_RECON_SERVICES)}
+           AND regexp_matches({_ACTION}, '^(List|Get|Describe|Search)'))) THEN 'recon'
+  WHEN log_product = 'okta' AND {_OK} AND {_ACTION} IN {_names(OKTA_DEFENSE_EVASION)} THEN 'defense_evasion'
+  WHEN log_product = 'okta' AND {_OK} AND {_ACTION} IN {_names(OKTA_PRIV_ESC)} THEN 'priv_esc'
+  WHEN log_product = 'okta' AND {_OK} AND {_ACTION} IN {_names(OKTA_PERSISTENCE)} THEN 'persistence'
+  WHEN log_product = 'okta' AND {_ACTION} IN {_names(OKTA_RECON)} THEN 'recon'
+  WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_DEFENSE_EVASION)} THEN 'defense_evasion'
+  WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_PRIV_ESC)} THEN 'priv_esc'
+  WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_PERSISTENCE)} THEN 'persistence'
+  WHEN log_product = 'google_workspace' AND {_OK} AND {_ACTION} IN {_names(GWS_COLLECTION)} THEN 'collection'
+  WHEN log_product IN {PLATFORM_SOURCES} THEN NULL
+"""
+
+# One key per person or workload across sources. An AWS SSO session is named after the
+# person's mail address, so it joins their Okta and Workspace activity. Any other assumed
+# role session collapses to its role, because pipelines and instances get a new session
+# name for every run.
+PERSON_KEY = """
+CASE
+  WHEN nullif(user_name, '') IS NULL THEN NULL
+  WHEN log_product = 'aws' AND position('/' IN user_name) > 0 AND split_part(user_name, '/', 2) LIKE '%@%'
+    THEN lower(split_part(user_name, '/', 2))
+  WHEN log_product = 'aws' AND position('/' IN user_name) > 0 THEN lower(split_part(user_name, '/', 1))
+  ELSE lower(user_name)
+END
+"""
+
+# The network an address belongs to: IPv4 /24, or the first four groups of IPv6.
+NETWORK_KEY = """
+CASE
+  WHEN source_ip LIKE '%:%' THEN array_to_string(list_slice(string_split(source_ip, ':'), 1, 4), ':')
+  ELSE array_to_string(list_slice(string_split(source_ip, '.'), 1, 3), '.')
+END
+"""

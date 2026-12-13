@@ -25,7 +25,7 @@ Volume analytics group rows into sessions per entity: a session ends when the en
 
 | Id | What it reports | Default threshold |
 | --- | --- | --- |
-| TW-CADENCE-001 | One source address produces web, identity, or cloud events at machine speed. DNS, heartbeat, metrics, syslog, and flow are excluded. | At least 12 distinct timestamps in one minute, span 5 to 60 seconds, median gap at most 1.2 seconds. Tagged T1595 (active scanning), not valid accounts. |
+| TW-CADENCE-001 | One source address produces web, identity, or cloud events at machine speed. DNS, heartbeat, metrics, syslog, and flow are excluded, as are AWS, Okta and Google Workspace events from a network vouched for their identity (see below). | At least 12 distinct timestamps in one minute, span 5 to 60 seconds, median gap at most 1.2 seconds. Tagged T1595 (active scanning), not valid accounts. |
 | TW-SPRAY-001 | Many web requests to a login, sign-in, or oauth path from one address | At least 30 requests in a session (gap 10 minutes) spanning at most 10 minutes |
 | TW-SPRAY-002 | Many failed authentications from one address in a short burst. Titled brute force (T1110.001) when every failure is for one account, password spray otherwise. | At least 20 failures in a session (gap 15 minutes) spanning at most 60 minutes |
 | TW-SPRAY-003 | Failed sign-ins from one address spread across several accounts | At least 25 failures and 3 accounts in a session (gap 2 hours) |
@@ -36,9 +36,9 @@ Volume analytics group rows into sessions per entity: a session ends when the en
 | TW-GRAPH-002 | Read-only Graph enumeration of directory objects by one identity and address. Medium when the address had successful sign-ins on 2 or more earlier days (often an admin export from the office), high otherwise. | At least 100 GET calls across 4 object types (users, groups, devices, service principals, applications, roles, and similar), or 200 across 2 types, in a session (gap 10 minutes). Also 50 across 2 types when the identity used Graph on an earlier day of the case but never read the directory, and the address is not established. |
 | TW-VAULT-001 | Key Vault secret list or get from one address | At least 2 in a session (gap 30 minutes) |
 | TW-STORAGE-001 | Storage list, blob read, or delegation-key operations from one address | At least 4 in a session (gap 60 minutes) |
-| TW-CRED-001 | Secret, credential, password, or Key Vault style reads by one user or address | At least 8 in a session (gap 15 minutes) |
-| TW-CRED-002 | One secret fingerprint seen from two or more addresses | In a session (gap 6 hours) |
-| TW-CHAIN-001 | One entity moves through foothold, credential access, and privilege change, or a shorter prefix of that order | Stages within 45 minutes of each other |
+| TW-CRED-001 | Secret, credential, password, or Key Vault style reads by one user or address. AWS, Okta and Google Workspace reads from a vouched network are left out. | At least 8 in a session (gap 15 minutes) |
+| TW-CRED-002 | One secret fingerprint seen from two or more networks. Addresses in one IPv4 /24 or the first four groups of an IPv6 address as written count as one network, so a service behind a load balancer or NAT pool is not reported. | In a session (gap 6 hours) |
+| TW-CHAIN-001 | One entity moves through foothold, credential access, and privilege change, or a shorter prefix of that order; or through discovery or credential access and then persistence or defence evasion. AWS, Okta and Google Workspace events are keyed by person (see below), so one chain can span the three, and need at least one event from a network not vouched for that person. The alert names that address. | Stages within 45 minutes of each other |
 | TW-FOOTHOLD-001 | An address with login or suspicious web requests is later tied to a privileged cloud change, on that address or via a user who signed in from it | Privilege change within 12 hours |
 | TW-SPN-001 | A successful service-principal sign-in from an address that also made a web request | Sign-in starts within 6 hours after that address's web activity |
 | TW-GRAPH-001 | Graph POST, PATCH, PUT, or DELETE against directory roles, role management, oauth grants, app role assignments, or addPassword | Any matching call |
@@ -60,6 +60,10 @@ Volume analytics group rows into sessions per entity: a session ends when the en
 | TW-AWS-002 | `CreateAccessKey` for an IAM user other than the caller. An assumed role's session name and a mail domain are stripped before the names are compared, so people making their own keys are not reported. Medium. | One call |
 | TW-AWS-003 | A successful IAM policy write (`CreatePolicy`, `CreatePolicyVersion`, `PutUserPolicy`, `PutRolePolicy`, `PutGroupPolicy`) whose document allows every action on every resource. High. | One call |
 | TW-AWS-004 | One principal denied `AssumeRole` repeatedly, as role enumeration does. Medium. | At least 4 denials in 10 minutes |
+| TW-AGENT-001 | A session worked in agent turns: bursts of calls under 2 seconds apart, then a pause of 4 seconds or more while the model reads results. Per identity and address, from a network not vouched for the identity. Medium. | Session (gap 30 minutes) with 30 calls, 12 operations, 5 turns, 60% of gaps inside a turn, median pause 5 to 120 seconds |
+| TW-AGENT-002 | One identity worked from one address without a break, from a network not vouched for it. Medium. | 300 calls over 12 hours with no gap over 30 minutes |
+| TW-STAGE-001 | A privilege grant, new credential or account, weakened defence, or secret read on AWS, Okta or Google Workspace, made from a public network not vouched for the identity. High. | One change; grouped per identity and address in one hour |
+| TW-AI-001 | AWS Bedrock models invoked after the caller listed models, checked availability, or requested or accepted model access, as stolen keys used to resell model access do. High. | 1 access call and 10 invocations in a session (gap 60 minutes), or 50 invocations from a network not vouched for the identity |
 | TW-VENDOR-001 | A source row already marked as an alert. Rows with a rule name, and high or critical rows, stay individual (repeats inside 15 minutes group together). Untitled medium rows roll up to one info summary per dataset per day. | See the severity split |
 
 Entra sign-in interrupts (result codes 50074, 50076, 50079, 50140, 50072, 50097, 50125, 50158, 50199, and 500121) ask for MFA or another step. They are not wrong passwords and are not counted as failures by the spray analytics.
@@ -68,9 +72,17 @@ Windows logon events 4624, 4625, 4768, 4771, and 4776 are stored as authenticati
 
 Shipped rules for AWS CloudTrail cover CloudTrail stopped or deleted (high), an MFA device deactivated or deleted, a KMS key disabled or scheduled for deletion, and any activity by the root account. Shipped rules for Okta cover an API token created, MFA factors removed or reset, and an identity provider created or activated (high). Okta ThreatInsight detections (`security.threat.*`) are stored as vendor alerts and reported by TW-VENDOR-001. The generic authentication analytics (TW-SPRAY-002 to 005, TW-CRED-002) also read sign-ins from these sources.
 
+### Stages and vouched networks on AWS, Okta and Google Workspace
+
+These sources name each operation exactly, so their attack stages come from a fixed list in `src/tracewright/detect/stages.py`: discovery (IAM, Organizations and SSO listings, `GetCallerIdentity`, secret and parameter listings, Bedrock model listings, the Okta admin console), credential access (secret, parameter and password reads), privilege change (policy attachments, inline policies that allow everything, trust policy changes, Okta and Workspace admin role grants), persistence (new users, keys, login profiles, identity providers, Okta API tokens and apps, factor resets, Workspace domain-wide delegation), defence evasion (logging, GuardDuty, Config, KMS and MFA changes, Okta policy and zone changes, Workspace 2-step verification changes), execution (SSM commands, Lambda invocation, new instances), and collection (S3 object reads, DynamoDB scans, snapshots, Drive downloads and Takeout). Only successful calls count, except discovery. The Microsoft markers do not apply to these sources.
+
+The person key is the lower-cased user name. An AWS SSO session is named after the person's mail address, which joins it to their Okta and Workspace activity. Other assumed-role sessions collapse to the role, because pipelines and instances get a new session name for every run.
+
+A network (an IPv4 /24, or the first four groups of an IPv6 address as written) is vouched for an identity when the identity signed in to the identity provider from it (Okta `user.session.start`, Workspace `login_success`, or an Entra interactive sign-in, all successful), or used it on 3 or more distinct days in the case. A single sign-on hop into an app does not vouch: a stolen session makes those without a password.
+
 Privileged cloud changes include directory role assignment, Azure `roleAssignments/write`, VM run command, Global Administrator and the other privileged directory roles listed in the Entra rule, and Graph directory-role URLs.
 
-Cadence and TW-SPRAY-001 to 004 read the `events` table. The other analytics read `events_deduped`.
+TW-SPRAY-001 to 004 read the `events` table. The other analytics, cadence included, read `events_deduped`; cadence counts distinct timestamps, so copies of one request from two exports count once either way.
 
 ## Tuning
 

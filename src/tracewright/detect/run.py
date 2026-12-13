@@ -12,6 +12,7 @@ from pathlib import Path
 from tracewright.correlate import build_chains, chain_rows
 from tracewright.detect.native import (
     admin_policy_sql,
+    agent_paced_sql,
     alternating_address_sql,
     app_new_address_sql,
     assume_role_denied_sql,
@@ -41,6 +42,7 @@ from tracewright.detect.native import (
     mailbox_sweep_sql,
     make_alert_id,
     mfa_fatigue_sql,
+    model_abuse_sql,
     okta_session_addresses_sql,
     owner_added_sql,
     root_console_without_mfa_sql,
@@ -49,8 +51,10 @@ from tracewright.detect.native import (
     slow_spray_sql,
     source_anchor_sql,
     storage_read_sql,
+    tireless_session_sql,
     token_reuse_sql,
     tool_user_agent_sql,
+    unvouched_change_sql,
     user_agent_rotation_sql,
     vendor_sql,
     web_spray_sql,
@@ -688,6 +692,38 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
             ["T1110"],
             "high",
         ),
+        (
+            agent_paced_sql(),
+            "TW-AGENT-001",
+            "Session worked in agent turns from an unfamiliar network",
+            ["execution", "discovery"],
+            ["T1059"],
+            "medium",
+        ),
+        (
+            tireless_session_sql(),
+            "TW-AGENT-002",
+            "Identity worked for 12 hours without a break from an unfamiliar network",
+            ["collection"],
+            ["T1078"],
+            "medium",
+        ),
+        (
+            unvouched_change_sql(),
+            "TW-STAGE-001",
+            "Sensitive change from a network the identity never used",
+            ["privilege-escalation", "persistence", "defense-evasion", "credential-access"],
+            ["T1078"],
+            "high",
+        ),
+        (
+            model_abuse_sql(),
+            "TW-AI-001",
+            "AI models invoked after checking or unlocking model access",
+            ["impact"],
+            ["T1496"],
+            "high",
+        ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
             # Deployment pipelines add federated credentials and create service principals as
@@ -827,10 +863,13 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
         )
     alerts.extend(_encoded_powershell(store))
     for row in store.execute(chain_sql()).fetchall():
-        entity, entity_type, _sess, sequence, t0, t1, classes = row
+        entity, entity_type, _sess, sequence, t0, t1, classes, new_ip = row
         if not interesting_sequence(str(sequence)):
             continue
         kind = str(entity_type) if entity_type in {"user", "ip", "host"} else "host"
+        named = {kind: str(entity)}
+        if new_ip and kind != "ip":
+            named["ip"] = str(new_ip)
         alerts.append(
             _alert(
                 analytic_id="TW-CHAIN-001",
@@ -841,7 +880,7 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                 description=f"Ordered activity classes for one entity: {sequence}.",
                 tactics=["execution"],
                 techniques=["T1059"],
-                entities=entities_for(**{kind: str(entity)}),
+                entities=entities_for(**named),
                 evidence_count=int(classes),
                 evidence_ids=[],
                 source="native",

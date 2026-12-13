@@ -12,6 +12,13 @@ import re
 import zlib
 from datetime import datetime
 
+from tracewright.detect.stages import (
+    NETWORK_KEY,
+    PERSON_KEY,
+    PLATFORM_SOURCES,
+    PLATFORM_STAGE_BRANCHES,
+    SENSITIVE_STAGES,
+)
 from tracewright.models import Entity, stable_id
 
 # Shared SQL fragments. Column names are fixed; values are not interpolated from logs.
@@ -84,6 +91,62 @@ END
 """
 
 
+# A person or workload: the stages.py key, else the account id (Graph logs carry only the
+# object id). Agent checks group by this and the source address.
+_IDENTITY = f"coalesce({PERSON_KEY}, lower(nullif(user_id, '')))"
+
+# Sign-ins that show the person was at that network: an interactive identity-provider
+# sign-in, not an SSO hop into an app (a stolen session makes those without a password).
+_IDP_SIGN_IN = """event_outcome = 'success' AND (
+    (log_product = 'okta' AND event_action = 'user.session.start')
+    OR (log_product = 'google_workspace' AND event_action = 'login_success')
+    OR (log_product = 'entra' AND lower(coalesce(event_dataset, '')) = 'signinlogs')
+)"""
+
+# An AWS, Okta or Google Workspace event from a network vouched for its identity. Speed and
+# volume checks leave these out: pipelines, scanners and coding agents on their usual
+# networks are fast by design. Other sources carry no vouching and stay in.
+_ROUTINE_PLATFORM = f"(log_product IN {PLATFORM_SOURCES} AND vouched)"
+
+# Days an identity must use a network before it counts as theirs without a sign-in.
+VOUCH_DAYS = 3
+
+
+def _vouched_ctes() -> str:
+    """CTEs ident (events with identity, network and stage), vouch_nets and scored.
+
+    A network is vouched for an identity when the identity signed in to the identity
+    provider from it, or used it on VOUCH_DAYS or more distinct days in the case. Agent
+    checks and platform chains need at least one event from a network that is not vouched,
+    which keeps coding agents, pipelines and scanners on their usual networks quiet. A
+    case shorter than VOUCH_DAYS vouches only by sign-in.
+    """
+    return f"""
+    ident AS (
+        SELECT *,
+            {PERSON_KEY} AS person,
+            {_IDENTITY} AS identity,
+            CASE WHEN nullif(source_ip, '') IS NULL THEN NULL ELSE {NETWORK_KEY} END AS net,
+            CASE {PLATFORM_STAGE_BRANCHES} ELSE {_CLASS} END AS class
+        FROM events_deduped
+        WHERE event_time IS NOT NULL
+    ),
+    vouch_nets AS (
+        SELECT identity, net FROM ident
+        WHERE identity IS NOT NULL AND net IS NOT NULL
+        GROUP BY 1, 2
+        HAVING count(DISTINCT CAST(event_time AS DATE)) >= {VOUCH_DAYS}
+        UNION
+        SELECT identity, net FROM ident
+        WHERE identity IS NOT NULL AND net IS NOT NULL AND {_IDP_SIGN_IN}
+    ),
+    scored AS (
+        SELECT e.*, v.identity IS NOT NULL AS vouched
+        FROM ident e
+        LEFT JOIN vouch_nets v ON v.identity = e.identity AND v.net = e.net
+    )"""
+
+
 def _sessions(
     *, entity: str, where: str, gap_minutes: int, select: str, having: str, table: str = "events", extra: str = ""
 ) -> str:
@@ -136,12 +199,14 @@ THRESHOLD_DEFAULTS: dict[str, int] = {
 
 def cadence_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CADENCE-001"]) -> str:
     return f"""
-    WITH base AS (
+    WITH {_vouched_ctes()},
+    base AS (
         SELECT source_ip AS entity, event_time
-        FROM events
+        FROM scored
         WHERE source_ip IS NOT NULL AND source_ip <> ''
           AND event_category IN ('web', 'authentication', 'iam', 'cloud')
           AND log_service NOT IN ('dns', 'heartbeat', 'metrics', 'syslog', 'flow')
+          AND NOT {_ROUTINE_PLATFORM}
     ),
     uniq AS (
         SELECT entity, event_time FROM base GROUP BY 1, 2
@@ -255,8 +320,8 @@ def auth_spray_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-002"]) -> str:
 def credential_burst_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CRED-001"]) -> str:
     return _sessions(
         entity="coalesce(nullif(user_name, ''), source_ip)",
-        table="events_deduped",
-        where=_CRED,
+        table=f"(WITH {_vouched_ctes()} SELECT * FROM scored) AS scored",
+        where=f"{_CRED} AND NOT {_ROUTINE_PLATFORM}",
         gap_minutes=15,
         extra=", source_ip, user_name",
         select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
@@ -266,15 +331,21 @@ def credential_burst_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CRED-001"]) -> st
 
 
 def token_reuse_sql() -> str:
+    """One secret seen from addresses in more than one network.
+
+    Addresses in one IPv4 /24, or sharing the first four IPv6 groups as written, are one
+    network: a service behind a load balancer or a NAT pool rotates through them with the
+    same token.
+    """
     return _sessions(
         entity="token_hash",
         table="events_deduped",
         where="token_hash IS NOT NULL AND token_hash <> '' AND source_ip IS NOT NULL AND source_ip <> ''",
         gap_minutes=360,
-        extra=", source_ip, user_name",
+        extra=f", source_ip, user_name, {NETWORK_KEY} AS net",
         select="""entity, count(DISTINCT source_ip) AS ips, min(event_time) AS t0, max(event_time) AS t1,
                any_value(user_name) AS user_name""",
-        having="count(DISTINCT source_ip) >= 2",
+        having="count(DISTINCT net) >= 2",
     )
 
 
@@ -384,24 +455,38 @@ def foothold_sql() -> str:
 
 
 def chain_sql() -> str:
+    """Ordered attack stages for one entity within a session (gap 45 minutes).
+
+    AWS, Okta and Google Workspace events are keyed by person or workload (an SSO
+    session joins the person's other accounts) and classed by the exact operation list in
+    stages.py. For those sources the session counts only when at least one of its events
+    came from a network the identity is not vouched for, so an administrator's routine
+    work from their usual address does not read as an attack. Other sources keep the
+    marker classes and are always eligible.
+    """
     return f"""
-    WITH marked AS (
+    WITH {_vouched_ctes()},
+    marked AS (
         SELECT
-            coalesce(nullif(user_name, ''), nullif(source_ip, ''), host_name) AS entity,
+            CASE WHEN e.log_product IN {PLATFORM_SOURCES} THEN e.person
+                 ELSE coalesce(nullif(e.user_name, ''), nullif(e.source_ip, ''), e.host_name) END AS entity,
             CASE
-                WHEN nullif(user_name, '') IS NOT NULL THEN 'user'
-                WHEN nullif(source_ip, '') IS NOT NULL THEN 'ip'
+                WHEN e.log_product IN {PLATFORM_SOURCES} AND e.person IS NOT NULL THEN 'user'
+                WHEN nullif(e.user_name, '') IS NOT NULL THEN 'user'
+                WHEN nullif(e.source_ip, '') IS NOT NULL THEN 'ip'
                 ELSE 'host'
             END AS entity_type,
-            event_time,
-            {_CLASS} AS class
-        FROM events_deduped
+            e.event_time,
+            e.class,
+            e.log_product NOT IN {PLATFORM_SOURCES} OR NOT e.vouched AS unvouched,
+            CASE WHEN e.log_product IN {PLATFORM_SOURCES} AND NOT e.vouched THEN nullif(e.source_ip, '') END AS new_ip
+        FROM scored e
     ),
     kept AS (
         SELECT * FROM marked WHERE entity IS NOT NULL AND class IS NOT NULL
     ),
     ordered AS (
-        SELECT entity, entity_type, event_time, class,
+        SELECT entity, entity_type, event_time, class, unvouched, new_ip,
                CASE
                    WHEN date_diff(
                        'minute',
@@ -414,12 +499,13 @@ def chain_sql() -> str:
         FROM kept
     ),
     sess AS (
-        SELECT entity, entity_type, event_time, class,
+        SELECT entity, entity_type, event_time, class, unvouched, new_ip,
                sum(new_session) OVER (PARTITION BY entity, entity_type ORDER BY event_time) AS sess_id
         FROM ordered
     ),
     firsts AS (
-        SELECT entity, entity_type, sess_id, class, min(event_time) AS t0, max(event_time) AS t1
+        SELECT entity, entity_type, sess_id, class, min(event_time) AS t0, max(event_time) AS t1,
+               bool_or(unvouched) AS unvouched, min(new_ip) AS new_ip
         FROM sess
         GROUP BY 1, 2, 3, 4
     )
@@ -427,10 +513,11 @@ def chain_sql() -> str:
            string_agg(class, '>' ORDER BY t0) AS seq,
            min(t0) AS t0,
            max(t1) AS t1,
-           count(*) AS classes
+           count(*) AS classes,
+           min(new_ip) AS new_ip
     FROM firsts
     GROUP BY 1, 2, 3
-    HAVING count(*) >= 2
+    HAVING count(*) >= 2 AND bool_or(unvouched)
     """
 
 
@@ -1509,6 +1596,12 @@ def interesting_sequence(sequence: str) -> bool:
         return True
     if "foothold" in parts and "credential" in parts and parts.index("foothold") < parts.index("credential"):
         return True
+    # Mapping the estate or taking secrets, then leaving a way back in or blinding the
+    # defenders: the shape of an intrusion on a cloud or identity control plane.
+    for first in ("recon", "credential"):
+        for then in ("persistence", "defense_evasion"):
+            if first in parts and then in parts and parts.index(first) < parts.index(then):
+                return True
     return False
 
 
@@ -1692,4 +1785,192 @@ def okta_session_addresses_sql() -> str:
         len(list_distinct(flatten(list(countries)))) AS countries
     FROM s
     GROUP BY lower(user_name), date_trunc('day', t0)
+    """
+
+
+# Gaps of this many seconds or more end an agent turn: the model is reading the last
+# results and planning. Calls inside a turn come well under two seconds apart.
+_TURN_GAP_S = 4.0
+_IN_TURN_S = 2.0
+
+
+def agent_paced_sql() -> str:
+    """A session worked in agent turns: bursts of calls, then a pause to think (T1059).
+
+    Per identity and address, sessions split on 30 idle minutes. It fires when a session has
+    at least 30 calls of 12 or more operations in 5 or more turns, at least 60% of the gaps
+    come inside a turn, and the median pause between turns is 5 to 120 seconds, from a
+    network the identity is not vouched for. A person clicking through a console rarely
+    makes most calls under two seconds apart; a pipeline does not pause to think. Agent
+    work on the person's own network (a coding agent at home) is left out.
+    """
+    return f"""
+    WITH {_vouched_ctes()},
+    base AS (
+        SELECT identity, source_ip, event_time, event_action, log_product, vouched, user_name
+        FROM scored
+        WHERE identity IS NOT NULL AND nullif(source_ip, '') IS NOT NULL
+          AND event_category IN ('cloud', 'iam', 'file', 'authentication', 'session')
+    ),
+    gaps AS (
+        SELECT *,
+            date_diff('millisecond', lag(event_time) OVER w, event_time) / 1000.0 AS gap_s
+        FROM base
+        WINDOW w AS (PARTITION BY identity, source_ip ORDER BY event_time)
+    ),
+    marked AS (
+        SELECT *, sum(CASE WHEN gap_s IS NULL OR gap_s > 1800 THEN 1 ELSE 0 END)
+               OVER (PARTITION BY identity, source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id
+        FROM gaps
+    ),
+    sessions AS (
+        SELECT identity, source_ip, sess_id,
+            count(*) AS n,
+            count(DISTINCT event_action) AS actions,
+            1 + count(*) FILTER (WHERE gap_s >= {_TURN_GAP_S} AND gap_s <= 1800) AS turns,
+            count(*) FILTER (WHERE gap_s < {_IN_TURN_S}) AS quick,
+            count(*) FILTER (WHERE gap_s IS NOT NULL AND gap_s <= 1800) AS gaps,
+            median(gap_s) FILTER (WHERE gap_s >= {_TURN_GAP_S} AND gap_s <= 1800) AS think_s,
+            bool_or(NOT vouched) AS unvouched,
+            min(event_time) AS t0, max(event_time) AS t1,
+            any_value(user_name) AS user_name,
+            string_agg(DISTINCT log_product, ', ' ORDER BY log_product) AS products
+        FROM marked
+        GROUP BY 1, 2, 3
+    )
+    SELECT identity || '|' || source_ip AS entity, n, t0, t1, identity AS user_name, source_ip, NULL AS host_name,
+        n || ' calls of ' || actions || ' operations in ' || turns || ' turns, median pause '
+        || round(think_s, 1) || ' s (' || products || ')' AS detail
+    FROM sessions
+    WHERE n >= 30 AND actions >= 12 AND turns >= 5
+      AND quick >= 0.6 * gaps
+      AND think_s BETWEEN 5 AND 120
+      AND unvouched
+    """
+
+
+def unvouched_change_sql() -> str:
+    """A sensitive change made from a network the identity never used before (T1078).
+
+    The change is a privilege grant, a new credential or account, a weakened defence, or a
+    secret read (the stages in stages.py, for AWS, Okta and Google Workspace). The network
+    must be public and not vouched for the identity: no identity-provider sign-in from it
+    and fewer than three days of use. Grouped per identity and address in one hour.
+    """
+    return f"""
+    WITH {_vouched_ctes()},
+    hits AS (
+        SELECT identity, source_ip, event_time, event_action, class, user_name
+        FROM scored
+        WHERE log_product IN {PLATFORM_SOURCES}
+          AND class IN {SENSITIVE_STAGES}
+          AND identity IS NOT NULL
+          AND nullif(source_ip, '') IS NOT NULL
+          AND regexp_matches(source_ip, '^[0-9a-fA-F:.]+$')
+          AND NOT regexp_matches(lower(source_ip), '{_PRIVATE_IP}')
+          AND NOT vouched
+    ),
+    lagged AS (
+        SELECT *, lag(event_time) OVER (PARTITION BY identity, source_ip ORDER BY event_time) AS prev_time
+        FROM hits
+    ),
+    marked AS (
+        SELECT *, sum(CASE WHEN prev_time IS NULL OR date_diff('minute', prev_time, event_time) > 60
+                           THEN 1 ELSE 0 END)
+               OVER (PARTITION BY identity, source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id
+        FROM lagged
+    )
+    SELECT identity || '|' || source_ip AS entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+        identity AS user_name, source_ip, NULL AS host_name,
+        string_agg(DISTINCT class, ', ' ORDER BY class) || ': '
+        || string_agg(DISTINCT event_action, ', ' ORDER BY event_action) AS detail
+    FROM marked
+    GROUP BY identity, source_ip, sess_id
+    """
+
+
+def tireless_session_sql() -> str:
+    """One identity worked from one address for 12 hours or more without a 30-minute break (T1078).
+
+    People stop; agents and scripts do not. Needs 300 calls, from a network not vouched for
+    the identity, so scheduled jobs on their usual network stay quiet.
+    """
+    return f"""
+    WITH {_vouched_ctes()},
+    base AS (
+        SELECT identity, source_ip, event_time, vouched
+        FROM scored
+        WHERE identity IS NOT NULL AND nullif(source_ip, '') IS NOT NULL
+          AND event_category IN ('cloud', 'iam', 'file', 'authentication', 'session')
+    ),
+    lagged AS (
+        SELECT *, lag(event_time) OVER (PARTITION BY identity, source_ip ORDER BY event_time) AS prev_time
+        FROM base
+    ),
+    marked AS (
+        SELECT *, sum(CASE WHEN prev_time IS NULL OR date_diff('minute', prev_time, event_time) > 30
+                           THEN 1 ELSE 0 END)
+               OVER (PARTITION BY identity, source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id
+        FROM lagged
+    )
+    SELECT identity || '|' || source_ip AS entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+        identity AS user_name, source_ip, NULL AS host_name,
+        count(*) || ' calls over ' || round(date_diff('minute', min(event_time), max(event_time)) / 60.0, 1)
+        || ' hours with no break longer than 30 minutes' AS detail
+    FROM marked
+    GROUP BY identity, source_ip, sess_id
+    HAVING count(*) >= 300
+       AND date_diff('minute', min(event_time), max(event_time)) >= 720
+       AND bool_or(NOT vouched)
+    """
+
+
+_BEDROCK_INVOKE = "('InvokeModel', 'InvokeModelWithResponseStream', 'Converse', 'ConverseStream')"
+_BEDROCK_SETUP = """('ListFoundationModels', 'GetFoundationModelAvailability', 'PutUseCaseForModelAccess',
+    'CreateFoundationModelAgreement', 'PutFoundationModelEntitlement', 'ListFoundationModelAgreementOffers',
+    'GetModelInvocationLoggingConfiguration', 'DeleteModelInvocationLoggingConfiguration')"""
+
+
+def model_abuse_sql() -> str:
+    """Bedrock models invoked after the caller checked or unlocked model access (T1496).
+
+    Stolen keys are used to run paid models for others (LLMjacking). The attacker first
+    lists models, checks availability or accepts a model agreement, then invokes. It fires
+    on an identity and address with at least one such call and ten invocations within a
+    session (gap 60 minutes), or 50 invocations from a network not vouched for the
+    identity. Applications that only invoke from their usual network are left out.
+    """
+    return f"""
+    WITH {_vouched_ctes()},
+    base AS (
+        SELECT identity, source_ip, event_time, event_action, vouched, user_name
+        FROM scored
+        WHERE log_product = 'aws' AND event_outcome = 'success'
+          AND identity IS NOT NULL AND nullif(source_ip, '') IS NOT NULL
+          AND (event_action IN {_BEDROCK_INVOKE} OR event_action IN {_BEDROCK_SETUP})
+    ),
+    lagged AS (
+        SELECT *, lag(event_time) OVER (PARTITION BY identity, source_ip ORDER BY event_time) AS prev_time
+        FROM base
+    ),
+    marked AS (
+        SELECT *, sum(CASE WHEN prev_time IS NULL OR date_diff('minute', prev_time, event_time) > 60
+                           THEN 1 ELSE 0 END)
+               OVER (PARTITION BY identity, source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING) AS sess_id
+        FROM lagged
+    ),
+    sessions AS (
+        SELECT identity, source_ip, sess_id,
+            count(*) FILTER (WHERE event_action IN {_BEDROCK_INVOKE}) AS invokes,
+            count(*) FILTER (WHERE event_action IN {_BEDROCK_SETUP}) AS setup,
+            bool_or(NOT vouched) AS unvouched,
+            min(event_time) AS t0, max(event_time) AS t1
+        FROM marked
+        GROUP BY 1, 2, 3
+    )
+    SELECT identity || '|' || source_ip AS entity, invokes + setup AS n, t0, t1,
+        identity AS user_name, source_ip, NULL AS host_name,
+        invokes || ' model invocations after ' || setup || ' model access call(s)' AS detail
+    FROM sessions
+    WHERE (setup >= 1 AND invokes >= 10) OR (invokes >= 50 AND unvouched)
     """
