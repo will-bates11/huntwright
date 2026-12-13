@@ -12,7 +12,8 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - Normalization into one ECS-aligned event model stored in a DuckDB file per case. See [docs/schema.md](docs/schema.md).
 - Directory snapshots under `entra-mizan-state`, `azure-state`, and `mailboxes.json` load into inventory tables (principals, roles, applications). They are not events. A role-assignment alert notes when the target was already privileged in that snapshot.
 - A Sigma-compatible rule runner for a documented subset of the Sigma condition language, plus original rules shipped in `src/tracewright/rules/sigma/`. SigmaHQ rules are not included. See [ADR 0003](docs/adr/0003-sigma-engine.md).
-- Native analytics for machine-speed cadence, web and account sprays, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, and web activity followed by a cloud privilege change.
+- Native analytics for machine-speed cadence, web and account sprays (including slow sprays from addresses that never succeed), MFA push fatigue, Kerberoasting with RC4 tickets, broad Graph enumeration, credential bursts, token reuse across addresses, scripted stage chains, suspicious Microsoft Graph changes, and web activity followed by a cloud privilege change. Volume analytics split each entity into sessions on idle gaps. See [docs/detections.md](docs/detections.md).
+- Alerts that one identity triggers on 3 or more days fold into one low `Recurring` alert, except occurrences from a public address that identity used on no other day.
 - Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques.
 - CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, `download-artex`.
 - A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
@@ -28,7 +29,8 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Limitations
 
-- Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check.
+- Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check. Known gaps include a spray spread thinly across many addresses, Kerberoasting with AES tickets, MFA fatigue with fewer than 4 prompts, Graph enumeration of fewer than 4 object types, and federated credentials added to an application.
+- Folding repeated alerts can lower the severity of an intrusion that recurs daily from the same addresses. The folded alert keeps the span and evidence count.
 - Ingesting both a Sentinel export and an Elastic export of the same activity stores both copies. Volume analytics (cadence and sprays) count every stored row. Other analytics read `events_deduped`: a session or correlation id collapses across files, and without one the file with the most copies of that activity is kept in full so repeated requests inside one export stay distinct.
 - The Sigma runner matches the normalized columns, not the original vendor field names. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
 - A case file cannot be used to recover a password, token, or cookie. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)).

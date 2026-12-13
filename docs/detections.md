@@ -15,29 +15,49 @@ String comparison is case-insensitive. Values are bound as parameters. Field nam
 
 Ordinary `.aspx` and `.php` paths are not suspicious. The web rule looks for command, traversal, injection, and `shell.aspx` markers.
 
-Shipped rules cover privileged Entra role assignment, Azure RBAC role assignment, Azure VM run command, Graph directory-role and grant changes, application consent, service principal credentials, suspicious web requests, encoded PowerShell, credential-dump module names, Kubernetes secret reads, directory replication (4662) property GUIDs, inbox rules, privileged Windows group membership, storage delegation keys, and high or critical Falco severity. `TW-ADCS-001` alerts when Windows event 4887 shows a certificate issued to a different account than the requester.
+Shipped rules cover privileged Entra role assignment, Azure RBAC role assignment, Azure VM run command, Graph directory-role and grant changes, application consent, service principal credentials, suspicious web requests (high when the server accepted the request, low in a separate rule when it answered 400 or above), encoded PowerShell (an encoded command flag, or a Base64 decode together with an execution call), credential-dump module names, memory dumps by command-line behavior whatever the binary is named, shells and script hosts started by a web server worker, Kubernetes secret reads, directory replication (4662) property GUIDs, inbox rules, privileged Windows group membership, storage delegation keys, and high or critical Falco severity. `TW-ADCS-001` alerts when Windows event 4887 shows a certificate issued to a different account than the requester.
 
 ## Native analytics
+
+Volume analytics group rows into sessions per entity: a session ends when the entity is idle for longer than the gap in the table. An address that sprays on Monday and again on Friday produces two sessions, so one episode does not hide the other.
 
 | Id | What it reports | Default threshold |
 | --- | --- | --- |
 | TW-CADENCE-001 | One source address produces web, identity, or cloud events at machine speed. DNS, heartbeat, metrics, syslog, and flow are excluded. | At least 12 distinct timestamps in one minute, span 5 to 60 seconds, median gap at most 1.2 seconds. Tagged T1595 (active scanning), not valid accounts. |
-| TW-SPRAY-001 | Many web requests to a login, sign-in, or oauth path from one address | At least 30 requests within 10 minutes |
-| TW-SPRAY-002 | Many failed authentications from one address in a short burst | At least 20 failures within 15 minutes |
-| TW-SPRAY-003 | Failed sign-ins from one address spread across several accounts | At least 25 failures and 3 accounts within 6 hours |
-| TW-VAULT-001 | Key Vault secret list or get from one address | At least 2 within 30 minutes |
-| TW-STORAGE-001 | Storage list, blob read, or delegation-key operations from one address | At least 4 within 60 minutes |
-| TW-CRED-001 | Secret, credential, password, or Key Vault style reads by one user or address | At least 8 within 15 minutes |
-| TW-CRED-002 | One secret fingerprint seen from two or more addresses | Within 6 hours |
+| TW-SPRAY-001 | Many web requests to a login, sign-in, or oauth path from one address | At least 30 requests in a session (gap 10 minutes) spanning at most 10 minutes |
+| TW-SPRAY-002 | Many failed authentications from one address in a short burst | At least 20 failures in a session (gap 15 minutes) spanning at most 60 minutes |
+| TW-SPRAY-003 | Failed sign-ins from one address spread across several accounts | At least 25 failures and 3 accounts in a session (gap 2 hours) |
+| TW-SPRAY-004 | Failed sign-ins across many accounts from an address that never signs in successfully in the case | At least 10 accounts in a session (gap 60 minutes) |
+| TW-MFA-001 | Repeated MFA denials or timeouts for one user (result codes 500121 and 50158) | At least 4 in a session (gap 20 minutes) |
+| TW-KERB-001 | One account requests RC4 service tickets (4769, encryption type 0x17 or 0x18) for many services. Computer accounts and krbtgt are excluded. | At least 5 distinct services in a session (gap 10 minutes) |
+| TW-GRAPH-002 | Read-only Graph enumeration across many directory object types by one identity and address | At least 100 GET calls and 4 object types (users, groups, devices, service principals, applications, roles, and similar) in a session (gap 10 minutes) |
+| TW-VAULT-001 | Key Vault secret list or get from one address | At least 2 in a session (gap 30 minutes) |
+| TW-STORAGE-001 | Storage list, blob read, or delegation-key operations from one address | At least 4 in a session (gap 60 minutes) |
+| TW-CRED-001 | Secret, credential, password, or Key Vault style reads by one user or address | At least 8 in a session (gap 15 minutes) |
+| TW-CRED-002 | One secret fingerprint seen from two or more addresses | In a session (gap 6 hours) |
 | TW-CHAIN-001 | One entity moves through foothold, credential access, and privilege change, or a shorter prefix of that order | Stages within 45 minutes of each other |
 | TW-FOOTHOLD-001 | An address with login or suspicious web requests is later tied to a privileged cloud change, on that address or via a user who signed in from it | Privilege change within 12 hours |
 | TW-SPN-001 | A successful service-principal sign-in from an address that also made a web request | Sign-in starts within 6 hours after that address's web activity |
 | TW-GRAPH-001 | Graph POST, PATCH, PUT, or DELETE against directory roles, role management, oauth grants, app role assignments, or addPassword | Any matching call |
 | TW-VENDOR-001 | A source row already marked as an alert. Rows with a rule name, and high or critical rows, stay individual (repeats inside 15 minutes group together). Untitled medium rows roll up to one info summary per dataset per day. | See the severity split |
 
+Entra sign-in interrupts (result codes 50074, 50076, 50079, 50140, 50072, 50097, 50125, 50158, 50199, and 500121) ask for MFA or another step. They are not wrong passwords and are not counted as failures by the spray analytics.
+
+Windows logon events 4624, 4625, 4771, and 4776 are stored as authentication with the target account and client address, so the spray analytics count RDP and SMB brute force. Event 4769 names the requesting account and the service, and keeps the ticket encryption type in `extra`. Events 4886 and 4887 take the requester and the SAN UPN from `EventData`, which is what `TW-ADCS-001` compares. For Azure Activity, `event.action` is the provider operation (`OperationNameValue`, for example `MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE`) when the record has one; the display name moves to the message.
+
 Privileged cloud changes include directory role assignment, Azure `roleAssignments/write`, VM run command, Global Administrator and the other privileged directory roles listed in the Entra rule, and Graph directory-role URLs.
 
-Cadence and both sprays read the `events` table. The other analytics read `events_deduped`.
+Cadence and the sprays read the `events` table. The other analytics read `events_deduped`.
+
+## Routine repeats
+
+When one analytic fires for the same identity (user, else address, else host) on 3 or more days in a case, those alerts fold into one low alert titled `Recurring: ...` that keeps the span, the evidence count, and up to 8 evidence ids. Backup jobs, controllers, and sync accounts repeat daily; most intrusions in a case do not.
+
+An occurrence from a public source address that the identity used on no other day is kept as its own alert at its original severity, because a stolen account doing routine work from a new place is not routine. Private, loopback, and link-local addresses are ignored for this check because they change daily for pods and DHCP clients. A long-running intrusion that repeats from the same addresses every day is still folded, so the folded alert stays an alert rather than being dropped.
+
+## Result limits
+
+Each Sigma rule keeps at most 20,000 alert groups. A rule that reaches the limit is listed under `truncated_rules` in the `detect` output, so a capped result does not look complete.
 
 ## ATT&CK tags
 

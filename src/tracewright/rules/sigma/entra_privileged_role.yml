@@ -19,6 +19,18 @@ detection:
       - SharePoint Administrator
       - Application Administrator
       - Cloud Application Administrator
+      - Intune Administrator
+      - Conditional Access Administrator
+      - Authentication Administrator
+      - User Administrator
+      - Hybrid Identity Administrator
+      - Security Administrator
+      - Password Administrator
+      - Helpdesk Administrator
+      - Cloud Device Administrator
+      - Domain Name Administrator
+      - External Identity Provider Administrator
+      - Partner Tier2 Support
   condition: selection_action and selection_role
 level: critical
 tags:

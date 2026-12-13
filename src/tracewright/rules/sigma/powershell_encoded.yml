@@ -6,12 +6,21 @@ logsource:
   product: windows
   service: powershell
 detection:
-  selection:
+  selection_encoded_arg:
     process.command_line|contains:
       - " -enc"
       - " -encodedcommand"
-      - "FromBase64String"
-  condition: selection
+  selection_decode:
+    process.command_line|contains: "FromBase64String"
+  selection_exec:
+    process.command_line|contains:
+      - "IEX"
+      - "Invoke-Expression"
+      - "Reflection.Assembly"
+      - "::Load("
+      - "DownloadString"
+      - "DownloadData"
+  condition: selection_encoded_arg or (selection_decode and selection_exec)
 level: high
 tags:
   - attack.execution

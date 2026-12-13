@@ -8,6 +8,7 @@ when a timestamp or an action is present.
 from __future__ import annotations
 
 import ipaddress
+import re
 from pathlib import Path
 from typing import Any
 
@@ -368,7 +369,74 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         event.event_action = "service principal sign-in"
         if not event.user_name:
             event.user_name = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
+    _windows_security(event, view)
+    _activity_operation(event, view)
     return event
+
+
+_WIN_LOGON = {"4624": "success", "4625": "failure", "4771": "failure", "4776": "unknown"}
+_EVENTDATA_FIELD = re.compile(r'<Data Name="(?P<name>[A-Za-z]+)">(?P<value>[^<]{0,400})</Data>')
+_SAN_UPN = re.compile(r"(?:^|[\s,;])(?:SAN:)?upn=(?P<upn>[^\s,;&]{1,200})", re.IGNORECASE)
+
+
+def _strip_domain(name: str | None) -> str | None:
+    if not name:
+        return name
+    return name.split("\\")[-1]
+
+
+def _windows_security(event: Event, view: _View) -> None:
+    """Give Windows logon, Kerberos and certificate events the fields analytics join on.
+
+    4624/4625 are authentication, keyed on the target account and IpAddress. 4769 names
+    the requesting account in TargetUserName. 4886/4887 keep Requester and the SAN inside
+    EventData, which is where ESC1 shows up.
+    """
+    # Only Windows event ids, not Entra result codes or audit record types that share event_code.
+    code = _text(view.get("EventID", "EventId")) or ""
+    if code in _WIN_LOGON:
+        event.event_category = "authentication"
+        event.event_type = "start"
+        if _WIN_LOGON[code] != "unknown":
+            event.event_outcome = _WIN_LOGON[code]
+        target = _strip_domain(_text(view.get("TargetUserName")))
+        if target and target != "-":
+            event.user_name = target
+        event.source_ip = _ip(view.get("IpAddress")) or event.source_ip
+    elif code == "4769":
+        event.event_category = "authentication"
+        event.event_action = "kerberos service ticket requested"
+        requester = _text(view.get("TargetUserName"))
+        if requester:
+            event.user_name = requester.split("@")[0]
+        event.service_name = _text(view.get("ServiceName")) or event.service_name
+        status = (_text(view.get("Status")) or "").lower()
+        event.event_outcome = "success" if status in {"0x0", "0"} else "failure" if status else event.event_outcome
+    elif code in {"4886", "4887"}:
+        raw = _text(view.get("EventData"), 4000) or ""
+        fields = {m.group("name"): m.group("value") for m in _EVENTDATA_FIELD.finditer(raw)}
+        requester = _strip_domain(fields.get("Requester") or _text(view.get("Requester")))
+        if requester:
+            event.user_name = requester
+        attributes = fields.get("Attributes") or _text(view.get("Attributes")) or ""
+        san = _SAN_UPN.search(attributes)
+        if san:
+            event.target_user_name = san.group("upn").split("@")[0]
+            event.target_resource = attributes[:300]
+
+
+def _activity_operation(event: Event, view: _View) -> None:
+    """Prefer the provider operation (Microsoft.Authorization/roleAssignments/write).
+
+    Sentinel's AzureActivity OperationName is display text ("Create role assignment");
+    the stable identifier is OperationNameValue. Rules match the identifier.
+    """
+    value = _text(view.get("OperationNameValue"))
+    if value and "/" in value and event.log_service == "activitylogs":
+        display = event.event_action
+        event.event_action = value
+        if display and display.lower() != value.lower():
+            event.message = f"{display} | {event.message}" if event.message else display
 
 
 class _View:
@@ -707,6 +775,10 @@ def _extra_microsoft(view: _View) -> str:
         "OperationNameValue",
         "ActivityStatusValue",
         "ClientAppUsed",
+        "TicketEncryptionType",
+        "ServiceName",
+        "Status",
+        "SubStatus",
     )
     extra: dict[str, object] = {}
     for key in keep:

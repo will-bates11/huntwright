@@ -53,6 +53,11 @@ _CRED = """
 )
 """
 
+# Entra result codes that are sign-in interrupts (MFA required, keep-me-signed-in, MFA
+# registration), not credential failures. Counting them as failures makes every busy
+# NAT address look like a sprayer.
+_INTERRUPTS = "('50074', '50076', '50079', '50140', '50072', '50097', '50125', '50158', '50199', '500121')"
+
 _CLASS = f"""
 CASE
   WHEN event_category = 'web' AND {_SUSPICIOUS_WEB} THEN 'foothold'
@@ -73,6 +78,43 @@ CASE
   ELSE NULL
 END
 """
+
+
+def _sessions(
+    *, entity: str, where: str, gap_minutes: int, select: str, having: str, table: str = "events", extra: str = ""
+) -> str:
+    """Group rows per entity into sessions split by gaps longer than gap_minutes.
+
+    Grouping over the whole case merges unrelated episodes from one entity (an address
+    used on Monday and again on Friday) so the span limit rejects both. Splitting on
+    idle gaps keeps each episode separate.
+    """
+    return f"""
+    WITH base AS (
+        SELECT {entity} AS entity, event_time{extra}
+        FROM {table}
+        WHERE ({where}) AND event_time IS NOT NULL
+    ),
+    marked AS (
+        SELECT *,
+            CASE WHEN lag(event_time) OVER (PARTITION BY entity ORDER BY event_time) IS NULL
+                   OR date_diff('minute', lag(event_time) OVER (PARTITION BY entity ORDER BY event_time), event_time)
+                      > {gap_minutes}
+                 THEN 1 ELSE 0 END AS new_sess
+        FROM base
+    ),
+    sess AS (
+        SELECT *, sum(new_sess) OVER (
+            PARTITION BY entity ORDER BY event_time ROWS UNBOUNDED PRECEDING
+        ) AS sess_id
+        FROM marked
+    )
+    SELECT {select}
+    FROM sess
+    WHERE entity IS NOT NULL
+    GROUP BY entity, sess_id
+    HAVING {having}
+    """
 
 
 def cadence_sql() -> str:
@@ -111,134 +153,112 @@ def cadence_sql() -> str:
 
 
 def web_spray_sql() -> str:
-    return """
-    SELECT source_ip AS entity,
-           count(*) AS n,
-           min(event_time) AS t0,
-           max(event_time) AS t1
-    FROM events
-    WHERE event_category = 'web'
-      AND source_ip IS NOT NULL AND source_ip <> ''
-      AND (
-        lower(coalesce(url_path, '')) LIKE '%login%'
-        OR lower(coalesce(url_path, '')) LIKE '%signin%'
-        OR lower(coalesce(url_path, '')) LIKE '%oauth%'
-        OR lower(coalesce(url_path, '')) LIKE '%wp-login%'
-      )
-    GROUP BY 1
-    HAVING count(*) >= 30
-       AND date_diff('minute', min(event_time), max(event_time)) <= 10
-    """
+    return _sessions(
+        entity="source_ip",
+        where="""event_category = 'web'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND (
+            lower(coalesce(url_path, '')) LIKE '%login%'
+            OR lower(coalesce(url_path, '')) LIKE '%signin%'
+            OR lower(coalesce(url_path, '')) LIKE '%oauth%'
+            OR lower(coalesce(url_path, '')) LIKE '%wp-login%'
+          )""",
+        gap_minutes=10,
+        select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
+        having="count(*) >= 30 AND date_diff('minute', min(event_time), max(event_time)) <= 10",
+    )
 
 
 def auth_spray_spread_sql() -> str:
     """Failures from one address across several accounts, even when no 15 minute burst hits 20."""
-    return """
-    SELECT source_ip AS entity,
-           count(*) AS n,
-           count(DISTINCT user_name) AS users,
-           min(event_time) AS t0,
-           max(event_time) AS t1
-    FROM events
-    WHERE event_category = 'authentication'
-      AND event_outcome = 'failure'
-      AND source_ip IS NOT NULL AND source_ip <> ''
-      AND user_name IS NOT NULL AND user_name <> ''
-    GROUP BY 1
-    HAVING count(*) >= 25
-       AND count(DISTINCT user_name) >= 3
-       AND date_diff('hour', min(event_time), max(event_time)) <= 6
-    """
+    return _sessions(
+        entity="source_ip",
+        where=f"""event_category = 'authentication'
+          AND event_outcome = 'failure'
+          AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> ''""",
+        gap_minutes=120,
+        extra=", user_name",
+        select=(
+            "entity, count(*) AS n, count(DISTINCT user_name) AS users, min(event_time) AS t0, max(event_time) AS t1"
+        ),
+        having="count(*) >= 25 AND count(DISTINCT user_name) >= 3",
+    )
 
 
 def key_vault_sql() -> str:
-    return """
-    SELECT source_ip AS entity,
-           count(*) AS n,
-           min(event_time) AS t0,
-           max(event_time) AS t1
-    FROM events
-    WHERE source_ip IS NOT NULL AND source_ip <> ''
-      AND (
-        lower(coalesce(event_action, '')) LIKE '%secretget%'
-        OR lower(coalesce(event_action, '')) LIKE '%secretlist%'
-        OR lower(coalesce(event_action, '')) LIKE '%microsoft.keyvault/%secrets%'
-      )
-    GROUP BY 1
-    HAVING count(*) >= 2
-       AND date_diff('minute', min(event_time), max(event_time)) <= 30
-    """
+    return _sessions(
+        entity="source_ip",
+        where="""source_ip IS NOT NULL AND source_ip <> ''
+          AND (
+            lower(coalesce(event_action, '')) LIKE '%secretget%'
+            OR lower(coalesce(event_action, '')) LIKE '%secretlist%'
+            OR lower(coalesce(event_action, '')) LIKE '%microsoft.keyvault/%secrets%'
+          )""",
+        gap_minutes=30,
+        select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
+        having="count(*) >= 2",
+    )
 
 
 def storage_read_sql() -> str:
-    return """
-    SELECT source_ip AS entity,
-           count(*) AS n,
-           min(event_time) AS t0,
-           max(event_time) AS t1
-    FROM events
-    WHERE source_ip IS NOT NULL AND source_ip <> ''
-      AND (
-        lower(coalesce(event_action, '')) LIKE '%listblobs%'
-        OR lower(coalesce(event_action, '')) LIKE '%listcontainers%'
-        OR lower(coalesce(event_action, '')) LIKE '%getblob%'
-        OR lower(coalesce(event_action, '')) LIKE '%getuserdelegationkey%'
-        OR lower(coalesce(event_action, '')) LIKE '%microsoft.storage/%'
-      )
-    GROUP BY 1
-    HAVING count(*) >= 4
-       AND date_diff('minute', min(event_time), max(event_time)) <= 60
-    """
+    return _sessions(
+        entity="source_ip",
+        where="""source_ip IS NOT NULL AND source_ip <> ''
+          AND (
+            lower(coalesce(event_action, '')) LIKE '%listblobs%'
+            OR lower(coalesce(event_action, '')) LIKE '%listcontainers%'
+            OR lower(coalesce(event_action, '')) LIKE '%getblob%'
+            OR lower(coalesce(event_action, '')) LIKE '%getuserdelegationkey%'
+            OR lower(coalesce(event_action, '')) LIKE '%microsoft.storage/%'
+          )""",
+        gap_minutes=60,
+        select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
+        having="count(*) >= 4",
+    )
 
 
 def auth_spray_sql() -> str:
-    return """
-    SELECT source_ip AS entity,
-           count(*) AS n,
-           count(DISTINCT user_name) AS users,
-           min(event_time) AS t0,
-           max(event_time) AS t1
-    FROM events
-    WHERE event_category = 'authentication'
-      AND event_outcome = 'failure'
-      AND source_ip IS NOT NULL AND source_ip <> ''
-    GROUP BY 1
-    HAVING count(*) >= 20
-       AND date_diff('minute', min(event_time), max(event_time)) <= 15
-    """
+    return _sessions(
+        entity="source_ip",
+        where=f"""event_category = 'authentication'
+          AND event_outcome = 'failure'
+          AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
+          AND source_ip IS NOT NULL AND source_ip <> ''""",
+        gap_minutes=15,
+        extra=", user_name",
+        select=(
+            "entity, count(*) AS n, count(DISTINCT user_name) AS users, min(event_time) AS t0, max(event_time) AS t1"
+        ),
+        having="count(*) >= 20 AND date_diff('minute', min(event_time), max(event_time)) <= 60",
+    )
 
 
 def credential_burst_sql() -> str:
-    return f"""
-    SELECT coalesce(nullif(user_name, ''), source_ip) AS entity,
-           count(*) AS n,
-           min(event_time) AS t0,
-           max(event_time) AS t1,
-           any_value(source_ip) AS source_ip,
-           any_value(user_name) AS user_name
-    FROM events_deduped
-    WHERE {_CRED}
-      AND coalesce(nullif(user_name, ''), source_ip) IS NOT NULL
-    GROUP BY 1
-    HAVING count(*) >= 8
-       AND date_diff('minute', min(event_time), max(event_time)) <= 15
-    """
+    return _sessions(
+        entity="coalesce(nullif(user_name, ''), source_ip)",
+        table="events_deduped",
+        where=_CRED,
+        gap_minutes=15,
+        extra=", source_ip, user_name",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(source_ip) AS source_ip, any_value(user_name) AS user_name""",
+        having="count(*) >= 8",
+    )
 
 
 def token_reuse_sql() -> str:
-    return """
-    SELECT token_hash AS entity,
-           count(DISTINCT source_ip) AS ips,
-           min(event_time) AS t0,
-           max(event_time) AS t1,
-           any_value(user_name) AS user_name
-    FROM events_deduped
-    WHERE token_hash IS NOT NULL AND token_hash <> ''
-      AND source_ip IS NOT NULL AND source_ip <> ''
-    GROUP BY 1
-    HAVING count(DISTINCT source_ip) >= 2
-       AND date_diff('hour', min(event_time), max(event_time)) <= 6
-    """
+    return _sessions(
+        entity="token_hash",
+        table="events_deduped",
+        where="token_hash IS NOT NULL AND token_hash <> '' AND source_ip IS NOT NULL AND source_ip <> ''",
+        gap_minutes=360,
+        extra=", source_ip, user_name",
+        select="""entity, count(DISTINCT source_ip) AS ips, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name""",
+        having="count(DISTINCT source_ip) >= 2",
+    )
 
 
 def graph_sql() -> str:
@@ -506,6 +526,97 @@ def vendor_sql() -> str:
     UNION ALL
     SELECT * FROM daily
     """
+
+
+# Each query returns: entity, n, t0, t1, user_name, source_ip, host_name, detail.
+
+
+def kerberoast_sql() -> str:
+    """RC4 service tickets for many distinct services from one account (T1558.003)."""
+    return _sessions(
+        entity="user_name",
+        table="events_deduped",
+        where="""event_code = '4769'
+          AND event_outcome = 'success'
+          AND json_extract_string(extra, '$.TicketEncryptionType') IN ('0x17', '0x18')
+          AND user_name IS NOT NULL AND user_name <> ''
+          AND NOT ends_with(coalesce(service_name, ''), '$')
+          AND lower(coalesce(service_name, '')) NOT LIKE 'krbtgt%'""",
+        gap_minutes=10,
+        extra=", service_name, source_ip, host_name",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               entity AS user_name, any_value(source_ip) AS source_ip, any_value(host_name) AS host_name,
+               count(DISTINCT service_name) || ' services with RC4 tickets' AS detail""",
+        having="count(DISTINCT service_name) >= 5",
+    )
+
+
+def mfa_fatigue_sql() -> str:
+    """Repeated MFA denials or timeouts for one user (T1621)."""
+    return _sessions(
+        entity="user_name",
+        table="events_deduped",
+        where="""event_category = 'authentication'
+          AND event_code IN ('500121', '50158')
+          AND user_name IS NOT NULL AND user_name <> ''""",
+        gap_minutes=20,
+        extra=", source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               entity AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               count(*) || ' MFA failures' AS detail""",
+        having="count(*) >= 4",
+    )
+
+
+def slow_spray_sql() -> str:
+    """An address that only ever fails, against many accounts, at any pace (T1110.003)."""
+    return f"""
+    WITH good AS (
+        SELECT DISTINCT source_ip FROM events
+        WHERE event_category = 'authentication' AND event_outcome = 'success'
+          AND source_ip IS NOT NULL AND source_ip <> ''
+    ),
+    s AS ({
+        _sessions(
+            entity="source_ip",
+            where=f"""event_category = 'authentication'
+          AND event_outcome = 'failure'
+          AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> ''""",
+            gap_minutes=60,
+            extra=", user_name",
+            select='''entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               NULL AS user_name, entity AS source_ip, NULL AS host_name,
+               count(DISTINCT user_name) || ' accounts failed, no success from this address' AS detail''',
+            having="count(DISTINCT user_name) >= 10",
+        )
+    })
+    SELECT s.* FROM s LEFT JOIN good ON good.source_ip = s.entity
+    WHERE good.source_ip IS NULL
+    """
+
+
+_GRAPH_ROOT = "lower(regexp_extract(url_path, '(?:v1\\.0|beta)/([A-Za-z]+)', 1))"
+
+
+def graph_enumeration_sql() -> str:
+    """Broad read-only directory enumeration by one identity at any pace (T1087.004)."""
+    return _sessions(
+        entity="coalesce(nullif(user_id, ''), nullif(user_name, ''), source_ip) || '|' || coalesce(source_ip, '')",
+        table="events_deduped",
+        where=f"""log_service = 'graph'
+          AND upper(coalesce(http_method, 'GET')) = 'GET'
+          AND {_GRAPH_ROOT} IN ('users', 'groups', 'serviceprincipals', 'applications',
+                                'directoryroles', 'rolemanagement', 'devices', 'domains',
+                                'organization', 'sites', 'policies')""",
+        gap_minutes=10,
+        extra=f", user_name, source_ip, {_GRAPH_ROOT} AS root",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               count(DISTINCT root) || ' directory object types read' AS detail""",
+        having="count(*) >= 100 AND count(DISTINCT root) >= 4",
+    )
 
 
 def interesting_sequence(sequence: str) -> bool:

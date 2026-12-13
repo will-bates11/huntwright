@@ -1,0 +1,26 @@
+title: Rejected suspicious web request
+id: tw-suspicious-web-rejected
+description: A probe with attack markers that the server rejected. Usually internet background scanning; useful as context, not as a page.
+status: stable
+logsource:
+  product: web
+detection:
+  selection:
+    url.path|contains:
+      - "../"
+      - "..%2f"
+      - "cmd.exe"
+      - "powershell"
+      - "/bin/sh"
+      - "union select"
+      - "' or "
+      - "<script"
+      - "shell.aspx"
+      - "webshell"
+  rejected:
+    http.response.status_code|gte: 400
+  condition: selection and rejected
+level: low
+tags:
+  - attack.initial_access
+  - attack.t1190

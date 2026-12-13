@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
@@ -17,11 +18,15 @@ from tracewright.detect.native import (
     credential_burst_sql,
     entities_for,
     foothold_sql,
+    graph_enumeration_sql,
     graph_sql,
     interesting_sequence,
+    kerberoast_sql,
     key_vault_sql,
     make_alert_id,
+    mfa_fatigue_sql,
     service_principal_web_sql,
+    slow_spray_sql,
     storage_read_sql,
     token_reuse_sql,
     vendor_sql,
@@ -53,6 +58,10 @@ class StoredAlert:
     source: str
 
 
+# Alert groups kept per Sigma rule. A rule that reaches it is reported as truncated.
+SIGMA_ROW_LIMIT = 20000
+
+
 @dataclass
 class DetectReport:
     rules_loaded: int = 0
@@ -60,6 +69,7 @@ class DetectReport:
     alerts: int = 0
     sigma_alerts: int = 0
     native_alerts: int = 0
+    truncated_rules: list[str] = field(default_factory=list)
 
 
 def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, list[StoredAlert]]:
@@ -72,13 +82,19 @@ def run_detections(store: CaseStore, rules_dir: Path) -> tuple[DetectReport, lis
     alerts: list[StoredAlert] = []
     for rule in rules:
         try:
-            alerts.extend(_sigma_hits(store, rule))
+            hits = _sigma_hits(store, rule)
         except RuleFailureError as exc:
             report.rule_errors.append({"path": rule.path, "error": exc.error})
+            continue
+        if len(hits) >= SIGMA_ROW_LIMIT:
+            # Results past the limit are dropped; say so rather than look complete.
+            report.truncated_rules.append(rule.path)
+        alerts.extend(hits)
     report.sigma_alerts = len(alerts)
     native = _native_hits(store)
     report.native_alerts = len(native)
     alerts.extend(native)
+    alerts = collapse_recurring(alerts)
     annotate_alerts(store, alerts)
     _insert_alerts(store, alerts)
     chains = build_chains(alerts)
@@ -145,7 +161,7 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
         FROM sess
         GROUP BY user_name, source_ip, host_name, grp
         ORDER BY t0
-        LIMIT 500
+        LIMIT {SIGMA_ROW_LIMIT}
     """
     try:
         rows = store.execute(sql, rule.params).fetchall()
@@ -213,7 +229,7 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
         GROUP BY 1, 2, 3, time_bucket(?::INTERVAL, event_time)
         HAVING count(*) {op} ?
         ORDER BY t0
-        LIMIT 500
+        LIMIT {SIGMA_ROW_LIMIT}
     """
     try:
         rows = store.execute(sql, [*rule.params, rule.timeframe, rule.count_value]).fetchall()
@@ -490,6 +506,48 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
             entity_key=str(web_ip or user_name or event_id),
         )
     alerts.extend(footholds.values())
+    for sql, analytic, title, tactics, techniques in (
+        (
+            kerberoast_sql(),
+            "TW-KERB-001",
+            "Kerberoasting: RC4 tickets for many services",
+            ["credential-access"],
+            ["T1558.003"],
+        ),
+        (mfa_fatigue_sql(), "TW-MFA-001", "Repeated MFA failures for one user", ["credential-access"], ["T1621"]),
+        (
+            slow_spray_sql(),
+            "TW-SPRAY-004",
+            "Failures across many accounts from an address with no successes",
+            ["credential-access"],
+            ["T1110.003"],
+        ),
+        (
+            graph_enumeration_sql(),
+            "TW-GRAPH-002",
+            "Broad directory enumeration through Graph",
+            ["discovery"],
+            ["T1087.004"],
+        ),
+    ):
+        for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
+            alerts.append(
+                _alert(
+                    analytic_id=analytic,
+                    title=title,
+                    severity="high",
+                    start=_as_dt(t0),
+                    end=_as_dt(t1),
+                    description=f"{title}: {detail}.",
+                    tactics=tactics,
+                    techniques=techniques,
+                    entities=entities_for(user=user_name, ip=source_ip, host=host),
+                    evidence_count=int(count),
+                    evidence_ids=[],
+                    source="native",
+                    entity_key=str(entity),
+                )
+            )
     for row in store.execute(chain_sql()).fetchall():
         entity, entity_type, _sess, sequence, t0, t1, classes = row
         if not interesting_sequence(str(sequence)):
@@ -679,3 +737,98 @@ def _vendor_severity(value: object) -> str:
 
 def packaged_rules_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "rules" / "sigma"
+
+
+RECURRING_MIN_DAYS = 3
+
+
+def _identity_key(alert: StoredAlert) -> str:
+    users = sorted(e.value.lower() for e in alert.entities if e.type == "user")
+    if users:
+        return "user:" + users[0]
+    ips = sorted(e.value for e in alert.entities if e.type == "ip")
+    if ips:
+        return "ip:" + ips[0]
+    hosts = sorted(e.value.lower() for e in alert.entities if e.type == "host")
+    return "host:" + (hosts[0] if hosts else "")
+
+
+_INTERNAL_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "fc00::/7",
+        "fe80::/10",
+        "::1/128",
+    )
+)
+
+
+def _internal_ip(value: str) -> bool:
+    """Internal addresses (pods, DHCP clients) churn daily, so they say nothing about rarity."""
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return True
+    return any(addr in net for net in _INTERNAL_NETS if net.version == addr.version)
+
+
+def collapse_recurring(alerts: list[StoredAlert]) -> list[StoredAlert]:
+    """Fold an analytic that fires for the same identity on many days into one low alert.
+
+    Automation (backup jobs, controllers, sync accounts) repeats daily; most intrusions in
+    a case do not. The folded alert keeps the span and counts so nothing is hidden, but it
+    stops one service account from producing hundreds of high alerts. A long-running
+    intrusion that recurs daily is folded too, which is why the result stays an alert.
+    """
+    groups: dict[tuple[str, str], list[StoredAlert]] = {}
+    for alert in alerts:
+        groups.setdefault((alert.analytic_id, _identity_key(alert)), []).append(alert)
+    out: list[StoredAlert] = []
+    for (analytic, key), items in groups.items():
+        days = {a.event_time.date() for a in items if a.event_time}
+        if len(days) < RECURRING_MIN_DAYS or key.endswith(":"):
+            out.extend(items)
+            continue
+        # Rarity check: an occurrence from a source address this identity used on no other day
+        # is not routine (a stolen admin doing what the admin does daily, from somewhere new).
+        ip_days: dict[str, set[date]] = {}
+        for a in items:
+            for e in a.entities:
+                if e.type == "ip" and a.event_time and not _internal_ip(e.value):
+                    ip_days.setdefault(e.value, set()).add(a.event_time.date())
+        novel = [a for a in items if any(e.type == "ip" and len(ip_days.get(e.value, ())) == 1 for e in a.entities)]
+        if novel:
+            out.extend(novel)
+            novel_ids = {id(a) for a in novel}
+            items = [a for a in items if id(a) not in novel_ids]
+            days = {a.event_time.date() for a in items if a.event_time}
+            if len(days) < RECURRING_MIN_DAYS:
+                out.extend(items)
+                continue
+        items.sort(key=lambda a: a.event_time or datetime.min)
+        first = items[0]
+        out.append(
+            _alert(
+                analytic_id=analytic,
+                title=f"Recurring: {first.title}",
+                severity="low",
+                start=first.event_time,
+                end=max((a.end_time or a.event_time) for a in items if a.event_time),
+                description=(
+                    f"{len(items)} alerts on {len(days)} days for {key}; folded as routine. {first.description}"
+                ),
+                tactics=first.tactics,
+                techniques=first.techniques,
+                entities=first.entities,
+                evidence_count=sum(a.evidence_count for a in items),
+                evidence_ids=[e for a in items for e in a.evidence_ids][:8],
+                source=first.source,
+                entity_key=f"recurring|{key}",
+            )
+        )
+    return out

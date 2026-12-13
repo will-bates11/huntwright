@@ -132,6 +132,7 @@ def _detect(args: argparse.Namespace) -> int:
                 "alerts": report.alerts,
                 "sigma_alerts": report.sigma_alerts,
                 "native_alerts": report.native_alerts,
+                "truncated_rules": report.truncated_rules,
             },
             indent=2,
         )
