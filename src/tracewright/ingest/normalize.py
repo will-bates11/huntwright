@@ -806,6 +806,24 @@ _EXCHANGE_PARAMETER = re.compile(
     r"""['"]Name['"]\s*:\s*['"]([A-Za-z][A-Za-z0-9]{0,63})['"]\s*,\s*['"]Value['"]\s*:\s*(['"]?)(.?)"""
 )
 _EXCHANGE_PARAMETERS_MAX = 20_000
+# MoveToFolder is the one value read, and only to name a folder attackers use to hide
+# replies from the mailbox owner. Any other folder name is dropped as rule text.
+_EXCHANGE_FOLDER = re.compile(
+    r"""['"]Name['"]\s*:\s*['"]MoveToFolder['"]\s*,\s*['"]Value['"]\s*:\s*['"]([^'"]{1,200})['"]"""
+)
+_HIDING_FOLDERS = {
+    "rss feeds": "RSS Feeds",
+    "rss subscriptions": "RSS Subscriptions",
+    "conversation history": "Conversation History",
+    "deleted items": "Deleted Items",
+    "junk email": "Junk Email",
+}
+
+
+def _hiding_folder(value: object) -> str | None:
+    # Exchange writes the folder as a name or a path such as ":\\RSS Subscriptions".
+    text = str(value or "")[:200].replace("/", "\\").rstrip("\\")
+    return _HIDING_FOLDERS.get(text.rsplit("\\", 1)[-1].strip().lower())
 
 
 def _exchange_parameter_names(view: _View) -> str | None:
@@ -815,10 +833,13 @@ def _exchange_parameter_names(view: _View) -> str | None:
     a forwarding change (ForwardingSmtpAddress, BlindCopyTo) from a routine one, and an
     empty value (forwarding turned off) is not counted.
     """
-    if str(view.get("Workload") or "").lower() != "exchange":
+    # The Management API calls the column Workload; Sentinel's OfficeActivity table calls
+    # it OfficeWorkload.
+    if str(view.get("Workload", "OfficeWorkload") or "").lower() != "exchange":
         return None
     raw = view.get("Parameters")
     names: list[str] = []
+    folder: str | None = None
     if isinstance(raw, list):
         for item in raw[:50]:
             if isinstance(item, dict):
@@ -826,14 +847,23 @@ def _exchange_parameter_names(view: _View) -> str | None:
                 value = item.get("Value")
                 if name and value not in (None, "", False):
                     names.append(name[:64])
+                    if name == "MoveToFolder":
+                        folder = _hiding_folder(value)
     elif isinstance(raw, str):
-        for match in _EXCHANGE_PARAMETER.finditer(raw[:_EXCHANGE_PARAMETERS_MAX]):
+        text = raw[:_EXCHANGE_PARAMETERS_MAX]
+        for match in _EXCHANGE_PARAMETER.finditer(text):
             quote, first = match.group(2), match.group(3)
             empty = first == quote if quote else first in {"", "N", "n", "F", "f"}
             if not empty:
                 names.append(match.group(1))
             if len(names) >= 50:
                 break
+        found = _EXCHANGE_FOLDER.search(text)
+        if found:
+            folder = _hiding_folder(found.group(1))
+    if folder:
+        # First, so the 300 character cap never cuts it off.
+        names.insert(0, f"MoveToFolder:{folder}")
     return ", ".join(dict.fromkeys(names))[:300] if names else None
 
 

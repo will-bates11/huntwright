@@ -1,0 +1,33 @@
+title: Inbox rule hides mail from the owner
+id: tw-inbox-rule-hiding
+description: An inbox rule deletes mail, files it in a folder owners rarely open (RSS Feeds, RSS Subscriptions, Conversation History, Deleted Items, Junk Email), or marks mail as read when it matches words, as attackers do to hide replies in a business email compromise. Forwarding rules are reported by tw-inbox-rule-forwarding.
+status: stable
+logsource:
+  product: m365
+detection:
+  selection:
+    event.action|contains:
+      - New-InboxRule
+      - Set-InboxRule
+  delete:
+    target.resource|contains: DeleteMessage
+  hidden_folder:
+    target.resource|contains: 'MoveToFolder:'
+  mark_read:
+    target.resource|contains: MarkAsRead
+  words:
+    target.resource|contains:
+      - SubjectContainsWords
+      - SubjectOrBodyContainsWords
+      - BodyContainsWords
+      - FromAddressContainsWords
+  forwarding:
+    target.resource|contains:
+      - ForwardTo
+      - ForwardAsAttachmentTo
+      - RedirectTo
+  condition: selection and (delete or hidden_folder or (mark_read and words)) and not forwarding
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1564.008

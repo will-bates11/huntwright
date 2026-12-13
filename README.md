@@ -17,7 +17,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques.
 - CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, `download-artex`.
 - A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
-- JSON and Markdown reports. Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
+- JSON and Markdown reports, and an ATT&CK Navigator layer (`report --format navigator`) of the techniques the case's alerts map to, scored by highest severity. The layer holds technique ids, analytic ids, counts, and severities only. Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
 - An evaluation scorer for a documented label file. It runs without labels and scores when labels are supplied.
 
 ## Planned
@@ -30,9 +30,9 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 ## Limitations
 
 - Thresholds are heuristics. They miss a slow operator and they fire on legitimate automation such as a build pipeline or a health check. Known gaps include a spray whose victims happen to sign in within 10 minutes of the guess, AES Kerberoasting of fewer than 5 services or of the same services every day, MFA fatigue of 3 prompts sent from an address the user already uses, Graph enumeration below 50 reads or by an identity that already reads the directory, and encoded PowerShell obfuscated in ways other than ticks, joined strings, character codes, and compressed base64. An administrator who requests AES tickets for 5 new service accounts looks the same as roasting.
-- Splunk's text rendering of Windows event logs carries no time zone. Its times are taken as UTC, so events from a forwarder on local time are shifted by that offset.
+- Splunk's text rendering of Windows event logs carries no time zone. Its times are taken as UTC unless `ingest --text-time-zone` names the forwarder's zone (an IANA name such as `America/Chicago`). One zone applies to every text log in that ingest run. In the hour repeated when daylight time ends, the earlier of the two times is used.
 - TW-KERB-002 leaves out services that 5 or more accounts asked RC4 tickets for in the case, so roasting a service that many legacy clients use is not reported. A case with only one ticket cannot tell a legacy client from a roasting tool, and is reported at medium.
-- Office 365 audit records keep the names of Exchange cmdlet parameters that were set, not their values, so a forwarding alert names the mailbox and the cmdlet but not the address mail goes to.
+- Office 365 audit records keep the names of Exchange cmdlet parameters that were set, not their values, so a forwarding alert names the mailbox and the cmdlet but not the address mail goes to. The one value read is an inbox rule's target folder, and only when it is one attackers use to hide mail (RSS Feeds, RSS Subscriptions, Conversation History, Deleted Items, Junk Email). A hiding rule that files mail in any other folder and neither deletes it nor marks it read is reported only as a low plain inbox rule.
 - Not detected yet: an application that only requests (and is not granted) privileged permissions, registration of a new MFA method, a user signing in from several addresses or holding concurrent sessions, many service principals created in a burst, and Splunk REST exports of searches (`{"result": {...}}` rows), which carry no event time.
 - TW-MAIL-001 also fires on backup, archiving and eDiscovery applications that read every mailbox. TW-OWNER-001 fires when an administrator adds a colleague as an application owner on purpose.
 - Ingesting the same sign-ins both from the Unified Audit Log and from SigninLogs stores both copies, and the spray analytics count both.
@@ -66,6 +66,7 @@ tracewright detect --case lab
 tracewright hunt --case lab --query "SELECT event_time, event_action, user_name, source_ip FROM events_deduped ORDER BY event_time LIMIT 20"
 tracewright report --case lab --format md --output case-report.md
 tracewright report --case lab --format json --output case-report.json --full
+tracewright report --case lab --format navigator --output case-layer.json
 tracewright serve --case lab
 ```
 
@@ -100,6 +101,17 @@ bash scripts/check.sh
 ```
 
 The script runs formatting, lint, type checking, tests, and `pip-audit`. CI runs the same script.
+
+### Real-recording benchmark
+
+[benchmarks/splunk-attack-data.json](benchmarks/splunk-attack-data.json) pins 53 recordings from Splunk's public [attack_data](https://github.com/splunk/attack_data) library (Apache-2.0) by SHA-256, with the analytics that must alert on each. Six are known misses and two hold no attack activity. The recordings are not committed.
+
+```bash
+python scripts/bench_real.py --download          # fetch into data/attack_data, then run
+python scripts/bench_real.py --data DIR          # run against recordings already on disk
+```
+
+Each recording is ingested into its own temporary case. The run exits 1 if an expected analytic stops alerting or a quiet recording starts alerting, and 2 if a recording is missing or does not match its hash. A known miss that starts alerting is reported as improved. The samples carry little normal traffic, so this measures catches, not false alarms.
 
 ## Licence
 

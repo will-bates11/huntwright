@@ -16,11 +16,13 @@ from pathlib import Path
 
 import pytest
 
+from tracewright.cli import main as cli_main
 from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
 from tracewright.ingest.normalize import normalize
 from tracewright.ingest.read import ReadError, iter_records
 from tracewright.ingest.run import ingest_paths
 from tracewright.store import CaseStore
+from tracewright.timeutil import parse_zone
 
 DAY = datetime(2026, 12, 8, 0, 0, 0)
 START = DAY + timedelta(hours=9)
@@ -420,6 +422,31 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
                 "staff@example.com",
                 [{"Name": "MoveToFolder", "Value": "Newsletters"}, {"Name": "Name", "Value": "r2"}],
             ),
+            # Hiding rules: words, mark as read and an RSS folder; and a delete rule.
+            _exchange(
+                when,
+                "New-InboxRule",
+                "bec@example.com",
+                [
+                    {"Name": "Name", "Value": "."},
+                    {"Name": "SubjectOrBodyContainsWords", "Value": "invoice;wire"},
+                    {"Name": "MoveToFolder", "Value": ":\\RSS Subscriptions"},
+                    {"Name": "MarkAsRead", "Value": True},
+                ],
+            ),
+            _exchange(
+                when,
+                "Set-InboxRule",
+                "bec2@example.com",
+                "[{'Name': 'Identity', 'Value': 'r9'}, {'Name': 'DeleteMessage', 'Value': True}]",
+            ),
+            # Mark as read with no words is a user tidying a newsletter: plain.
+            _exchange(
+                when,
+                "New-InboxRule",
+                "staff2@example.com",
+                [{"Name": "From", "Value": "news@example.org"}, {"Name": "MarkAsRead", "Value": True}],
+            ),
         ]
     )
     # One application reading six mailboxes, and another reading three.
@@ -546,8 +573,58 @@ def test_transport_rule_that_copies_mail(detected: list[StoredAlert]) -> None:
 def test_inbox_rules_split_by_forwarding(detected: list[StoredAlert]) -> None:
     forwarding = _by(detected, "sigma:tw-inbox-rule-forwarding")
     plain = _by(detected, "sigma:tw-inbox-rule")
+    hiding = _by(detected, "sigma:tw-inbox-rule-hiding")
     assert len(forwarding) == 1 and _values(forwarding[0], "user") >= {"victim@example.com"}
-    assert len(plain) == 1 and _values(plain[0], "user") >= {"staff@example.com"}
+    assert forwarding[0].severity == "high"
+    users = set().union(*(_values(alert, "user") for alert in hiding))
+    assert users >= {"bec@example.com", "bec2@example.com"}
+    assert all(alert.severity == "medium" for alert in hiding)
+    plain_users = set().union(*(_values(alert, "user") for alert in plain))
+    assert plain_users >= {"staff@example.com", "staff2@example.com"}
+    assert not plain_users & {"bec@example.com", "bec2@example.com", "victim@example.com"}
+    assert all(alert.severity == "low" for alert in plain)
+
+
+def test_sentinel_office_activity_parameters_and_folder(tmp_path: Path) -> None:
+    sentinel = tmp_path / "sentinel"
+    sentinel.mkdir()
+    rows = [
+        {
+            "TimeGenerated": "2026-12-08T09:00:00Z",
+            "Operation": "New-InboxRule",
+            "OfficeWorkload": "Exchange",
+            "RecordType": "ExchangeAdmin",
+            "UserId": "bec@example.com",
+            "ClientIP": "203.0.113.16:50123",
+            "ResultStatus": "Succeeded",
+            "Parameters": json.dumps(
+                [
+                    {"Name": "SubjectOrBodyContainsWords", "Value": "invoice"},
+                    {"Name": "MoveToFolder", "Value": "\\RSS Feeds"},
+                ]
+            ),
+        },
+        {
+            "TimeGenerated": "2026-12-08T09:01:00Z",
+            "Operation": "New-InboxRule",
+            "OfficeWorkload": "Exchange",
+            "RecordType": "ExchangeAdmin",
+            "UserId": "staff@example.com",
+            "ResultStatus": "Succeeded",
+            "Parameters": json.dumps([{"Name": "MoveToFolder", "Value": "Customer X private folder"}]),
+        },
+    ]
+    (sentinel / "OfficeActivity.jsonl").write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [sentinel])
+    found = store.execute("SELECT user_name, target_resource FROM events ORDER BY event_time").fetchall()
+    store.close()
+    assert [row[1] for row in found] == [
+        "MoveToFolder:RSS Feeds, SubjectOrBodyContainsWords, MoveToFolder",
+        "MoveToFolder",
+    ]
+    # Folder names outside the hiding list are never stored.
+    assert all("Customer" not in str(row[1]) for row in found)
 
 
 def test_one_application_reading_many_mailboxes(detected: list[StoredAlert]) -> None:
@@ -575,3 +652,71 @@ def test_amsi_tampering_in_a_script_block(detected: list[StoredAlert]) -> None:
     found = _by(detected, "sigma:tw-powershell-amsi")
     assert len(found) == 1
     assert _values(found[0], "host") == {"ws-attack"}
+
+
+def test_splunk_text_time_zone_shifts_to_utc(tmp_path: Path) -> None:
+    path = tmp_path / "windows-security.log"
+    winter = datetime(2026, 12, 8, 9, 0, 0)
+    summer = datetime(2026, 7, 8, 9, 0, 0)
+    path.write_text(
+        _text_event(winter, "4769", _ticket_body("alex", "svc-sql"))
+        + _text_event(summer, "4769", _ticket_body("alex", "svc-sql")),
+        encoding="utf-8",
+    )
+    zone = parse_zone("America/Chicago")
+    times = [item[1]["TimeGenerated"] for item in iter_records(path, text_zone=zone) if not isinstance(item, ReadError)]
+    # Six hours behind UTC in winter, five in daylight time.
+    assert times == ["2026-12-08T15:00:00Z", "2026-07-08T14:00:00Z"]
+    default = [item[1]["TimeGenerated"] for item in iter_records(path) if not isinstance(item, ReadError)]
+    assert default == ["2026-12-08T09:00:00Z", "2026-07-08T09:00:00Z"]
+
+
+def test_splunk_text_impossible_date_is_an_error(tmp_path: Path) -> None:
+    path = tmp_path / "windows-security.log"
+    text = _text_event(START, "4769", _ticket_body("alex", "svc-sql")).replace(START.strftime("%m/%d/%Y"), "02/30/2026")
+    path.write_text(text, encoding="utf-8")
+    records, errors = _read(path)
+    assert records == []
+    assert [error.error for error in errors] == ["winevent_text_time"]
+
+
+def test_ingest_records_the_text_time_zone(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "windows-security.log").write_text(
+        _text_event(datetime(2026, 12, 8, 9, 0, 0), "4769", _ticket_body("alex", "svc-sql")), encoding="utf-8"
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    report = ingest_paths(store, [logs], text_zone=parse_zone("America/Chicago"))
+    row = store.execute("SELECT event_time FROM events").fetchone()
+    stored = store.meta_get("ingest_report")
+    store.close()
+    assert report.text_time_zone == "America/Chicago"
+    assert row is not None and row[0] == datetime(2026, 12, 8, 15, 0, 0)
+    assert stored is not None and '"text_time_zone": "America/Chicago"' in stored
+
+
+@pytest.mark.parametrize("name", ["", "Mars/Olympus", "../etc/passwd", "/etc/localtime", "America/" + "x" * 80, "a b"])
+def test_unknown_time_zone_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="unknown time zone"):
+        parse_zone(name)
+
+
+def test_utc_time_zone_names() -> None:
+    assert str(parse_zone("UTC")) == "UTC"
+    assert str(parse_zone("utc")) == "UTC"
+    assert str(parse_zone("Europe/London")) == "Europe/London"
+
+
+def test_cli_text_time_zone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "windows-security.log").write_text(
+        _text_event(datetime(2026, 12, 8, 9, 0, 0), "4769", _ticket_body("alex", "svc-sql")), encoding="utf-8"
+    )
+    cases = str(tmp_path / "cases")
+    args = ["ingest", "--case-dir", cases, "--case", "tz", "--input", str(logs)]
+    assert cli_main([*args, "--text-time-zone", "Not/AZone"]) == 1
+    assert "unknown time zone" in capsys.readouterr().err
+    assert cli_main([*args, "--text-time-zone", "America/Chicago"]) == 0
+    assert json.loads(capsys.readouterr().out)["text_time_zone"] == "America/Chicago"

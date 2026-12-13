@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from tracewright.netmatch import network_predicate
 from tracewright.schema import FIELD_MAP, INT_COLUMNS, KEYWORD_COLUMNS
 
 _COUNT = re.compile(
@@ -301,9 +302,9 @@ def _predicate(column: str, match: str, value: object) -> tuple[str, list[Any]]:
         _compile_regex(pattern)
         return f"regexp_matches(coalesce({column}, ''), ?)", [pattern]
     if match == "cidr":
-        network = _cidr_network(str(value))
-        # try_cast rejects a bad address as NULL, so one bad row does not fail the query.
-        return f"try_cast({column} AS INET) <<= try_cast(? AS INET)", [network]
+        # A malformed address does not match and does not fail the query, and the match
+        # needs no DuckDB extension download.
+        return network_predicate(column, _cidr_network(str(value))), []
     if match in {"gt", "gte", "lt", "lte"}:
         op = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[match]
         number = _number(value)

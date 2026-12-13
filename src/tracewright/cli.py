@@ -15,9 +15,9 @@ from tracewright.evaluate import score_case
 from tracewright.files import PathRefusal, case_db_path
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.ingest.run import ingest_paths
-from tracewright.report import build_report, render_markdown
+from tracewright.report import build_navigator_layer, build_report, render_markdown
 from tracewright.store import CaseStore
-from tracewright.timeutil import parse_time
+from tracewright.timeutil import parse_time, parse_zone
 from tracewright.web.server import serve
 
 
@@ -41,6 +41,11 @@ def main(argv: list[str] | None = None) -> int:
     ingest = sub.add_parser("ingest", parents=[pre], allow_abbrev=False, help="normalize log exports into a case")
     ingest.add_argument("--case", required=True)
     ingest.add_argument("--input", action="append", required=True, dest="inputs")
+    ingest.add_argument(
+        "--text-time-zone",
+        default="UTC",
+        help="IANA zone (such as America/Chicago) of Splunk text event logs, which carry no offset",
+    )
 
     detect = sub.add_parser("detect", parents=[pre], allow_abbrev=False, help="run Sigma rules and native analytics")
     detect.add_argument("--case", required=True)
@@ -52,10 +57,13 @@ def main(argv: list[str] | None = None) -> int:
     hunt.add_argument("--limit", type=int, default=100)
 
     report = sub.add_parser(
-        "report", parents=[pre], allow_abbrev=False, help="write a redacted JSON or Markdown report"
+        "report",
+        parents=[pre],
+        allow_abbrev=False,
+        help="write a redacted JSON or Markdown report, or an ATT&CK Navigator layer",
     )
     report.add_argument("--case", required=True)
-    report.add_argument("--format", choices=("json", "md"), default="md")
+    report.add_argument("--format", choices=("json", "md", "navigator"), default="md")
     report.add_argument("--output", required=True)
     report.add_argument(
         "--full",
@@ -114,8 +122,9 @@ def _open(args: argparse.Namespace) -> CaseStore:
 
 def _ingest(args: argparse.Namespace) -> int:
     inputs = [Path(item) for item in args.inputs]
+    zone = parse_zone(args.text_time_zone)
     with _open(args) as store:
-        report = ingest_paths(store, inputs)
+        report = ingest_paths(store, inputs, text_zone=zone)
     print(report.to_json())
     return 0
 
@@ -150,6 +159,11 @@ def _hunt(args: argparse.Namespace) -> int:
 
 def _report(args: argparse.Namespace) -> int:
     with _open(args) as store:
+        if args.format == "navigator":
+            layer = build_navigator_layer(store, f"Tracewright case {args.case}")
+            Path(args.output).write_text(json.dumps(layer, indent=2), encoding="utf-8")
+            print(f"wrote {args.output}")
+            return 0
         report = build_report(store, full=bool(args.full))
     text = json.dumps(report, indent=2, default=_json_default) if args.format == "json" else render_markdown(report)
     Path(args.output).write_text(text, encoding="utf-8")

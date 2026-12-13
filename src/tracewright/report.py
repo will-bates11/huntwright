@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from typing import Any
 
@@ -184,6 +185,70 @@ def list_alerts(
     redacted = _redact(alerts)
     assert isinstance(redacted, list)
     return redacted, total
+
+
+_TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
+_SEVERITY_SCORE = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def build_navigator_layer(store: CaseStore, name: str) -> dict[str, Any]:
+    """An ATT&CK Navigator layer of the techniques this case's alerts map to.
+
+    Each technique is scored by its highest alert severity (1 low to 4 critical), so one
+    critical alert stands out over many low ones. Only technique ids, analytic ids, counts
+    and severities are written: no entities, addresses or evidence leave the case.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    rows = store.execute("SELECT analytic_id, severity, techniques FROM alerts").fetchall()
+    for analytic, severity, techniques in rows:
+        score = _SEVERITY_SCORE.get(str(severity or "").lower(), 1)
+        for raw in _split(techniques):
+            technique = raw.strip().upper()
+            if not _TECHNIQUE.fullmatch(technique):
+                continue
+            entry = found.setdefault(technique, {"score": 0, "alerts": 0, "analytics": set()})
+            entry["score"] = max(entry["score"], score)
+            entry["alerts"] += 1
+            entry["analytics"].add(str(analytic))
+    names = {value: key for key, value in _SEVERITY_SCORE.items()}
+    # Navigator only shows a sub-technique when its parent is expanded.
+    parents = {technique.split(".")[0] for technique in found if "." in technique}
+    techniques_out: list[dict[str, Any]] = []
+    for technique in sorted(found.keys() | parents):
+        item: dict[str, Any] = {"techniqueID": technique, "enabled": True}
+        if technique in parents:
+            item["showSubtechniques"] = True
+        seen = found.get(technique)
+        if seen is not None:
+            item["score"] = seen["score"]
+            item["comment"] = ", ".join(sorted(seen["analytics"]))[:1000]
+            item["metadata"] = [
+                {"name": "alerts", "value": str(seen["alerts"])},
+                {"name": "highest severity", "value": names[seen["score"]]},
+            ]
+        techniques_out.append(item)
+    layer = {
+        "name": name[:200],
+        "versions": {"layer": "4.5", "navigator": "5.1.0"},
+        "domain": "enterprise-attack",
+        "description": "Techniques seen in Tracewright alerts, scored by highest severity (1 low to 4 critical).",
+        "sorting": 3,
+        "hideDisabled": False,
+        "techniques": techniques_out,
+        "gradient": {"colors": ["#ffe766ff", "#ff6666ff"], "minValue": 1, "maxValue": 4},
+        "legendItems": [
+            {"label": label, "color": color}
+            for label, color in (
+                ("low", "#ffe766ff"),
+                ("medium", "#ffc266ff"),
+                ("high", "#ff9466ff"),
+                ("critical", "#ff6666ff"),
+            )
+        ],
+    }
+    redacted = _redact(layer)
+    assert isinstance(redacted, dict)
+    return redacted
 
 
 def _clamp_page(limit: int | None, offset: int) -> tuple[int | None, int]:

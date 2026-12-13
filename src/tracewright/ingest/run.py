@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, tzinfo
 from pathlib import Path
 
 from tracewright.files import PathRefusal, iter_log_files
@@ -34,6 +35,7 @@ class IngestReport:
     inventory_files: int = 0
     inventory_stored: int = 0
     inventory_unrecognized: int = 0
+    text_time_zone: str = "UTC"
 
     def to_json(self) -> str:
         return json.dumps(
@@ -53,13 +55,16 @@ class IngestReport:
                 "inventory_files": self.inventory_files,
                 "inventory_stored": self.inventory_stored,
                 "inventory_unrecognized": self.inventory_unrecognized,
+                "text_time_zone": self.text_time_zone,
             },
             indent=2,
         )
 
 
-def ingest_paths(store: CaseStore, inputs: list[Path], *, limit_errors: int = 50) -> IngestReport:
-    report = IngestReport()
+def ingest_paths(
+    store: CaseStore, inputs: list[Path], *, limit_errors: int = 50, text_zone: tzinfo = UTC
+) -> IngestReport:
+    report = IngestReport(text_time_zone=str(text_zone))
     try:
         files, skipped, inventory = iter_log_files(inputs)
     except PathRefusal:
@@ -74,7 +79,9 @@ def ingest_paths(store: CaseStore, inputs: list[Path], *, limit_errors: int = 50
         report.malformed += malformed
     for path in files:
         try:
-            stored, malformed, skipped_records, provider_counts = _load_file(store, path, report, limit_errors)
+            stored, malformed, skipped_records, provider_counts = _load_file(
+                store, path, report, limit_errors, text_zone
+            )
         except Exception as exc:
             report.files_failed += 1
             _remember_error(report, path, 0, type(exc).__name__, limit_errors)
@@ -103,6 +110,7 @@ def _load_file(
     path: Path,
     report: IngestReport,
     limit_errors: int,
+    text_zone: tzinfo,
 ) -> tuple[int, int, int, dict[str, int]]:
     resolved = path.resolve()
     src = str(resolved)
@@ -120,7 +128,7 @@ def _load_file(
         return written
 
     stored = 0
-    for item in iter_records(resolved):
+    for item in iter_records(resolved, text_zone=text_zone):
         if isinstance(item, ReadError):
             malformed += 1
             report.records += 1

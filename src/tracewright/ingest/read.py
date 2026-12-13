@@ -14,6 +14,7 @@ import re
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import BinaryIO, cast
 
@@ -35,7 +36,8 @@ def open_bytes(path: Path) -> io.BufferedIOBase | gzip.GzipFile:
     return path.open("rb")
 
 
-def iter_records(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    """Records of one file. text_zone applies to formats whose times carry no offset."""
     name = path.name.lower()
     if name.endswith((".tsv", ".tsv.gz")):
         yield from _iter_tsv(path)
@@ -58,7 +60,7 @@ def iter_records(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadErr
         elif mode == "xml":
             yield from _iter_xml_events(stream)
         elif mode == "winevent_text":
-            yield from _iter_winevent_text(stream)
+            yield from _iter_winevent_text(stream, text_zone)
         elif mode == "unknown":
             yield ReadError(1, "unrecognized_format")
         else:
@@ -506,7 +508,7 @@ _WINEVENT_TARGET_SECTIONS = frozenset(
 )
 
 
-def _iter_winevent_text(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+def _iter_winevent_text(chunks: Iterator[bytes], zone: tzinfo) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
     lines: list[str] = []
     size = 0
     number = 0
@@ -516,7 +518,7 @@ def _iter_winevent_text(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str
         if _WINEVENT_TEXT_START.match(line):
             if lines or oversized:
                 number += 1
-                yield ReadError(number, "line_too_large") if oversized else _parse_winevent_text(number, lines)
+                yield ReadError(number, "line_too_large") if oversized else _parse_winevent_text(number, lines, zone)
             lines, size, oversized = [line], len(raw), False
             continue
         if oversized or not lines:
@@ -528,7 +530,7 @@ def _iter_winevent_text(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str
         lines.append(line)
     if lines or oversized:
         number += 1
-        yield ReadError(number, "line_too_large") if oversized else _parse_winevent_text(number, lines)
+        yield ReadError(number, "line_too_large") if oversized else _parse_winevent_text(number, lines, zone)
 
 
 def _text_lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
@@ -554,15 +556,20 @@ def _text_lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
         yield bytes(buf)
 
 
-def _parse_winevent_text(number: int, lines: list[str]) -> tuple[int, dict[str, object]] | ReadError:
+def _parse_winevent_text(number: int, lines: list[str], zone: tzinfo) -> tuple[int, dict[str, object]] | ReadError:
     start = _WINEVENT_TEXT_START.match(lines[0])
     if start is None:
         return ReadError(number, "winevent_text")
     month, day, year, hour, minute, second, half = start.groups()
     hour_24 = int(hour) % 12 + (12 if half == "PM" else 0)
-    # The rendering carries no zone. It is taken as UTC, as Splunk's forwarders on
-    # Windows servers in a lab usually are; an offset in a real estate shows as skew.
-    record: dict[str, object] = {"TimeGenerated": f"{year}-{month}-{day}T{hour_24:02d}:{minute}:{second}Z"}
+    # The rendering carries no offset, so the caller names the forwarder's zone (UTC by
+    # default). In a repeated hour at the end of daylight time the first one is taken.
+    try:
+        local = datetime(int(year), int(month), int(day), hour_24, int(minute), int(second), tzinfo=zone)
+    except ValueError:
+        return ReadError(number, "winevent_text_time")
+    utc = local.astimezone(UTC)
+    record: dict[str, object] = {"TimeGenerated": utc.strftime("%Y-%m-%dT%H:%M:%SZ")}
     index = 1
     while index < len(lines):
         header = _WINEVENT_TEXT_HEADER.match(lines[index])

@@ -13,6 +13,7 @@ from typing import Any
 import duckdb
 
 from tracewright.models import Event
+from tracewright.netmatch import register as register_netmatch
 from tracewright.schema import COLUMN_NAMES, create_events_sql
 
 
@@ -92,6 +93,7 @@ class CaseStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.con = duckdb.connect(str(path))
+        register_netmatch(self.con)
         self._init()
 
     def close(self) -> None:

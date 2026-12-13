@@ -1,0 +1,429 @@
+{
+  "source": "Splunk attack_data (Apache-2.0), datasets/attack_techniques",
+  "url_base": "https://media.githubusercontent.com/media/splunk/attack_data/master/datasets/attack_techniques/",
+  "about": "Recordings Tracewright is checked against. Each listed analytic must raise at least one alert on its file. Files are pinned by SHA-256 and never committed; scripts/bench_real.py fetches them into a gitignored directory.",
+  "recordings": [
+    {
+      "path": "T1110.003/azure_ad_distributed_spray/azure_ad_distributed_spray.log",
+      "sha256": "e449c7a937e83f9795065e6ac215ad71ec80ae2fa66fdba0621326aa23bd7f85",
+      "bytes": 116354,
+      "expect": [
+        "TW-SPRAY-005"
+      ]
+    },
+    {
+      "path": "T1110.003/password_spraying_azuread/azuread_signin.log",
+      "sha256": "14b4ded54e61209e62cd8d883032a8bb3f33753cec0423510a725142ae36c0f6",
+      "bytes": 113331,
+      "expect": [
+        "TW-SPRAY-002"
+      ]
+    },
+    {
+      "path": "T1110.003/o365_distributed_spray/o365_distributed_spray.log",
+      "sha256": "3dbc91981ffc50b1aba5db9c5a164fa36837648674d36e4da4b1391b322a08aa",
+      "bytes": 48251,
+      "expect": [
+        "TW-SPRAY-005"
+      ]
+    },
+    {
+      "path": "T1110.003/o365_multiple_users_from_ip/o365_multiple_users_from_ip.log",
+      "sha256": "6851da671a8a97adbe394ac1cafca01c013e93bc34844679f69c572f9a6fe70e",
+      "bytes": 48331,
+      "expect": [
+        "TW-SPRAY-002"
+      ]
+    },
+    {
+      "path": "T1110.001/azure_ad_high_number_of_failed_authentications_for_user/azuread.log",
+      "sha256": "1d5c729dc5e864ca2894cceae832ff4119f17a709e1ec33838b3f60baab3af87",
+      "bytes": 105311,
+      "expect": [
+        "TW-SPRAY-002"
+      ]
+    },
+    {
+      "path": "T1110/azure_mfasweep_events/azure_mfasweep_events.log",
+      "sha256": "ac689b65ab72fc6bad434ebebba4f42c2c2a846c915225829d2914010f9d9ad0",
+      "bytes": 12480,
+      "expect": [
+        "TW-UA-001"
+      ]
+    },
+    {
+      "path": "T1110/o365_brute_force_login/o365_brute_force_login.json",
+      "sha256": "922f890f21279e6dcec8ec0f765e3451cb0715ba0640f014267c5d582998a16b",
+      "bytes": 2921420,
+      "expect": [
+        "TW-SPRAY-002"
+      ]
+    },
+    {
+      "path": "T1621/azure_ad_multiple_denied_mfa_requests/azure_ad_multiple_denied_mfa_requests.log",
+      "sha256": "2518337c58d1cb33f5559fc7292483fe9a50315338e8dd08f515e2ff01838481",
+      "bytes": 46430,
+      "expect": [
+        "TW-MFA-001"
+      ]
+    },
+    {
+      "path": "T1621/multiple_failed_mfa_requests/azure-audit.log",
+      "sha256": "5d8f745e133cd72ab407af5b15696ba10780a7b08f9ecba79584d880e4333709",
+      "bytes": 70941,
+      "expect": [
+        "TW-MFA-001"
+      ]
+    },
+    {
+      "path": "T1621/o365_multiple_failed_mfa_requests/o365_multiple_failed_mfa_requests.log",
+      "sha256": "0d04e336cbc59a39bfa8a267938fe6b229f4f7c69e8ad98351765725458d27e1",
+      "bytes": 706971,
+      "expect": [
+        "TW-MFA-001"
+      ]
+    },
+    {
+      "path": "T1558.003/atomic_red_team/windows-security.log",
+      "sha256": "1647b6eb3c96c336463a2443a029a2f066d59501f2ffde62485a0d07e927cbd6",
+      "bytes": 1278,
+      "expect": [],
+      "note": "One service ticket a domain controller requested for its own computer account; nothing to flag."
+    },
+    {
+      "path": "T1558.003/rubeus/windows-security.log",
+      "sha256": "b5d694ca38e0ad78f779cfd91421cb37bf2514cbbc6c25afa7ac84c1b24e9313",
+      "bytes": 459580,
+      "expect": [
+        "TW-KERB-001"
+      ]
+    },
+    {
+      "path": "T1558.003/kerberoasting_spn_request_with_rc4_encryption/windows-xml.log",
+      "sha256": "fd4d9e35bd90964710a2f67bd90476ac69301310256bb319b16662aa04821d79",
+      "bytes": 1127,
+      "expect": [
+        "TW-KERB-002"
+      ]
+    },
+    {
+      "path": "T1558.003/unusual_number_of_kerberos_service_tickets_requested/windows-xml.log",
+      "sha256": "e3e40630126969786c1a4c9cfcfea91773c5a4e3feb89cea28ac29fa6ef4117e",
+      "bytes": 174355,
+      "expect": [
+        "TW-KERB-001"
+      ]
+    },
+    {
+      "path": "T1087.004/azurehound/azurehound.log",
+      "sha256": "cc58d8a45683f320416be78da095d3328df18d6285b1698ad055b293031c38c6",
+      "bytes": 22074,
+      "expect": [
+        "TW-TOOL-001"
+      ]
+    },
+    {
+      "path": "T1098.001/azure_ad_federated_identity_credential/azure-audit.log",
+      "sha256": "68a71da7b6ee2370fd29439c2590620061973f11f2938261b98e489017653425",
+      "bytes": 2998,
+      "expect": [
+        "TW-APP-001"
+      ]
+    },
+    {
+      "path": "T1098.001/azure_ad_service_principal_credentials/azure-audit.log",
+      "sha256": "0a6de8d20356feb056af2d90a17d82012348236f70b67b60a57f680016b7326e",
+      "bytes": 1850,
+      "expect": [
+        "sigma:tw-sp-credential"
+      ]
+    },
+    {
+      "path": "T1098.001/o365_service_principal_credentials/o365_service_principal_credentials.log",
+      "sha256": "2350c20284ee8b53609b0176dca1764018a1357be00498b890fa36198d57b2d3",
+      "bytes": 5818,
+      "expect": [
+        "sigma:tw-sp-credential"
+      ]
+    },
+    {
+      "path": "T1098.003/azure_ad_admin_consent/azure_ad_admin_consent.log",
+      "sha256": "c111f6a37f01782328cb71bc944394c161733978b9eff68a99b72cdf63cad324",
+      "bytes": 16668,
+      "expect": [
+        "sigma:tw-oauth-grant"
+      ]
+    },
+    {
+      "path": "T1098.003/azure_ad_privileged_graph_perm_assigned/azure_ad_privileged_graph_perm_assigned.log",
+      "sha256": "5cf32a545e51a98ab5cf48be03ad3ad7b465c9ad65c6d48fb8349355134af696",
+      "bytes": 121193,
+      "expect": [
+        "TW-GRAPH-001"
+      ]
+    },
+    {
+      "path": "T1098.003/azure_ad_spn_privesc/azure_ad_spn_privesc.log",
+      "sha256": "1f7f30795dfc68a8bf307a438d12f58f01f2e640847916d9f7cbcf22e7bf0cfe",
+      "bytes": 3304,
+      "expect": [
+        "sigma:tw-privileged-app-role"
+      ]
+    },
+    {
+      "path": "T1528/azure_ad_user_consent_granted/azure_ad_user_consent_granted.log",
+      "sha256": "c246dccc71905891c49b06b0679c55fdcb25247eed513d6de5f45537e363aebb",
+      "bytes": 32822,
+      "expect": [
+        "sigma:tw-oauth-grant"
+      ]
+    },
+    {
+      "path": "T1528/device_code_authentication/azure-audit.log",
+      "sha256": "4348ea10f629c00182540f6885719ff098b182f1ec1139cb9f4f65c42b986f85",
+      "bytes": 48915,
+      "expect": [
+        "TW-DEVICECODE-001"
+      ]
+    },
+    {
+      "path": "T1059.001/encoded_powershell/windows-security.log",
+      "sha256": "9f4cc04679371d7e7699a85bb812adae3e2f000def8ac73213b868845e389371",
+      "bytes": 1409,
+      "expect": [
+        "TW-PS-001"
+      ]
+    },
+    {
+      "path": "T1059.001/encoded_powershell/windows-sysmon.log",
+      "sha256": "b9c8438a0d8cd62714a38ed093fc583c3318d1cac768c6513ad40a3b8203fd05",
+      "bytes": 2012605,
+      "expect": [],
+      "note": "Encoded PowerShell whose payload only writes Hello World; quiet by design."
+    },
+    {
+      "path": "T1098.003/azure_ad_assign_global_administrator/azure-audit.log",
+      "sha256": "ac21b7bdf60d28cbbd9237a399985b7cf7e2b351bacff026b4f9a8a28e135912",
+      "bytes": 32893,
+      "expect": [
+        "sigma:tw-entra-privileged-role"
+      ]
+    },
+    {
+      "path": "T1098.003/azure_ad_assign_privileged_role/azure-audit.log",
+      "sha256": "ab75d612bf81678393f1f26d53ae8fe884098ebace05306af8ee2a8d575bfcda",
+      "bytes": 5555,
+      "expect": [
+        "sigma:tw-entra-privileged-role"
+      ]
+    },
+    {
+      "path": "T1098.003/azure_ad_privileged_role_serviceprincipal/azure-audit.log",
+      "sha256": "6adc41923c5206e35a9640ba0df8922def2914e2d952dc95774f1fe45362849b",
+      "bytes": 180130,
+      "expect": [
+        "sigma:tw-entra-privileged-role"
+      ]
+    },
+    {
+      "path": "T1098.003/o365_high_priv_role_assigned/o365_high_priv_role_assigned.log",
+      "sha256": "bf1dd93cef69ae323407fc710174a4b8ef77d42dc3bb9fc081847c96d518621c",
+      "bytes": 7616,
+      "expect": [
+        "sigma:tw-entra-privileged-role"
+      ]
+    },
+    {
+      "path": "T1098.003/o365_privileged_graph_perm_assigned/o365_privileged_graph_perm_assigned.log",
+      "sha256": "54cfe81e08be3c9d04af3f9bfd41aa340b15d7c7a83fd0083797facc7c9287e0",
+      "bytes": 12768,
+      "expect": [],
+      "known_miss": true,
+      "note": "Application requests privileged permissions without being granted them; no check yet."
+    },
+    {
+      "path": "T1098.003/o365_spn_privesc/o365_spn_privesc.log",
+      "sha256": "5fd853a800b09b75856ea305dbeb1db5516cce45a3dde9352a85548375322255",
+      "bytes": 3675,
+      "expect": [
+        "sigma:tw-privileged-app-role"
+      ]
+    },
+    {
+      "path": "T1098.003/o365_admin_consent/o365_admin_consent.log",
+      "sha256": "865fb664283b162535ef27b3cf817c19cf989c15c55d7a6a4c8d0efa296da606",
+      "bytes": 12379,
+      "expect": [
+        "sigma:tw-oauth-grant"
+      ]
+    },
+    {
+      "path": "T1098.003/azure_ad_bypass_admin_consent/azure_ad_bypass_admin_consent.log",
+      "sha256": "54aef4bfbfc7cd837952edd2cae4addb6e5f790522f397e033a5801dbe2d58b1",
+      "bytes": 7147,
+      "expect": [
+        "sigma:tw-mailbox-app-permission"
+      ]
+    },
+    {
+      "path": "T1098.005/azure_ad_register_new_mfa_method/azure_ad_register_new_mfa_method.log",
+      "sha256": "c99d21c5ffc0a698829aa9be7fc91f10e1ac5154c89dd12d9c16b3a9da1c8cc7",
+      "bytes": 125080,
+      "expect": [],
+      "known_miss": true,
+      "note": "New MFA method registered; no check yet."
+    },
+    {
+      "path": "T1098/azure_ad_add_serviceprincipal_owner/azure-audit.log",
+      "sha256": "6946347f2fa7a052851e95deedf57346b469291450feae594c6eeed126000af8",
+      "bytes": 42449,
+      "expect": [
+        "TW-OWNER-001"
+      ]
+    },
+    {
+      "path": "T1098/azure_ad_set_immutableid/azure-audit.log",
+      "sha256": "0d94384457988341c6be23cb71385b75ee04f93cfab5360c03d13ee4141351f6",
+      "bytes": 1565,
+      "expect": [
+        "TW-ANCHOR-001"
+      ]
+    },
+    {
+      "path": "T1098/o365_add_app_registration_owner/o365_add_app_registration_owner.log",
+      "sha256": "210640d342031983ffc198280139663955e8178acab96b5c0d008b61acf0c042",
+      "bytes": 1863,
+      "expect": [
+        "TW-OWNER-001"
+      ]
+    },
+    {
+      "path": "T1110.001/azure_ad_successful_authentication_from_different_ips/azuread.log",
+      "sha256": "7de7bf2e60ee2746ab4cabfb714ffc42e7a1d839e7b5f33b2b0d07f228266a86",
+      "bytes": 58284,
+      "expect": [],
+      "known_miss": true,
+      "note": "Successful sign-ins from several addresses; no check yet."
+    },
+    {
+      "path": "T1110.001/o365_high_number_authentications_for_user/o365_high_number_authentications_for_user.log",
+      "sha256": "290be7bb862b8875698081116506ee57d0c074d5b8cd17fbf774583a29ecff94",
+      "bytes": 34077,
+      "expect": [
+        "TW-SPRAY-002"
+      ]
+    },
+    {
+      "path": "T1078/o365_excessive_sso_logon_errors/o365_excessive_sso_logon_errors.json",
+      "sha256": "6e0cadc02cb982070d8ce47da6ae771f9fba9ae81badf1be99c1c728199979b4",
+      "bytes": 2792,
+      "expect": [],
+      "known_miss": true,
+      "note": "Splunk REST search export rows carry no event time."
+    },
+    {
+      "path": "T1078/azure_ad_multiple_appids_and_useragents_auth/azure_ad_multiple_appids_and_useragents_auth.log",
+      "sha256": "58b05aa2bfa6af25b30c0ff84613450a3a42dfdab05455930ac48cec59e216f4",
+      "bytes": 40240,
+      "expect": [
+        "TW-UA-001"
+      ]
+    },
+    {
+      "path": "T1114.003/o365_email_forwarding_rule_created/o365_email_forwarding_rule_created.log",
+      "sha256": "c21fa4251644f131001ac50b39401afaa3d128f39f9fc7f3c657ccd8b0641cdf",
+      "bytes": 8494,
+      "expect": [
+        "sigma:tw-inbox-rule-forwarding"
+      ]
+    },
+    {
+      "path": "T1114.003/o365_mailbox_forwarding_enabled/o365_mailbox_forwarding_enabled.json",
+      "sha256": "912220b794ed21d33f9dc4cb5d2fdd0ccbcdd9e974c513c005c394e49f9942f4",
+      "bytes": 128691,
+      "expect": [
+        "sigma:tw-mailbox-forwarding"
+      ]
+    },
+    {
+      "path": "T1114/o365_new_forwarding_mailflow_rule_created/o365_new_forwarding_mailflow_rule_created.log",
+      "sha256": "f5261f21a4f6cfe3274cd11ea667c25a674867cc617a241286092f4839156abf",
+      "bytes": 4724,
+      "expect": [
+        "sigma:tw-transport-rule-forwarding"
+      ]
+    },
+    {
+      "path": "T1114.002/o365_multiple_mailboxes_accessed_via_api/o365_multiple_mailboxes_accessed_via_api.log",
+      "sha256": "cb3acfebbf05a2db04cc4edc1d2657612951c4e1792bcf6a001b259c9a831d5e",
+      "bytes": 11011,
+      "expect": [
+        "TW-MAIL-001"
+      ]
+    },
+    {
+      "path": "T1136.003/o365_new_federated_domain_added/o365_add_federated_domain.log",
+      "sha256": "869657dfd6c84e3760c6e95d3c81a3160c3127143a76999835398abc6be9c820",
+      "bytes": 1634,
+      "expect": [
+        "sigma:tw-domain-added"
+      ]
+    },
+    {
+      "path": "T1484.002/new_federated_domain/azure-audit.log",
+      "sha256": "9fa58c9a97146f00c4ca51d24128336f46d0b3ff11528d89fd03a232b4e0e378",
+      "bytes": 3255,
+      "expect": [
+        "sigma:tw-domain-federation"
+      ]
+    },
+    {
+      "path": "T1185/azure_ad_concurrent_sessions_from_different_ips/azuread.log",
+      "sha256": "e8dcbe04a2ee019a444a8242634c2eec2315a6cd29e2d464efe0300e238fc7d2",
+      "bytes": 75840,
+      "expect": [],
+      "known_miss": true,
+      "note": "Concurrent sessions from different addresses; no check yet."
+    },
+    {
+      "path": "T1136.003/azure_ad_multiple_service_principals_created/azure_ad_multiple_service_principals_created.log",
+      "sha256": "d1c451538151400bf9cfc488ade5c3f263d316b37fb183c4c773a2f97473e8d6",
+      "bytes": 50500,
+      "expect": [],
+      "known_miss": true,
+      "note": "Many service principals created in a burst; no check yet."
+    },
+    {
+      "path": "T1003.006/mimikatz/xml-windows-security.log",
+      "sha256": "a6aae604a62bc25f84851071a28b5acf63bb23a7246749f38d69bf0b180ed2b2",
+      "bytes": 16106,
+      "expect": [
+        "sigma:tw-dcsync"
+      ]
+    },
+    {
+      "path": "T1003.006/impacket/windows-security.log",
+      "sha256": "90866301fc414b4bd4a13f287c3fa7e5af5cc6af3765b0fb2870c196c0b409f5",
+      "bytes": 4953,
+      "expect": [
+        "sigma:tw-dcsync"
+      ]
+    },
+    {
+      "path": "T1003.001/atomic_red_team/windows-sysmon.log",
+      "sha256": "a1905850598f1e943708c3329190e29c6cb046389c1575cb2afd6369b5f269f1",
+      "bytes": 14235927,
+      "expect": [
+        "sigma:tw-credential-dump-module"
+      ]
+    },
+    {
+      "path": "T1021.006/lateral_movement_psh/windows-powershell-xml.log",
+      "sha256": "4dcc608c6f827d40fd1be046334c12e8b6ec2c0363b6cb0b69fefcef7c295b03",
+      "bytes": 5021,
+      "expect": [
+        "sigma:tw-powershell-amsi"
+      ]
+    }
+  ]
+}

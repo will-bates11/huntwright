@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _FRACTION = re.compile(r"(\.\d+)(?=Z|[+-]\d{2}:?\d{2}$|$)")
 _DOTNET = re.compile(r"/Date\((-?\d+)\)/")
+# IANA keys only. zoneinfo refuses paths itself; this keeps the error message plain too.
+_ZONE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
+
+
+def parse_zone(name: str) -> tzinfo:
+    """The zone for an IANA name such as America/Chicago, or UTC for "UTC"."""
+    if name.upper() == "UTC":
+        return UTC
+    if len(name) > 64 or not _ZONE_NAME.fullmatch(name):
+        raise ValueError(f"unknown time zone {name!r}")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"unknown time zone {name!r}") from exc
 
 
 def as_utc(value: datetime) -> datetime:

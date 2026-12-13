@@ -1,6 +1,6 @@
 title: Mailbox inbox rule changed
 id: tw-inbox-rule
-description: An inbox rule was created or updated. Rules that forward mail are reported by tw-inbox-rule-forwarding.
+description: An inbox rule was created or updated. Most are users filing their own mail, so this is low. Rules that forward mail are reported by tw-inbox-rule-forwarding, and rules that hide mail by tw-inbox-rule-hiding.
 status: stable
 logsource:
   product: m365
@@ -14,8 +14,20 @@ detection:
       - ForwardTo
       - ForwardAsAttachmentTo
       - RedirectTo
-  condition: selection and not forwarding
-level: medium
+  delete:
+    target.resource|contains: DeleteMessage
+  hidden_folder:
+    target.resource|contains: 'MoveToFolder:'
+  mark_read:
+    target.resource|contains: MarkAsRead
+  words:
+    target.resource|contains:
+      - SubjectContainsWords
+      - SubjectOrBodyContainsWords
+      - BodyContainsWords
+      - FromAddressContainsWords
+  condition: selection and not forwarding and not (delete or hidden_folder or (mark_read and words))
+level: low
 tags:
   - attack.defense_evasion
   - attack.t1564.008

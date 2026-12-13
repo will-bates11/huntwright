@@ -9,7 +9,8 @@ mypy
 pytest
 pip-audit
 
-if grep -RIn \
+# The em dash as its UTF-8 bytes: $'\u2014' stays literal text under a POSIX locale.
+if LC_ALL=C grep -RIn \
   --exclude-dir=.venv \
   --exclude-dir=.git \
   --exclude-dir=data \
@@ -19,7 +20,7 @@ if grep -RIn \
   --exclude-dir=.pytest_cache \
   --exclude-dir=build \
   --exclude-dir=dist \
-  -e $'\u2014' .; then
+  -e $'\xe2\x80\x94' .; then
   echo "Remove Unicode em dashes before committing."
   exit 1
 fi
