@@ -11,9 +11,8 @@ import ipaddress
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from tracewright.files import dataset_name
+from tracewright.jsonutil import dumps, loads
 from tracewright.models import Event
 from tracewright.timeutil import parse_time
 
@@ -714,7 +713,7 @@ def _extra_microsoft(view: _View) -> str:
         value = view.get(key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool):
             extra[key] = value if not isinstance(value, str) else value[:200]
-    return orjson.dumps(extra).decode()
+    return dumps(extra)
 
 
 def _extra_elastic(record: dict[str, Any]) -> str:
@@ -728,7 +727,7 @@ def _extra_elastic(record: dict[str, Any]) -> str:
     priority = _ecs(record, "falco.priority") or record.get("priority")
     if isinstance(priority, str):
         extra["priority"] = priority[:40]
-    return orjson.dumps(extra).decode()
+    return dumps(extra)
 
 
 def _ecs(record: dict[str, Any], dotted: str) -> Any:
@@ -877,8 +876,8 @@ def _as_obj(value: object) -> object:
         stripped = value.strip()
         if stripped.startswith("{") or stripped.startswith("["):
             try:
-                return orjson.loads(stripped)
-            except orjson.JSONDecodeError:
+                return loads(stripped)
+            except ValueError:
                 return value
     return value
 
@@ -895,8 +894,8 @@ def _text(value: object, limit: int = 2000) -> str | None:
         return None
     if isinstance(value, (dict, list)):
         try:
-            raw = orjson.dumps(value).decode()
-        except TypeError:
+            raw = dumps(value)
+        except (TypeError, ValueError):
             raw = str(value)
     else:
         raw = str(value).strip()

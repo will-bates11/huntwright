@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
 
-import orjson
+from tracewright.jsonutil import loads
 
 MAX_RECORD_BYTES = 8 * 1024 * 1024
 _CHUNK = 1024 * 1024
@@ -121,8 +121,8 @@ def _parse_line(line_no: int, raw: bytes) -> Iterator[tuple[int, dict[str, objec
     if stripped.startswith(b"\xef\xbb\xbf"):
         stripped = stripped[3:]
     try:
-        obj = orjson.loads(stripped)
-    except orjson.JSONDecodeError:
+        obj = loads(stripped)
+    except ValueError:
         yield ReadError(line_no, "json")
         return
     if isinstance(obj, dict):
@@ -179,7 +179,7 @@ class _DocumentScanner:
     """Pull objects out of a JSON array or a wrapper object with a records/value array.
 
     The scanner only understands enough structure to slice values. Each slice is parsed
-    with orjson. A bad slice becomes a ReadError and scanning continues when the braces
+    as JSON. A bad slice becomes a ReadError and scanning continues when the braces
     still balance.
     """
 
@@ -216,8 +216,8 @@ class _DocumentScanner:
         raw = bytes(self.buf)
         self.buf.clear()
         try:
-            obj = orjson.loads(raw)
-        except orjson.JSONDecodeError:
+            obj = loads(raw)
+        except ValueError:
             self.out.append(ReadError(self.index, "json"))
             return
         if isinstance(obj, dict):

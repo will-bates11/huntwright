@@ -21,4 +21,4 @@ A case database is sensitive even after redaction: it contains account names, ad
 
 ## Dependencies
 
-Runtime dependencies are DuckDB, orjson, and PyYAML. `bash scripts/check.sh` runs `pip-audit`. Do not disable that check to make a build pass.
+Runtime dependencies are DuckDB and PyYAML. JSON is parsed with the standard library: log records are untrusted input, and a native parser is one more place for a memory-safety bug. `bash scripts/check.sh` runs `pip-audit`. Do not disable that check to make a build pass.
