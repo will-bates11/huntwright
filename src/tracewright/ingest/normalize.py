@@ -502,18 +502,39 @@ def _activity_operation(event: Event, view: _View) -> None:
             event.message = f"{display} | {event.message}" if event.message else display
 
 
+# Lowercased field names asked for by the normalizers. The names come from this module,
+# so the cache stays small; the cap guards against a caller passing record keys.
+_LOWERED: dict[str, str] = {}
+_LOWERED_MAX = 4096
+
+
+def _lowered(name: str) -> str:
+    low = _LOWERED.get(name)
+    if low is None:
+        low = name.lower()
+        if len(_LOWERED) < _LOWERED_MAX:
+            _LOWERED[name] = low
+    return low
+
+
 class _View:
+    __slots__ = ("raw", "_lower")
+
     def __init__(self, record: dict[str, Any]) -> None:
         self.raw = record
         self._lower = {str(key).lower(): value for key, value in record.items()}
 
     def get(self, *names: str) -> Any:
+        # Called tens of times per record, so it avoids repeated lookups and lowering.
+        raw = self.raw
         for name in names:
-            if name in self.raw and self.raw[name] not in (None, ""):
-                return self.raw[name]
+            value = raw.get(name)
+            if value is not None and value != "":
+                return value
+        lower = self._lower
         for name in names:
-            value = self._lower.get(name.lower())
-            if value not in (None, ""):
+            value = lower.get(_LOWERED.get(name) or _lowered(name))
+            if value is not None and value != "":
                 return value
         return None
 

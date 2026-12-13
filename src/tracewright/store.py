@@ -188,12 +188,20 @@ class CaseStore:
             """
         )
 
-    def insert_events(self, events: Iterable[Event], batch_size: int = 4000) -> int:
+    def insert_events(self, events: Iterable[Event], batch_size: int = 20_000) -> int:
+        return self.insert_rows((event.as_tuple() for event in events), batch_size)
+
+    def insert_rows(self, rows: Iterable[tuple[object, ...]], batch_size: int = 20_000) -> int:
+        """Insert rows in COLUMN_NAMES order. Returns how many were new.
+
+        Each merge statement has a fixed cost, so larger batches load faster; 20,000 rows
+        keeps the Python-side batch to a few tens of megabytes.
+        """
         self._ensure_stage()
         batch: list[tuple[object, ...]] = []
         written = 0
-        for event in events:
-            batch.append(event.as_tuple())
+        for row in rows:
+            batch.append(row)
             if len(batch) >= batch_size:
                 written += self._insert_batch(batch)
                 batch.clear()

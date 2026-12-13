@@ -77,6 +77,8 @@ tracewright serve --case lab
 
 The UI listens on `http://127.0.0.1:8765/`. Cases are stored under `./cases/`, which is gitignored.
 
+Ingest normalizes records in worker processes when the input is 32 MB or more and the machine has at least 3 CPUs: one process per CPU, less one for reading and writing, up to 8. `--workers N` sets the count, and `--workers 0` keeps everything in one process. The stored rows and the ingest report are the same either way. On a 4-CPU machine a simulated week of 139 MB (339,000 records) loads in about 26 seconds with workers and 53 seconds without.
+
 ## Tuning
 
 A tuning file is YAML. Every key is checked: an unknown key, a malformed entry, or an allow entry wider than the rules below stops `detect` with exit code 1 and leaves the case unchanged.

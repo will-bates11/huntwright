@@ -14,7 +14,7 @@ from tracewright.detect.run import packaged_rules_dir, run_detections
 from tracewright.evaluate import score_case
 from tracewright.files import PathRefusal, case_db_path
 from tracewright.hunt import HuntError, run_hunt
-from tracewright.ingest.run import ingest_paths
+from tracewright.ingest.run import MAX_WORKERS_ALLOWED, ingest_paths
 from tracewright.report import build_navigator_layer, build_report, render_markdown
 from tracewright.store import CaseStore
 from tracewright.timeutil import parse_time, parse_zone
@@ -46,6 +46,12 @@ def main(argv: list[str] | None = None) -> int:
         "--text-time-zone",
         default="UTC",
         help="IANA zone (such as America/Chicago) of Splunk text event logs, which carry no offset",
+    )
+    ingest.add_argument(
+        "--workers",
+        type=_workers,
+        default=None,
+        help="processes that normalize records (0 for none); by default chosen from input size and CPU count",
     )
 
     detect = sub.add_parser("detect", parents=[pre], allow_abbrev=False, help="run Sigma rules and native analytics")
@@ -126,11 +132,21 @@ def _open(args: argparse.Namespace) -> CaseStore:
     return CaseStore(path)
 
 
+def _workers(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a whole number") from exc
+    if not 0 <= value <= MAX_WORKERS_ALLOWED:
+        raise argparse.ArgumentTypeError(f"must be from 0 to {MAX_WORKERS_ALLOWED}")
+    return value
+
+
 def _ingest(args: argparse.Namespace) -> int:
     inputs = [Path(item) for item in args.inputs]
     zone = parse_zone(args.text_time_zone)
     with _open(args) as store:
-        report = ingest_paths(store, inputs, text_zone=zone)
+        report = ingest_paths(store, inputs, text_zone=zone, workers=args.workers)
     print(report.to_json())
     return 0
 
