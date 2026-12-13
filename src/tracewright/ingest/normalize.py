@@ -113,6 +113,7 @@ _TIME_KEYS = (
     "createdDateTime",
     "activityDateTime",
     "CreationDate",
+    "CreationTime",
     "Received",
     "eventTimestamp",
     "time",
@@ -129,7 +130,7 @@ def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
     source = record.get("_source")
     if isinstance(source, dict) and ("_index" in record or "_id" in record):
         record = source
-    merged = _unwrap_audit(record)
+    merged = _unwrap_diagnostic(_unwrap_audit(record))
     if _is_elastic(merged, path):
         event = _from_elastic(merged, path)
     else:
@@ -149,6 +150,46 @@ def _unwrap_audit(record: dict[str, Any]) -> dict[str, Any]:
             merged.setdefault(key, value)
         return merged
     return record
+
+
+# Azure Monitor diagnostic settings (storage account or Event Hub) wrap Entra and Graph
+# logs as {"time", "category", "properties": {...}}. The category names the table.
+_DIAGNOSTIC_TABLES = {
+    "signinlogs": "SigninLogs",
+    "noninteractiveusersigninlogs": "AADNonInteractiveUserSignInLogs",
+    "serviceprincipalsigninlogs": "AADServicePrincipalSignInLogs",
+    "managedidentitysigninlogs": "AADManagedIdentitySignInLogs",
+    "auditlogs": "AuditLogs",
+    "provisioninglogs": "AADProvisioningLogs",
+    "riskyusers": "AADRiskyUsers",
+    "userriskevents": "AADUserRiskEvents",
+    "microsoftgraphactivitylogs": "MicrosoftGraphActivityLogs",
+}
+_DIAGNOSTIC_TABLE_KEY = "_tracewright_table"
+_DIAGNOSTIC_TABLE_NAMES = frozenset(_DIAGNOSTIC_TABLES.values())
+
+
+def _unwrap_diagnostic(record: dict[str, Any]) -> dict[str, Any]:
+    properties = record.get("properties")
+    category = record.get("category")
+    if not isinstance(properties, dict) or not isinstance(category, str) or "time" not in record:
+        return record
+    table = _DIAGNOSTIC_TABLES.get(category.lower())
+    if table is None:
+        return record
+    # Properties hold the table columns. The envelope only fills gaps, so a nested
+    # category (UserManagement) or location object is not replaced by the wrapper's.
+    # Its identity field is a display name, not the account, so it is left out.
+    merged = {key: value for key, value in properties.items()}
+    for key, value in record.items():
+        if key not in {"properties", "identity"}:
+            merged.setdefault(key, value)
+    # Entra writes one record per MFA attempt inside a sign-in, all with the sign-in's
+    # createdDateTime. The envelope time is when each attempt was logged, which is what
+    # Log Analytics stores as TimeGenerated, so retries stay distinct events.
+    merged["TimeGenerated"] = record["time"]
+    merged[_DIAGNOSTIC_TABLE_KEY] = table
+    return merged
 
 
 def _is_elastic(record: dict[str, Any], path: Path) -> bool:
@@ -227,11 +268,16 @@ def _from_elastic(record: dict[str, Any], path: Path) -> Event:
 
 def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
     view = _View(record)
-    dataset = dataset_name(path)
+    # Only a name the diagnostic unwrap could have set is trusted; the key is not stripped
+    # from input, so a record that carries it on its own must not pick its table.
+    table = record.get(_DIAGNOSTIC_TABLE_KEY)
+    dataset = table if table in _DIAGNOSTIC_TABLE_NAMES else dataset_name(path)
     provider, product, service, category = _microsoft_kind(dataset, path, view)
     when = parse_time(view.get(*_TIME_KEYS))
     action = _action(view)
-    code = _text(view.get("EventID", "EventId", "ResultType", "RecordType", "statusCode", "ResponseStatusCode"))
+    code = _text(
+        view.get("EventID", "EventId", "ResultType", "ErrorNumber", "RecordType", "statusCode", "ResponseStatusCode")
+    )
     user = _user(view)
     target_user, target_resource = _targets(view)
     source = _ip(view.get(*_IP_KEYS) or view.get("RemoteIp", "CallerIp", "clientIp_s"))
@@ -276,7 +322,11 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         )
     )
     host = _text(view.get("Computer", "DeviceName", "HostName", "hostname_s", "Resource", "host"))
-    agent = _text(view.get("UserAgent", "userAgent", "csUserAgent", "csUserAgent_s", "userAgent_s"), 800)
+    agent = _text(
+        view.get("UserAgent", "userAgent", "csUserAgent", "csUserAgent_s", "userAgent_s")
+        or _extended(view, "UserAgent"),
+        800,
+    )
     session = _text(view.get("CorrelationId", "correlationId", "SessionId", "UniqueTokenIdentifier"))
     app = _text(view.get("AppDisplayName", "AppId", "Application", "Workload", "ResourceDisplayName"))
     cloud_account = _text(view.get("AADTenantId", "TenantId", "tenantId", "SubscriptionId"))
@@ -319,10 +369,10 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         http_method=method.upper() if method and method.isalpha() else method,
         http_status=status,
         process_name=_text(
-            view.get("ProcessName", "Process", "NewProcessName", "FileName", "InitiatingProcessFileName")
+            view.get("ProcessName", "Process", "NewProcessName", "Image", "FileName", "InitiatingProcessFileName")
         ),
         process_command_line=command,
-        parent_process_name=_text(view.get("ParentProcessName", "InitiatingProcessFileName")),
+        parent_process_name=_text(view.get("ParentProcessName", "ParentImage", "InitiatingProcessFileName")),
         file_path=_text(view.get("FilePath", "FolderPath", "ObjectName", "OfficeObjectId")),
         dns_question=_text(view.get("QueryName", "DnsQuery", "Name")),
         severity=_norm_severity(_text(view.get("Severity", "RiskLevelDuringSignIn", "Level"))),
@@ -477,11 +527,25 @@ def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
         if "activitydisplayname" in view.keys_lower():
             return ("entra", "entra", "auditlogs", "iam")
         return ("entra", "entra", "signinlogs", "authentication")
-    if hint == "ual" or ("creationdate" in view.keys_lower() and "workload" in view.keys_lower()):
-        return ("ual", "m365", "unifiedaudit", "iam")
-    if hint == "azure_activity" or "operationname" in view.keys_lower():
-        return ("azure_activity", "azure", "activitylogs", "cloud")
     keys = view.keys_lower()
+    if hint == "ual" or (("creationdate" in keys or "creationtime" in keys) and "workload" in keys):
+        if _ual_sign_in(view):
+            return ("ual", "entra", "signinlogs", "authentication")
+        if _ual_directory_audit(view):
+            return ("ual", "entra", "auditlogs", "iam")
+        return ("ual", "m365", "unifiedaudit", "iam")
+    if hint == "azure_activity" or "operationname" in keys:
+        return ("azure_activity", "azure", "activitylogs", "cloud")
+    if "eventid" in keys and "channel" in keys:
+        # Windows events saved as XML name their log in Channel.
+        channel = str(view.get("Channel") or "").lower()
+        if channel == "security":
+            return ("windows", "windows", "security", "host")
+        if "sysmon" in channel:
+            return ("windows", "windows", "sysmon", "process")
+        if "powershell" in channel:
+            return ("windows", "windows", "powershell", "process")
+        return ("windows", "windows", "event", "host")
     if "cip" in keys or "csuristem" in keys or "csuristem_s" in keys:
         return (hint if hint != "sentinel" else "sentinel", "web", "iis", "web")
     if "scriptblocktext" in keys or "payload" in keys:
@@ -489,6 +553,36 @@ def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
     if "timegenerated" in keys:
         return ("sentinel", "azure", "diagnostics", "other")
     return (hint, "other", "other", "other")
+
+
+_UAL_SIGN_IN = {"userloggedin": "success", "userloginfailed": "failure"}
+
+
+def _extended(view: _View, name: str) -> object:
+    """A value from the Unified Audit Log's ExtendedProperties name/value list."""
+    pairs = _as_obj(view.get("ExtendedProperties"))
+    if not isinstance(pairs, list):
+        return None
+    for pair in pairs[:50]:
+        if isinstance(pair, dict) and str(pair.get("Name", "")).lower() == name.lower():
+            return pair.get("Value")
+    return None
+
+
+def _ual_directory_audit(view: _View) -> bool:
+    """A directory change the Unified Audit Log copied from Entra audit logs (RecordType 8)."""
+    return str(view.get("Workload") or "").lower() == "azureactivedirectory" and str(view.get("RecordType")) == "8"
+
+
+def _ual_sign_in(view: _View) -> str | None:
+    """Outcome of an Entra sign-in as the Unified Audit Log records it, or None.
+
+    ResultStatus on these records describes the audit write, so UserLoginFailed often
+    carries ResultStatus Success. The operation name is the sign-in outcome.
+    """
+    if str(view.get("Workload") or "").lower() != "azureactivedirectory":
+        return None
+    return _UAL_SIGN_IN.get(str(view.get("Operation") or "").lower())
 
 
 def _provider_hint(path: Path) -> str:
@@ -715,6 +809,9 @@ def _message(view: _View, action: str | None, resource: str | None) -> str | Non
 
 
 def _microsoft_outcome(view: _View, category: str) -> str:
+    ual = _ual_sign_in(view)
+    if ual:
+        return ual
     status = _as_obj(view.get("status", "Status"))
     if isinstance(status, dict):
         code = status.get("errorCode", status.get("code"))
@@ -775,6 +872,7 @@ def _extra_microsoft(view: _View) -> str:
         "OperationNameValue",
         "ActivityStatusValue",
         "ClientAppUsed",
+        "AuthenticationProtocol",
         "TicketEncryptionType",
         "ServiceName",
         "Status",

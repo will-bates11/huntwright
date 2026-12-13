@@ -83,15 +83,15 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 
 | Product | Service | Typical input |
 | --- | --- | --- |
-| entra | signinlogs | SigninLogs, AAD sign-in tables, Entra sign-in exports, Defender identity logons |
-| entra | auditlogs | AuditLogs, directoryAudits |
+| entra | signinlogs | SigninLogs, AAD sign-in tables, Entra sign-in exports, Defender identity logons, Unified Audit Log `UserLoggedIn` and `UserLoginFailed` records from Entra ID |
+| entra | auditlogs | AuditLogs, directoryAudits, Unified Audit Log directory records (RecordType 8) |
 | azure | graph | MicrosoftGraphActivityLogs, GraphAPIAuditEvents |
 | azure | activitylogs | AzureActivity, Activity Log files |
 | azure | diagnostics | AzureDiagnostics and unrecognized Sentinel tables |
 | web | applicationgateway | AGWAccessLogs, AGWFirewallLogs |
 | web | iis | W3CIISLog and IIS-shaped custom logs |
 | web | application | Elastic documents with HTTP or URL fields and no more specific dataset |
-| windows | security | SecurityEvent and Elastic `system.security` |
+| windows | security | SecurityEvent, Elastic `system.security`, and Security channel events saved as XML |
 | windows | sysmon | Sysmon operational |
 | windows | powershell | PowerShell transcripts and operational logs |
 | windows | process | Defender DeviceProcessEvents |
@@ -101,12 +101,18 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | k8s | audit | Kubernetes audit |
 | falco | events | Falco |
 | m365 | officeactivity | OfficeActivity |
-| m365 | unifiedaudit | Unified Audit Log |
+| m365 | unifiedaudit | Unified Audit Log records from other workloads |
 | m365 | email | Defender email tables |
 | network | dns | DNS tables |
 | network | flow | VNet flow analytics |
 | azure | metrics | AzureMetrics, Usage |
 | azure | heartbeat | Heartbeat |
+
+Azure Monitor diagnostic exports (one JSON object per record with `time`, `category`, and `properties`) are classified by `category`, so a file of sign-ins is read as SigninLogs whatever it is called. Fields in `properties` win over the envelope, except that `TimeGenerated` is taken from the envelope `time`: Entra writes one record per MFA attempt with the same request id and creation time, and only the envelope time tells them apart. The envelope `identity` is a display name and is not used as the account.
+
+In Unified Audit Log sign-in records, `ResultStatus` describes the audit write, so the outcome comes from the operation name, the result code from `ErrorNumber`, and the user agent from `ExtendedProperties`.
+
+Windows events saved as XML are read one `<Event>` at a time. A record with a DTD or entity declaration is refused, an event without `EventID` is counted as malformed, and an event larger than 8 MB is skipped.
 
 `event.category` is set from the same classification, or from ECS `event.category` when the document already has one.
 

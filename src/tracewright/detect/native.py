@@ -579,6 +579,89 @@ def kerberoast_sql() -> str:
     )
 
 
+# User agents that name a tool built for attacking Entra ID and Azure. Kept to names whose
+# default user agent is documented, so a match is a strong signal on its own.
+ATTACK_TOOL_AGENTS = ("azurehound",)
+
+
+def tool_user_agent_sql() -> str:
+    """Requests whose user agent names an Azure attack tool (T1087.004), one row per session.
+
+    The entity is the user when the log names one and the source address otherwise,
+    because Graph activity logs often carry only the calling application.
+    """
+    pattern = "|".join(ATTACK_TOOL_AGENTS)
+    return _sessions(
+        entity="coalesce(nullif(user_name, ''), source_ip)",
+        table="events_deduped",
+        where=f"""user_agent IS NOT NULL
+          AND regexp_matches(lower(user_agent), '({pattern})')
+          AND coalesce(nullif(user_name, ''), source_ip) IS NOT NULL""",
+        gap_minutes=60,
+        extra=", user_name, source_ip, lower(user_agent) AS agent",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'user agent ' || any_value(agent) AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+def device_code_sql() -> str:
+    """Successful sign-ins through the device code flow (T1528), one row per user session.
+
+    Device code phishing hands the attacker a token after the user types a code on the
+    real Microsoft page, so the sign-in itself looks normal apart from its protocol.
+    Administrators using command line tools sign in this way too, so this is medium.
+    """
+    return _sessions(
+        entity="user_name",
+        table="events_deduped",
+        where="""event_category = 'authentication' AND event_outcome = 'success'
+          AND lower(json_extract_string(extra, '$.AuthenticationProtocol')) = 'devicecode'
+          AND user_name IS NOT NULL AND user_name <> ''""",
+        gap_minutes=60,
+        extra=", source_ip",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               entity AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               'device code sign-in from ' || coalesce(any_value(source_ip), 'an unknown address') AS detail""",
+        having="count(*) >= 1",
+    )
+
+
+_OS_FAMILY = """CASE
+    WHEN lower(user_agent) LIKE '%windows phone%' THEN 'windows phone'
+    WHEN lower(user_agent) LIKE '%android%' THEN 'android'
+    WHEN lower(user_agent) LIKE '%iphone%' OR lower(user_agent) LIKE '%ipad%' THEN 'ios'
+    WHEN lower(user_agent) LIKE '%windows%' THEN 'windows'
+    WHEN lower(user_agent) LIKE '%mac os x%' OR lower(user_agent) LIKE '%macintosh%' THEN 'macos'
+    WHEN lower(user_agent) LIKE '%cros%' THEN 'chromeos'
+    WHEN lower(user_agent) LIKE '%linux%' THEN 'linux'
+END"""
+
+
+def user_agent_rotation_sql() -> str:
+    """One user from one address presenting 4 or more operating systems within 10 minutes.
+
+    Tools such as MFASweep try each client type in turn to find one that conditional
+    access does not cover (T1078.004). A person moving between a phone and a laptop
+    shows two or three families, and not from one address within minutes.
+    """
+    return _sessions(
+        entity="lower(user_name) || '|' || source_ip",
+        table="events_deduped",
+        where="""event_category = 'authentication'
+          AND user_name IS NOT NULL AND user_name <> '' AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_agent IS NOT NULL""",
+        gap_minutes=10,
+        extra=f", user_name, source_ip, {_OS_FAMILY} AS os",
+        select="""entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+               any_value(user_name) AS user_name, any_value(source_ip) AS source_ip, NULL AS host_name,
+               count(DISTINCT os)::VARCHAR || ' operating systems in user agents: '
+                 || array_to_string(list_sort(list(DISTINCT os) FILTER (WHERE os IS NOT NULL)), ', ') AS detail""",
+        having="count(DISTINCT os) >= 4 AND date_diff('minute', min(event_time), max(event_time)) <= 10",
+    )
+
+
 def mfa_fatigue_sql() -> str:
     """Repeated MFA denials or timeouts for one user (T1621).
 
@@ -890,13 +973,19 @@ def app_new_address_sql() -> str:
 
 
 def encoded_powershell_rows_sql() -> str:
-    """Process starts of PowerShell with an encoded command, for decoding in Python."""
+    """Process starts of PowerShell with an encoded command or an inline download, for Python."""
     return """
     SELECT event_id, event_time, host_name, user_name, process_command_line, parent_process_name
     FROM events_deduped
     WHERE process_command_line IS NOT NULL
       AND regexp_matches(lower(process_command_line), '(powershell|pwsh)')
-      AND regexp_matches(lower(process_command_line), '(^|\\s)[-/]e[a-z]*\\s+[a-z0-9+/=]{8,}')
+      AND (
+        regexp_matches(lower(process_command_line), '(^|\\s)[-/]e[a-z]*\\s+[a-z0-9+/=]{8,}')
+        OR regexp_matches(
+          lower(process_command_line),
+          'download(string|file|data)|net\\.webclient|invoke-webrequest|invoke-restmethod|start-bitstransfer|\\biwr\\b|\\birm\\b'
+        )
+      )
     ORDER BY host_name, event_time
     """
 
@@ -912,6 +1001,7 @@ _PS_EXECUTE = re.compile(
     re.IGNORECASE,
 )
 _PS_HIDDEN = re.compile(r"(^|\s)[-/]w[a-z]*\s+h(idden)?\b", re.IGNORECASE)
+_PS_BYPASS = re.compile(r"(^|\s)[-/](ep|ex[a-z]*)\s+['\"]?(bypass|unrestricted)\b", re.IGNORECASE)
 _PS_RISKY_PARENTS = frozenset(
     {
         "w3wp.exe",
@@ -1101,6 +1191,13 @@ def encoded_powershell_reasons(
     script = decode_encoded_command(command_line)
     if script is None:
         return []
+    return encoded_powershell_reasons_from_script(script, command_line, parent, internal_domains)
+
+
+def encoded_powershell_reasons_from_script(
+    script: str, command_line: str, parent: str | None, internal_domains: frozenset[str] = frozenset()
+) -> list[str]:
+    """The checks behind encoded_powershell_reasons, on a script that is already readable."""
     reasons: list[str] = []
     parent_name = (parent or "").strip().lower().rsplit("\\", 1)[-1]
     if parent_name in _PS_RISKY_PARENTS:
@@ -1111,10 +1208,13 @@ def encoded_powershell_reasons(
     execute = bool(_PS_EXECUTE.search(text)) or bool(_PS_ENV_INDEX.search(script))
     hidden = bool(_PS_HIDDEN.search(command_line) or _PS_HIDDEN.search(text))
     deployment = parent_name in _PS_MANAGEMENT_PARENTS and _internal_only(text, internal_domains)
+    bypass = bool(_PS_BYPASS.search(command_line))
     if download and execute and not deployment:
         reasons.append("downloads and runs code")
     elif download and hidden and not deployment:
         reasons.append("downloads in a hidden window")
+    elif download and bypass and not deployment:
+        reasons.append("downloads with the execution policy bypassed")
     elif execute and "frombase64string" in text.lower():
         reasons.append("decodes and runs a second payload")
     signs = _obfuscation(script)
@@ -1122,6 +1222,25 @@ def encoded_powershell_reasons(
         reasons.append("obfuscated with " + " and ".join(signs))
     if _PS_AMSI.search(text):
         reasons.append("tampers with AMSI")
+    return reasons
+
+
+def inline_powershell_reasons(
+    command_line: str, parent: str | None, internal_domains: frozenset[str] = frozenset()
+) -> list[str]:
+    """Why a PowerShell start with a readable (not encoded) command looks malicious.
+
+    The same tests as the encoded case, applied to the command line itself. A command
+    that carries an encoded payload is left to encoded_powershell_reasons, so an
+    unreadable payload is not judged by its wrapper. Unlike the encoded case, a risky
+    parent alone is not enough: Office and web servers that start an inline command are
+    only reported when that command downloads, runs, or hides something.
+    """
+    if _PS_FLAG.search(command_line):
+        return []
+    reasons = encoded_powershell_reasons_from_script(command_line, command_line, parent, internal_domains)
+    if all(reason.startswith("started by ") for reason in reasons):
+        return []
     return reasons
 
 

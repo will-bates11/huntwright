@@ -1,4 +1,4 @@
-"""Streaming readers for JSONL, NDJSON, JSON documents, and TSV.
+"""Streaming readers for JSONL, NDJSON, JSON documents, TSV, and Windows event XML.
 
 Malformed records are counted and skipped. A single bad line never aborts the file.
 Line and element buffers are capped so one huge record cannot exhaust memory.
@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import re
+import xml.etree.ElementTree as ElementTree
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +54,8 @@ def iter_records(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadErr
         stream = _chain(header, handle)
         if mode == "lines":
             yield from _iter_lines(stream)
+        elif mode == "xml":
+            yield from _iter_xml_events(stream)
         else:
             yield from _iter_document(stream)
 
@@ -70,6 +74,8 @@ def _sniff(path: Path, header: bytes) -> str:
     if name.endswith((".jsonl", ".jsonl.gz", ".ndjson", ".ndjson.gz")):
         return "lines"
     sample = header.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if sample.startswith((b"<Event", b"<?xml")):
+        return "xml"
     if b"\n" in header:
         first, rest = header.split(b"\n", 1)
         if first.strip().endswith(b"}") and rest.lstrip().startswith(b"{"):
@@ -345,3 +351,78 @@ class _DocumentScanner:
             self.buf.clear()
             self.index += 1
             self.out.append(ReadError(self.index, "non_object"))
+
+
+# Windows event XML as wevtutil qe /f:xml or Get-WinEvent ToXml() writes it: <Event>
+# elements one after another, with or without an <Events> root.
+_EVENT_OPEN = re.compile(rb"<Event[\s>]")
+_EVENT_CLOSE = b"</Event>"
+_MAX_EVENT_FIELDS = 200
+_MAX_FIELD_CHARS = 32_000
+
+
+def _iter_xml_events(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    buf = bytearray()
+    number = 0
+    for chunk in chunks:
+        buf.extend(chunk)
+        while True:
+            start = _EVENT_OPEN.search(buf)
+            if start is None:
+                # Keep a short tail in case an opening tag spans two chunks.
+                del buf[: max(0, len(buf) - 16)]
+                break
+            end = buf.find(_EVENT_CLOSE, start.start())
+            if end < 0:
+                if len(buf) - start.start() > MAX_RECORD_BYTES:
+                    number += 1
+                    yield ReadError(number, "line_too_large")
+                    del buf[: start.end()]
+                    continue
+                del buf[: start.start()]
+                break
+            raw = bytes(buf[start.start() : end + len(_EVENT_CLOSE)])
+            del buf[: end + len(_EVENT_CLOSE)]
+            number += 1
+            yield from _parse_event_xml(number, raw)
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    # Event XML never declares a DTD. Refusing one keeps entity expansion out of the parser.
+    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+        yield ReadError(number, "xml_dtd")
+        return
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError:
+        yield ReadError(number, "xml")
+        return
+    record: dict[str, object] = {}
+    data: list[str] = []
+    for element in root.iter():
+        name = _local(element.tag)
+        if name == "Data" and len(record) < _MAX_EVENT_FIELDS:
+            field = element.get("Name")
+            value = (element.text or "")[:_MAX_FIELD_CHARS]
+            if field and field not in record:
+                record[field] = value
+                data.append(f'<Data Name="{_escape(field)}">{_escape(value)}</Data>')
+        elif name == "Provider":
+            record.setdefault("Provider", element.get("Name") or "")
+        elif name == "TimeCreated":
+            record["TimeGenerated"] = element.get("SystemTime") or ""
+        elif name in {"EventID", "Computer", "Channel", "EventRecordID"}:
+            record[name] = (element.text or "").strip()
+    if "EventID" not in record:
+        yield ReadError(number, "xml_no_event_id")
+        return
+    record["EventData"] = "<EventData>" + "".join(data) + "</EventData>"
+    yield number, record
+
+
+def _escape(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")

@@ -17,6 +17,8 @@ from tracewright.detect.native import (
     certificate_issued_sql,
     chain_sql,
     credential_burst_sql,
+    decode_encoded_command,
+    device_code_sql,
     distributed_spray_sql,
     encoded_powershell_reasons,
     encoded_powershell_rows_sql,
@@ -25,6 +27,7 @@ from tracewright.detect.native import (
     foothold_sql,
     graph_enumeration_sql,
     graph_sql,
+    inline_powershell_reasons,
     interesting_sequence,
     kerberoast_sql,
     key_vault_sql,
@@ -34,6 +37,8 @@ from tracewright.detect.native import (
     slow_spray_sql,
     storage_read_sql,
     token_reuse_sql,
+    tool_user_agent_sql,
+    user_agent_rotation_sql,
     vendor_sql,
     web_spray_sql,
 )
@@ -319,16 +324,22 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
     )
     for row in store.execute(auth_spray_sql()).fetchall():
         entity, count, users, t0, t1 = row
+        # The same burst against a single account is brute force rather than a spray.
+        single = int(users) == 1
         alerts.append(
             _alert(
                 analytic_id="TW-SPRAY-002",
-                title="Password spray against many accounts",
+                title="Brute force against one account" if single else "Password spray against many accounts",
                 severity="high",
                 start=_as_dt(t0),
                 end=_as_dt(t1),
-                description=f"{int(count)} failed sign-ins for {int(users)} accounts from one address.",
+                description=(
+                    f"{int(count)} failed sign-ins for one account from one address."
+                    if single
+                    else f"{int(count)} failed sign-ins for {int(users)} accounts from one address."
+                ),
                 tactics=["credential-access"],
-                techniques=["T1110.003"],
+                techniques=["T1110.001"] if single else ["T1110.003"],
                 entities=entities_for(ip=str(entity)),
                 evidence_count=int(count),
                 evidence_ids=[],
@@ -513,21 +524,30 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
             entity_key=str(web_ip or user_name or event_id),
         )
     alerts.extend(footholds.values())
-    for sql, analytic, title, tactics, techniques in (
+    for sql, analytic, title, tactics, techniques, severity in (
         (
             kerberoast_sql(),
             "TW-KERB-001",
             "Kerberoasting: service tickets for many services",
             ["credential-access"],
             ["T1558.003"],
+            "high",
         ),
-        (mfa_fatigue_sql(), "TW-MFA-001", "Repeated MFA failures for one user", ["credential-access"], ["T1621"]),
+        (
+            mfa_fatigue_sql(),
+            "TW-MFA-001",
+            "Repeated MFA failures for one user",
+            ["credential-access"],
+            ["T1621"],
+            "high",
+        ),
         (
             slow_spray_sql(),
             "TW-SPRAY-004",
             "Failures across many accounts from an address with no successes",
             ["credential-access"],
             ["T1110.003"],
+            "high",
         ),
         (
             federated_credential_sql(),
@@ -535,6 +555,31 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
             "Federated credential added to an application",
             ["persistence"],
             ["T1098.001"],
+            "high",
+        ),
+        (
+            tool_user_agent_sql(),
+            "TW-TOOL-001",
+            "Requests from an Azure attack tool",
+            ["discovery"],
+            ["T1087.004"],
+            "high",
+        ),
+        (
+            device_code_sql(),
+            "TW-DEVICECODE-001",
+            "Sign-in through the device code flow",
+            ["credential-access"],
+            ["T1528"],
+            "medium",
+        ),
+        (
+            user_agent_rotation_sql(),
+            "TW-UA-001",
+            "Many operating systems for one user from one address",
+            ["defense-evasion", "initial-access"],
+            ["T1078.004"],
+            "high",
         ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
@@ -545,7 +590,7 @@ def _native_hits(store: CaseStore) -> list[StoredAlert]:
                 _alert(
                     analytic_id=analytic,
                     title=title,
-                    severity="medium" if by_application else "high",
+                    severity="medium" if by_application else severity,
                     start=_as_dt(t0),
                     end=_as_dt(t1),
                     description=f"{title}: {detail}.",
@@ -685,15 +730,17 @@ class _PowerShellGroup:
     end: datetime | None
     event_ids: list[str] = field(default_factory=list)
     reasons: set[str] = field(default_factory=set)
+    encoded: bool = True
 
     def alert(self) -> StoredAlert:
+        kind = "Encoded PowerShell" if self.encoded else "PowerShell"
         return _alert(
             analytic_id="TW-PS-001",
-            title="Encoded PowerShell that downloads or runs code",
+            title=f"{kind} that downloads or runs code",
             severity="high",
             start=self.start,
             end=self.end,
-            description="Encoded PowerShell " + "; ".join(sorted(self.reasons)) + ".",
+            description=f"{kind} " + "; ".join(sorted(self.reasons)) + ".",
             tactics=["execution"],
             techniques=["T1059.001", "T1027"],
             entities=entities_for(host=self.host, user=self.user),
@@ -723,16 +770,22 @@ def _organization_domains(store: CaseStore) -> frozenset[str]:
 
 
 def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
-    """Encoded PowerShell whose decoded script downloads and runs code, or whose parent is risky.
+    """PowerShell that downloads and runs code, encoded or written out on the command line.
 
-    Decoding happens here because SQL cannot read UTF-16 base64. Starts on one host within
-    30 minutes of each other become one alert.
+    Decoding happens here because SQL cannot read UTF-16 base64. An encoded start is also
+    reported for a risky parent alone; an inline one needs a malicious action as well.
+    Starts on one host within 30 minutes of each other become one alert.
     """
     found: list[StoredAlert] = []
     group: _PowerShellGroup | None = None
     domains = _organization_domains(store)
     for event_id, when, host, user, command_line, parent in store.execute(encoded_powershell_rows_sql()).fetchall():
-        reasons = encoded_powershell_reasons(str(command_line), parent, domains)
+        text = str(command_line)
+        encoded = decode_encoded_command(text) is not None
+        if encoded:
+            reasons = encoded_powershell_reasons(text, parent, domains)
+        else:
+            reasons = inline_powershell_reasons(text, parent, domains)
         if not reasons:
             continue
         start = _as_dt(when)
@@ -746,10 +799,11 @@ def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
             group.end = start
             group.event_ids.append(str(event_id))
             group.reasons.update(reasons)
+            group.encoded = group.encoded or encoded
             continue
         if group is not None:
             found.append(group.alert())
-        group = _PowerShellGroup(host, user, start, start, [str(event_id)], set(reasons))
+        group = _PowerShellGroup(host, user, start, start, [str(event_id)], set(reasons), encoded)
     if group is not None:
         found.append(group.alert())
     return found

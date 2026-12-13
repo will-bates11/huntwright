@@ -39,10 +39,12 @@ LOG_SUFFIXES = (
     ".ndjson.gz",
     ".json.gz",
     ".tsv.gz",
+    ".xml.gz",
     ".jsonl",
     ".ndjson",
     ".json",
     ".tsv",
+    ".xml",
 )
 
 _CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
