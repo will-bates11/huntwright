@@ -212,6 +212,8 @@ def cadence_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CADENCE-001"]) -> str:
           AND event_category IN ('web', 'authentication', 'iam', 'cloud')
           AND log_service NOT IN ('dns', 'heartbeat', 'metrics', 'syslog', 'flow')
           AND NOT {_ROUTINE_PLATFORM}
+          -- A computer account signing in to the domain at startup runs at machine speed.
+          AND coalesce(user_name, '') NOT LIKE '%$'
     ),
     uniq AS (
         SELECT entity, event_time FROM base GROUP BY 1, 2
@@ -2070,3 +2072,61 @@ def agent_on_server_sql() -> str:
     WHERE reason IS NOT NULL
     GROUP BY host_name, reason, CAST(event_time AS DATE)
     """
+
+
+# Command lines that name another machine to run on: PsExec's \\host, PowerShell remoting's
+# -ComputerName and Enter-PSSession, WMI's /node:, and scripts that take an address.
+_REMOTE_HINTS = (
+    "%psexec%",
+    "%paexec%",
+    "%-computername%",
+    "%-ipaddress%",
+    "%enter-pssession%",
+    "%/node:%",
+)
+_HOST_TOKEN = r"[a-z0-9][a-z0-9.-]{0,252}"
+_REMOTE_TARGET = re.compile(
+    rf"""(?ix)
+    (?:psexec(?:64)?(?:\.exe)?|paexec(?:\.exe)?)["']?[^\n]{{0,200}}?\\\\(?P<unc>{_HOST_TOKEN})(?=[\s\\"']|$)
+  | -(?:computername|ipaddress)\s+["']?(?P<named>{_HOST_TOKEN})
+  | /node:["']?(?P<node>{_HOST_TOKEN})
+  | enter-pssession\s+["']?(?P<enter>{_HOST_TOKEN})
+    """
+)
+_REMOTE_ACCOUNT = re.compile(r"""(?i)(?:\s-username|\s-u(?=\s)|/user:)\s*["']?(?P<account>[^\s"']{1,200})""")
+_INLINE_PASSWORD = re.compile(r"""(?i)(?:\s-p\s+\S|\s-password\s+\S|/password:\S|-asplaintext)""")
+
+
+def remote_command_rows_sql(limit: int = 20_000) -> str:
+    """Windows command lines and script blocks that may run something on another machine."""
+    likes = " OR ".join(f"process_command_line ILIKE '{hint}'" for hint in _REMOTE_HINTS)
+    return f"""
+    SELECT event_id, event_time, host_name, user_name, process_command_line
+    FROM events_deduped
+    WHERE log_product = 'windows'
+      AND host_name IS NOT NULL AND host_name <> ''
+      AND process_command_line IS NOT NULL
+      AND ({likes})
+    ORDER BY event_time
+    LIMIT {int(limit)}
+    """
+
+
+def remote_command(command: str) -> tuple[list[str], str | None, bool]:
+    """Machines a command line runs on, the account it passes, and whether a password is inline.
+
+    Only the first 4000 characters are read, which is all the event model keeps.
+    """
+    text = command[:4000]
+    targets: list[str] = []
+    for match in _REMOTE_TARGET.finditer(text):
+        value = next((group for group in match.groups() if group), None)
+        if value and value.strip(".-").lower() not in {"localhost", "127.0.0.1", "."}:
+            cleaned = value.strip(".-")
+            if cleaned and cleaned.lower() not in (target.lower() for target in targets):
+                targets.append(cleaned)
+    account_match = _REMOTE_ACCOUNT.search(text)
+    account = None
+    if account_match:
+        account = account_match.group("account").split("\\")[-1].split("@")[0] or None
+    return targets, account, bool(_INLINE_PASSWORD.search(text))

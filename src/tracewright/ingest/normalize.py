@@ -121,6 +121,8 @@ _TIME_KEYS = (
     "eventTimestamp",
     "time",
     "Time",
+    # Sysmon's own event time. A collector's @timestamp is when the record arrived.
+    "UtcTime",
     "@timestamp",
 )
 
@@ -194,7 +196,23 @@ def _unwrap_diagnostic(record: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def _is_flat_windows(record: dict[str, Any]) -> bool:
+    """A Windows event with its EventData fields at the top level beside EventID and Channel.
+
+    NXLog, Windows Event Forwarding exports and the OTRF security datasets write this shape,
+    and a Logstash hop adds @timestamp, which made it look like an Elastic document.
+    """
+    return (
+        "EventID" in record
+        and ("Channel" in record or "SourceName" in record)
+        and not isinstance(record.get("event"), dict)
+        and not isinstance(record.get("winlog"), dict)
+    )
+
+
 def _is_elastic(record: dict[str, Any], path: Path) -> bool:
+    if _is_flat_windows(record):
+        return False
     if "@timestamp" in record:
         return True
     name = path.name.lower()
@@ -323,7 +341,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
             "statusCode",
         )
     )
-    host = _text(view.get("Computer", "DeviceName", "HostName", "hostname_s", "Resource", "host"))
+    host = _text(view.get("Computer", "Hostname", "DeviceName", "HostName", "hostname_s", "Resource", "host"))
     agent = _text(
         view.get("UserAgent", "userAgent", "csUserAgent", "csUserAgent_s", "userAgent_s")
         or _extended(view, "UserAgent"),
@@ -422,6 +440,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         if not event.user_name:
             event.user_name = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
     _windows_security(event, view)
+    _sysmon(event, view)
     _activity_operation(event, view)
     return event
 
@@ -488,6 +507,50 @@ def _windows_security(event: Event, view: _View) -> None:
         if san:
             event.target_user_name = san.group("upn").split("@")[0]
             event.target_resource = attributes[:300]
+
+
+_SYSMON_CATEGORY = {
+    "1": "process",
+    "3": "network",
+    "5": "process",
+    "7": "process",
+    "8": "process",
+    "10": "process",
+    "11": "file",
+    "12": "configuration",
+    "13": "configuration",
+    "14": "configuration",
+    "15": "file",
+    "22": "network",
+    "23": "file",
+    "26": "file",
+}
+
+
+def _sysmon(event: Event, view: _View) -> None:
+    """Give Sysmon events their own category, account and process fields.
+
+    User is the account the process ran as. A collector's AccountName on the same record
+    names the Sysmon service itself (SYSTEM), so it is never the actor.
+    """
+    if "sysmon" not in str(view.get("Channel") or "").lower():
+        return
+    code = _text(view.get("EventID", "EventId")) or ""
+    event.event_category = _SYSMON_CATEGORY.get(code, event.event_category)
+    user = _strip_domain(_text(view.get("User")))
+    # Some Sysmon events give only a SID, which names no account the other sources share.
+    event.user_name = None if user and user.upper().startswith("S-1-") else user
+    if code in {"8", "10"}:
+        event.process_name = _text(view.get("SourceImage")) or event.process_name
+        event.target_resource = _text(view.get("TargetImage")) or event.target_resource
+    if code == "10":
+        # The access mask decides whether the handle can read memory, so it is what
+        # checks on LSASS match. Lower case keeps 0x1FFFFF and 0x1fffff the same.
+        access = (_text(view.get("GrantedAccess")) or "").strip().lower()
+        if re.fullmatch(r"0x[0-9a-f]{1,8}", access):
+            event.event_action = f"process access {access}"
+    elif code in {"12", "13", "14"}:
+        event.target_resource = _text(view.get("TargetObject"), 500) or event.target_resource
 
 
 def _activity_operation(event: Event, view: _View) -> None:

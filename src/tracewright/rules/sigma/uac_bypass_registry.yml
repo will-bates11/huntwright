@@ -1,0 +1,28 @@
+title: UAC bypass through a shell open command key
+id: tw-uac-bypass-registry
+description: A per-user shell open command key used by auto-elevating Windows programs (sdclt, fodhelper, eventvwr, computerdefaults) was written or set from a script. Launching that program then runs the attacker's command elevated.
+status: experimental
+logsource:
+  product: windows
+detection:
+  selection_registry:
+    event.code:
+      - "12"
+      - "13"
+    target.resource|contains:
+      - '\Classes\Folder\shell\open\command'
+      - '\Classes\ms-settings\shell\open\command'
+      - '\Classes\mscfile\shell\open\command'
+      - '\Classes\exefile\shell\open\command'
+  selection_script:
+    process.command_line|contains:
+      - 'Classes\Folder\shell\open\command'
+      - 'Classes\ms-settings\shell\open\command'
+      - 'Classes\mscfile\shell\open\command'
+      - 'Classes\exefile\shell\open\command'
+  condition: selection_registry or selection_script
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.defense_evasion
+  - attack.t1548.002

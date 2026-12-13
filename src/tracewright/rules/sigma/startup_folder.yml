@@ -1,0 +1,25 @@
+title: Script host wrote to a Startup folder
+id: tw-startup-folder
+description: A shell or script host put a file in a Startup folder, so it runs at every logon. Installers write there too, but not from PowerShell, cmd or a script host.
+status: experimental
+logsource:
+  product: windows
+  service: sysmon
+detection:
+  selection:
+    event.code: "11"
+    file.path|contains: '\Start Menu\Programs\Startup\'
+    process.name|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\cmd.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+  condition: selection
+level: high
+tags:
+  - attack.persistence
+  - attack.t1547.001

@@ -1,0 +1,25 @@
+title: WMI event subscription created
+id: tw-wmi-subscription
+description: A permanent WMI event subscription was registered. It runs a command whenever its trigger fires, such as at logon, and survives reboots.
+status: experimental
+logsource:
+  product: windows
+detection:
+  selection_sysmon:
+    event.code:
+      - "19"
+      - "20"
+      - "21"
+    event.action: Created
+  selection_wmi:
+    event.code: "5861"
+  builtin:
+    # Windows ships these two bindings.
+    message|contains:
+      - SCM Event Log
+      - BVTFilter
+  condition: (selection_sysmon or selection_wmi) and not builtin
+level: high
+tags:
+  - attack.persistence
+  - attack.t1546.003

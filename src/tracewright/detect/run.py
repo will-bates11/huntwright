@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
@@ -46,6 +47,8 @@ from tracewright.detect.native import (
     model_abuse_sql,
     okta_session_addresses_sql,
     owner_added_sql,
+    remote_command,
+    remote_command_rows_sql,
     root_console_without_mfa_sql,
     service_principal_burst_sql,
     service_principal_web_sql,
@@ -129,6 +132,8 @@ def run_detections(
         alerts.extend(hits)
     report.sigma_alerts = len(alerts)
     native = _native_hits(store, tuning)
+    # Remote commands are judged against the alerts already found on their source host.
+    native.extend(_remote_commands(store, alerts + native))
     report.native_alerts = len(native)
     alerts.extend(native)
     resolver = resolver_for(tuning, _organization_domains(store))
@@ -152,6 +157,111 @@ def run_detections(
     store.meta_set("detect_alerts", str(len(alerts)))
     store.meta_set("detect_chains", str(len(chains)))
     return report, alerts
+
+
+_REMOTE_WINDOW = timedelta(hours=8)
+
+
+@dataclass
+class _RemoteGroup:
+    first: datetime
+    last: datetime
+    by_address: bool
+    ids: list[str] = field(default_factory=list)
+    users: list[str] = field(default_factory=list)
+    accounts: list[str] = field(default_factory=list)
+    password: bool = False
+
+
+def _is_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _remote_commands(store: CaseStore, found: list[StoredAlert]) -> list[StoredAlert]:
+    """Commands that run on another machine, from a host that already has an alert or with a
+    password written into the command.
+
+    Administrators run remote commands every day, so one on its own is not reported. Coming
+    from a host already under suspicion, it is the step from one machine to the next, and
+    naming the target host lets the chain follow it there.
+    """
+    known: dict[str, str] = {}
+    for (name,) in store.execute(
+        "SELECT DISTINCT host_name FROM events_deduped WHERE log_product = 'windows' AND host_name IS NOT NULL"
+    ).fetchall():
+        full = str(name)
+        known.setdefault(full.lower(), full)
+        known.setdefault(full.lower().split(".")[0], full)
+    alerted: dict[str, list[datetime]] = defaultdict(list)
+    for alert in found:
+        if alert.severity not in {"high", "critical"} or alert.event_time is None:
+            continue
+        for entity in alert.entities:
+            if entity.type == "host":
+                alerted[entity.value.lower()].append(alert.event_time)
+    groups: dict[tuple[str, str], _RemoteGroup] = {}
+    for event_id, when, host, user, command in store.execute(remote_command_rows_sql()).fetchall():
+        moment = _as_dt(when)
+        if moment is None:
+            continue
+        targets, account, password = remote_command(str(command))
+        for target in targets:
+            # A target whose own logs are not in the case is still another machine, and
+            # often the one an intruder picked because nobody watches it.
+            resolved = known.get(target.lower()) or known.get(target.lower().split(".")[0])
+            name = resolved or target
+            if name.lower() == str(host).lower():
+                continue
+            group = groups.setdefault((str(host), name), _RemoteGroup(moment, moment, _is_address(name)))
+            group.first = min(group.first, moment)
+            group.last = max(group.last, moment)
+            group.ids.append(str(event_id))
+            if user and user not in group.users:
+                group.users.append(str(user))
+            if account and account not in group.accounts:
+                group.accounts.append(account)
+            group.password = group.password or password
+    alerts: list[StoredAlert] = []
+    for (host, target), group in groups.items():
+        near = any(
+            group.first - _REMOTE_WINDOW <= seen <= group.last + _REMOTE_WINDOW
+            for seen in alerted.get(host.lower(), [])
+        )
+        if not (group.password or near):
+            continue
+        entities = entities_for(user=group.users[0] if group.users else None, host=host)
+        entities.append(Entity("ip" if group.by_address else "host", target))
+        runners = {user.lower() for user in group.users}
+        for account in group.accounts[:3]:
+            if account.lower() not in runners:
+                entities.append(Entity("user", account))
+        reasons = []
+        if group.password:
+            reasons.append("with a password written in the command")
+        if near:
+            reasons.append("from a host that already has alerts")
+        alerts.append(
+            _alert(
+                analytic_id="TW-LATERAL-001",
+                title="Command run on another machine",
+                severity="high",
+                start=group.first,
+                end=group.last,
+                description=f"{host} ran a command on {target} " + " and ".join(reasons) + ".",
+                tactics=["lateral-movement"],
+                techniques=["T1021"],
+                entities=entities,
+                evidence_count=len(group.ids),
+                evidence_ids=group.ids,
+                source="native",
+                entity_key=f"{host}>{target}",
+            )
+        )
+    return alerts
 
 
 def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:

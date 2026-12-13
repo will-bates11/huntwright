@@ -1,0 +1,22 @@
+title: Local or domain account created
+id: tw-account-created
+description: A new user account was created, from the Windows account audit or from a net user /add command. Attackers add accounts to keep access after their first foothold is cleaned up.
+status: experimental
+logsource:
+  product: windows
+detection:
+  selection_audit:
+    event.code: "4720"
+  selection_command:
+    process.command_line|contains|all:
+      - ' user '
+      - '/add'
+  net:
+    process.name|endswith:
+      - '\net.exe'
+      - '\net1.exe'
+  condition: selection_audit or (selection_command and net)
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1136
