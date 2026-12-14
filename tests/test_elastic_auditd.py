@@ -157,6 +157,34 @@ def test_auditd_rules_read_auditbeat_fields_under_audit_log_names(tmp_path: Path
     assert _matches(store, {"s": {"type": "PATH", "name": "/usr/bin/curl", "nametype": "NORMAL"}}) == [("PATH", 1)]
 
 
+def test_auditbeat_rule_key_comes_back_from_the_tags(tmp_path: Path) -> None:
+    keyed = _auditbeat_exec()
+    # Auditbeat puts the rule key in tags; the agent and Logstash add tags of their own.
+    keyed["tags"] = ["preserve_original_event", "susp_activity", "forwarded", "_grokparsefailure"]
+    two_keys = _auditbeat_exec()
+    two_keys["tags"] = ["net", "exec", "net"]
+    store, _report = _ingest(tmp_path, [keyed, two_keys])
+    assert _matches(store, {"s": {"type": "SYSCALL", "key": "susp_activity"}}) == [("SYSCALL", 1)]
+    # Only the main record carries the key, as in audit.log.
+    assert _matches(store, {"s": {"key": "susp_activity"}}) == [("SYSCALL", 1)]
+    # Several keys read as audit.log writes a key list: one value, separated by spaces.
+    assert _matches(store, {"s": {"key": "net exec"}}) == [("SYSCALL", 2)]
+
+
+def test_tags_that_hold_no_rule_key_set_none(tmp_path: Path) -> None:
+    collector_only = _auditbeat_exec()
+    collector_only["tags"] = ["auditd_manager-auditd", "preserve_original_event", "beats_input_raw_event"]
+    odd = _auditbeat_exec()
+    odd["tags"] = [None, 7, {"k": "v"}, ""]
+    not_a_list = _auditbeat_exec()
+    not_a_list["tags"] = {"key": "susp_activity"}
+    store, report = _ingest(tmp_path, [collector_only, odd, not_a_list])
+    assert report.malformed == 0
+    keys = [record["fields"].get("key") for doc in (collector_only, odd, not_a_list) for record in audit_records(doc)]
+    assert keys == [None] * 12
+    assert _matches(store, {"s": {"type": "SYSCALL", "key|contains": "a"}}) == []
+
+
 def test_auditbeat_arguments_are_masked_like_audit_log_arguments(tmp_path: Path) -> None:
     store, _report = _ingest(tmp_path, [_auditbeat_exec()])
     command, extra = store.execute(

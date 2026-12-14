@@ -14,7 +14,8 @@ the names Sigma's auditd rules check (type, a0, exe, name, ...):
 A document that still holds the original lines (auditd.messages, or event.original) is
 read from those, as the audit log itself would be. Otherwise the records are rebuilt from
 the fields: one per document for Filebeat, and for Auditbeat the main record, an EXECVE
-record for a command with its arguments, and a PATH record for each path.
+record for a command with its arguments, and a PATH record for each path. Auditbeat keeps
+the rule key in the document's tags, and it goes back on the main record as key.
 """
 
 from __future__ import annotations
@@ -45,6 +46,20 @@ _FROM_ECS = (
     ("addr", "source.address"),
     ("terminal", "user.terminal"),
 )
+# Auditbeat moves the audit rule key (key=...) out of the record into the document's
+# tags, one tag per key. Collectors and shippers add tags of their own to the same list;
+# these are theirs and never a rule key. Logstash's failure tags start with "_".
+_COLLECTOR_TAGS = frozenset(
+    {
+        "auditd_manager-auditd",
+        "preserve_original_event",
+        "forwarded",
+        "beats_input_codec_plain_applied",
+        "beats_input_codec_json_applied",
+        "beats_input_raw_event",
+    }
+)
+_MAX_KEYS = 16
 # For a user-space record (ADD_USER, USER_LOGIN, ...) both collectors put the login user
 # in user.id, so the ids there name a SYSCALL record's own uid and gid only.
 _FROM_ECS_SYSCALL = (
@@ -144,6 +159,7 @@ def _from_auditbeat(record: dict[str, Any]) -> list[dict[str, Any]]:
     _put(fields, "auid", _get(record, "auditd.user.audit.id"))
     _put(fields, "AUID", _get(record, "auditd.user.audit.name"))
     _restore(fields, record, kind)
+    _put(fields, "key", _rule_key(record))
     records: list[dict[str, Any]] = []
     main = _record(record, kind, serial, None, fields)
     if main is not None:
@@ -163,6 +179,25 @@ def _from_auditbeat(record: dict[str, Any]) -> list[dict[str, Any]]:
             if built is not None:
                 records.append(built)
     return records
+
+
+def _rule_key(record: dict[str, Any]) -> str | None:
+    """The audit rule keys Auditbeat put in the document's tags, joined by spaces as a
+    key list reads in audit.log, or None when there are none."""
+    tags = record.get("tags")
+    if isinstance(tags, str):
+        tags = [tags]
+    if not isinstance(tags, list):
+        return None
+    keys: list[str] = []
+    for tag in tags[:_MAX_OBJECTS]:
+        if not isinstance(tag, str) or not tag or tag.startswith("_") or tag in _COLLECTOR_TAGS:
+            continue
+        if tag not in keys:
+            keys.append(tag)
+        if len(keys) >= _MAX_KEYS:
+            break
+    return " ".join(keys) if keys else None
 
 
 def _record(
