@@ -159,6 +159,7 @@ SIGMA_EXTRA_FIELDS: tuple[str, ...] = (
     "DestinationIsIpv6",
     "TargetServerName",
     "TargetInfo",
+    "Level",
     "Hashes",
     "Hash",
     "Product",

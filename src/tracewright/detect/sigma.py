@@ -73,6 +73,12 @@ _KNOWN_MODIFIERS = {
 # Modifiers that may go with fieldref. The others transform a literal value, which a
 # field reference does not have.
 _FIELDREF_MODIFIERS = {"fieldref", "contains", "startswith", "endswith", "cased", "all"}
+# Modifiers that may go on a keyword list, which has no field to anchor a start, an end
+# or a comparison to.
+_KEYWORD_MODIFIERS = {"all", "contains", "re", "i", "m", "s", "cased", "windash"}
+# Where keywords are searched: the text columns, and the unnamed values of classic Windows
+# providers (Exchange, Application), whose message is their escaped EventData XML.
+_KEYWORD_SOURCES = (*KEYWORD_COLUMNS, "coalesce(json_extract_string(extra, '$.Data'), '')")
 # The dash and slash forms Windows programs accept for a command line switch. Escapes keep
 # the en dash, em dash and horizontal bar out of the source text.
 _WINDASH = ("-", "/", "\u2013", "\u2014", "\u2015")
@@ -436,9 +442,9 @@ def _keywords_sql(words: list[str]) -> _Fragment:
     params: list[Any] = []
     for word in words:
         pattern = "%" + _sigma_pattern(word)[1] + "%"
-        per_column = " OR ".join(f"{column} ILIKE ? ESCAPE '\\'" for column in KEYWORD_COLUMNS)
+        per_column = " OR ".join(f"{column} ILIKE ? ESCAPE '\\'" for column in _KEYWORD_SOURCES)
         clauses.append(f"({per_column})")
-        params.extend([pattern] * len(KEYWORD_COLUMNS))
+        params.extend([pattern] * len(_KEYWORD_SOURCES))
     if len(clauses) == 1:
         return _Fragment(clauses[0], params, _KNOWN)
     return _Fragment("(" + " OR ".join(clauses) + ")", params, _KNOWN)
@@ -461,6 +467,11 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
     unknown = [name for name in modifiers if name not in _KNOWN_MODIFIERS]
     if unknown:
         raise RuleError(f"unsupported modifier {unknown[0]}")
+    if not field_name:
+        words = value if isinstance(value, list) else [value]
+        if not words:
+            raise RuleError("keyword list has no values")
+        return _keyword_modified_sql(words, modifiers)
     column = _column(field_name, context)
     matches = [name for name in modifiers if name in _MATCH_MODIFIERS]
     if len(matches) > 1:
@@ -554,9 +565,39 @@ def _fieldref_text(column: str, cased: bool) -> str:
     return text if cased else f"lower({text})"
 
 
+def _keyword_modified_sql(values: list[object], modifiers: list[str]) -> _Fragment:
+    """A keyword list with modifiers, written as a key with no field name ('|all': [...]).
+
+    Plain keyword lists match when any word appears. all needs every word, re takes
+    patterns instead of words, and cased and windash work as they do on a field.
+    """
+    other = sorted(set(modifiers) - _KEYWORD_MODIFIERS)
+    if other:
+        raise RuleError(f"keyword list: {other[0]} is not supported on keywords")
+    match = "re" if "re" in modifiers else "contains"
+    if {"i", "m", "s"} & set(modifiers) and match != "re":
+        raise RuleError("keyword list: i, m and s apply only to re")
+    if len(values) > _MAX_VALUES:
+        raise RuleError(f"keyword list has more than {_MAX_VALUES} values")
+    parts: list[str] = []
+    params: list[Any] = []
+    for item in values:
+        if isinstance(item, bool):
+            raise RuleError("keyword list: values must be text or numbers")
+        sqls: list[str] = []
+        for variant in _expand_value(item, modifiers):
+            for source in _KEYWORD_SOURCES:
+                sql, bound = _predicate(source, match, variant, modifiers)
+                sqls.append(sql)
+                params.extend(bound)
+        parts.append("(" + " OR ".join(sqls) + ")")
+    joiner = " AND " if "all" in modifiers else " OR "
+    return _Fragment("(" + joiner.join(parts) + ")", params, _KNOWN)
+
+
 def _split_field(key: str) -> tuple[str, list[str]]:
     parts = [part.strip() for part in key.split("|")]
-    if not parts or not parts[0] or any(not part for part in parts[1:]):
+    if not parts or (not parts[0] and len(parts) == 1) or any(not part for part in parts[1:]):
         raise RuleError("empty field name or modifier")
     return parts[0], [part.lower() for part in parts[1:]]
 

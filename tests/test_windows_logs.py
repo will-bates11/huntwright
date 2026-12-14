@@ -469,3 +469,102 @@ def test_network_stream_and_logon_fields_the_community_rules_check(tmp_path: Pat
     assert by_port == [("ws02.corp.example.com", "3")]
     assert stream == [("ws03.corp.example.com", "15")]
     assert local == [("ws05.corp.example.com", "4648")]
+
+
+def test_keyword_lists_with_modifiers(tmp_path: Path) -> None:
+    def event(provider: str, channel: str, minute: int, values: list[str], level: int = 4) -> str:
+        body = "".join(f"<Data>{value}</Data>" for value in values)
+        return (
+            f"<Event {_NS}><System><Provider Name='{provider}'/><EventID>1</EventID><Level>{level}</Level>"
+            f"<TimeCreated SystemTime='2026-12-07T17:{minute:02d}:00.000Z'/><Channel>{channel}</Channel>"
+            f"<Computer>mx{minute:02d}.corp.example.com</Computer></System><EventData>{body}</EventData></Event>"
+        )
+
+    exchange = "MSExchange Management"
+    xml = (
+        "<Events>"
+        # An export written to a web folder, and one written to a normal share.
+        + event(
+            "MSExchange CmdletLogs",
+            exchange,
+            1,
+            ["New-MailboxExportRequest", '-Mailbox "pat" -FilePath "\\\\localhost\\c$\\inetpub\\a.aspx"'],
+        )
+        + event(
+            "MSExchange CmdletLogs", exchange, 2, ["New-MailboxExportRequest", '-Mailbox "pat" -FilePath "D:\\pst"']
+        )
+        # The export removed quietly, and a removal that asks first.
+        + event("MSExchange CmdletLogs", exchange, 3, ["Remove-MailboxExportRequest", '-Identity "x" -Confirm "False"'])
+        + event("MSExchange CmdletLogs", exchange, 4, ["Remove-MailboxExportRequest", '-Identity "x"'])
+        # Antivirus findings: a hack tool as a warning, the same name as information,
+        # and a longer word that only contains it.
+        + event("Example AV", "Application", 5, ["Found HKTL/Example.A in C:\\Tools\\t.exe"], level=3)
+        + event("Example AV", "Application", 6, ["Found HKTL/Example.A in C:\\Tools\\t.exe"], level=4)
+        + event("Example AV", "Application", 7, ["Found HKTLX in C:\\Tools\\u.exe"], level=3)
+        + "</Events>"
+    )
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "events.xml").write_text(xml, encoding="utf-8")
+    exchange_source = {"product": "windows", "service": "msexchange-management"}
+    application = {"product": "windows", "service": "application"}
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        ingest_paths(store, [logs], workers=0)
+        store.rebuild_deduped(force=True)
+        export = _hosts(
+            store,
+            exchange_source,
+            {
+                "export_command": {"|all": ["New-MailboxExportRequest", " -Mailbox "]},
+                "export_params": ['-FilePath "\\\\', ".aspx"],
+                "condition": "export_command and export_params",
+            },
+        )
+        removal = _hosts(
+            store,
+            exchange_source,
+            {
+                "keywords": {"|all": ["Remove-MailboxExportRequest", " -Identity ", ' -Confirm "False"']},
+                "condition": "keywords",
+            },
+        )
+        hack_tool = _hosts(
+            store,
+            application,
+            {
+                "keywords_re": {"|re": "\\bHKTL\\b"},
+                "filter_optional_information": {"Level": 4},
+                "condition": "1 of keywords_* and not 1 of filter_optional_*",
+            },
+        )
+        cased = _hosts(store, application, {"keywords": {"|cased": "hktl"}, "condition": "keywords"})
+        either = _hosts(store, application, {"keywords": {"|contains": ["HKTLX", "nothing"]}, "condition": "keywords"})
+    assert [host for host, _ in export] == ["mx01.corp.example.com"]
+    assert [host for host, _ in removal] == ["mx03.corp.example.com"]
+    assert [host for host, _ in hack_tool] == ["mx05.corp.example.com"]
+    assert cased == []
+    assert [host for host, _ in either] == ["mx07.corp.example.com"]
+
+
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        ({"|startswith": "x"}, "not supported on keywords"),
+        ({"|fieldref": "Image"}, "not supported on keywords"),
+        ({"|all|i": ["x"]}, "only to re"),
+        ({"|all": []}, "no values"),
+        ({"|all": [None]}, "null"),
+        ({"|all": [True]}, "text or numbers"),
+        ({"": "x"}, "empty field name"),
+        ({"|re": "(?<=a)b"}, "lookaround"),
+        ({"|all": ["x"] * 513}, "more than 512"),
+    ],
+)
+def test_bad_keyword_lists_are_refused(selection: dict[str, Any], message: str) -> None:
+    rule = {
+        "title": "keywords",
+        "logsource": {"product": "windows", "service": "application"},
+        "detection": {"keywords": selection, "condition": "keywords"},
+    }
+    with pytest.raises(RuleError, match=message):
+        compile_rule(rule)
