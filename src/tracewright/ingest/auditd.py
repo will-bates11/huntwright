@@ -368,6 +368,17 @@ def auditd_event(record: dict[str, Any]) -> Event | None:
     outcome = _outcome(values)
     if outcome == "unknown":
         outcome = _outcome(shared)
+    account = _user(values) or _user(shared)
+    user_id = _number(values, "auid") or _number(shared, "auid")
+    if user_id is None and account is None:
+        # A daemon has no login user; the uid it runs as names it. A record that names an
+        # account (acct="jordan") keeps no uid, which is the uid of the program that logged
+        # it, not the account's.
+        user_id = _number(values, "uid") or _number(shared, "uid")
+    # A raw log names users only by number. Alerts group and name events by user_name, so
+    # the number stands in for a name there, written so it cannot be read as an account
+    # called "1000".
+    user_name = account or (f"uid {user_id}" if user_id else None)
     return Event(
         event_time=parse_time(record.get("time")),
         event_category=_CATEGORIES.get(kind, "other"),
@@ -380,8 +391,8 @@ def auditd_event(record: dict[str, Any]) -> Event | None:
         log_service="auditd",
         event_code=kind,
         message=_message(kind, values),
-        user_name=_user(values) or _user(shared),
-        user_id=_user_id(values) or _user_id(shared),
+        user_name=user_name,
+        user_id=user_id,
         source_ip=ip(_known(values.get("addr"))),
         # A user-space record's hostname names the remote client, not this host, so only
         # the node name (set when auditd is told to log it) names the host.
@@ -424,8 +435,8 @@ def _user(values: dict[str, str]) -> str | None:
     return None
 
 
-def _user_id(values: dict[str, str]) -> str | None:
-    value = _known(values.get("auid"))
+def _number(values: dict[str, str], name: str) -> str | None:
+    value = _known(values.get(name))
     return value if value and value.isdigit() else None
 
 

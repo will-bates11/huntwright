@@ -310,12 +310,13 @@ def test_records_of_one_event_share_its_user_session_program_and_result(tmp_path
         assert (user, user_id, session, outcome) == ("alex", "1000", "7", "success"), code
         # An EXECVE record keeps the program it names itself; the others take the SYSCALL's.
         assert process == ("wget" if code == "EXECVE" else "/usr/bin/wget"), code
-    # The other event keeps its own values and none of this one's.
+    # The other event keeps its own values and none of this one's. It has no login user,
+    # so the uid it ran as names it.
     other = store.execute(
         "SELECT user_name, user_id, session_id, process_name, event_outcome FROM events"
         " WHERE json_extract_string(extra, '$.serial') = '778'"
     ).fetchone()
-    assert other == (None, None, None, "/usr/sbin/cron", "failure")
+    assert other == ("uid 0", "0", None, "/usr/sbin/cron", "failure")
 
 
 def test_joined_fields_stay_out_of_the_fields_auditd_rules_read(tmp_path: Path) -> None:
@@ -369,3 +370,30 @@ def test_daemon_record_with_text_after_its_header_is_read() -> None:
     assert record is not None
     assert record["type"] == "DAEMON_CONFIG"
     assert record["fields"]["pid"] == "1512"
+
+
+def test_raw_log_user_is_named_by_number(tmp_path: Path) -> None:
+    lines = [
+        # Login user 1000 running a command as root through sudo: the login user names it.
+        "type=SYSCALL msg=audit(1796670200.100:900): arch=c000003e syscall=59 success=yes exit=0 a0=1 a1=2"
+        ' a2=3 a3=0 items=2 ppid=10 pid=11 auid=1000 uid=0 euid=0 ses=3 comm="id" exe="/usr/bin/id"',
+        'type=EXECVE msg=audit(1796670200.100:900): argc=1 a0="id"',
+        # A name in the record wins over any number.
+        "type=USER_LOGIN msg=audit(1796670200.200:901): pid=5 uid=0 auid=1000 ses=3"
+        ' msg=\'op=login acct="alex" exe="/usr/sbin/sshd" addr=192.0.2.44 res=success\'',
+    ]
+    store = _ingest(tmp_path, lines)
+    rows = store.execute("SELECT event_code, user_name, user_id FROM events ORDER BY src_line").fetchall()
+    assert rows == [("SYSCALL", "uid 1000", "1000"), ("EXECVE", "uid 1000", "1000"), ("USER_LOGIN", "alex", "1000")]
+    rule = compile_rule(
+        {
+            "title": "id",
+            "logsource": {"product": "linux", "service": "auditd"},
+            "detection": {"s": {"type": "EXECVE", "a0": "id"}, "condition": "s"},
+        }
+    )
+    store.rebuild_deduped(force=True)
+    alerts = _sigma_hits(store, rule)
+    assert [(entity.type, entity.value) for entity in alerts[0].entities if entity.type == "user"] == [
+        ("user", "uid 1000")
+    ]
