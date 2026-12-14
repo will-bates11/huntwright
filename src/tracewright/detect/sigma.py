@@ -37,6 +37,7 @@ from tracewright.schema import (
     FIELD_MAP,
     INT_COLUMNS,
     KEYWORD_COLUMNS,
+    SIGMA_EXTRA_ALIASES,
     SIGMA_EXTRA_FIELDS,
     SIGMA_FIELD_MAP,
     WINDOWS_CHANNEL_SERVICES,
@@ -798,6 +799,9 @@ def _column(field_name: str, context: _Context) -> str | None:
     if column is None and field_name in _EXTRA_FIELDS:
         # The name comes from a fixed list, never from rule text, so it is safe in SQL.
         column = f"json_extract_string(extra, '$.\"{field_name}\"')"
+    if column is None and field_name in SIGMA_EXTRA_ALIASES:
+        # The stored key also comes from a fixed list.
+        column = f"json_extract_string(extra, '$.\"{SIGMA_EXTRA_ALIASES[field_name]}\"')"
     if column is None:
         context.note(field_name)
     return column

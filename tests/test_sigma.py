@@ -1,9 +1,7 @@
 from pathlib import Path
 
-import yaml
-
 from tracewright.detect.run import run_detections
-from tracewright.detect.sigma import RuleError, compile_rule
+from tracewright.detect.sigma import RuleError, compile_rule, load_rules
 from tracewright.store import CaseStore
 
 
@@ -196,6 +194,8 @@ def test_packaged_rules_compile() -> None:
     folder = packaged_rules_dir()
     paths = list(folder.glob("*.yml"))
     assert len(paths) >= 10
-    for path in paths:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        compile_rule(raw, source=str(path))
+    # load_rules, not a single safe_load per file: the shipped correlation files hold a
+    # base rule and its correlation as two YAML documents.
+    rules, failures = load_rules(folder)
+    assert failures == []
+    assert len(rules) >= len(paths)

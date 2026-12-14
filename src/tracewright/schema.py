@@ -149,6 +149,12 @@ SIGMA_FIELD_MAP: dict[str, str] = {
     "recipientAccountId": "cloud_account_id",
 }
 
+# CloudTrail fields that ingest keeps in the extra JSON under a shorter name. Sigma rules
+# name them by their path in the CloudTrail record.
+SIGMA_EXTRA_ALIASES: dict[str, str] = {
+    "userIdentity.type": "identityType",
+}
+
 # Windows event fields that community rules check and that have no column of their own.
 # Ingest keeps them, clipped, in the extra JSON of Windows event log records under these
 # same names, and Sigma rules read them from there.
