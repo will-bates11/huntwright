@@ -133,7 +133,13 @@ def _secret_spans(value: str) -> list[tuple[int, int, str]]:
 _UNPRINTED_KINDS = frozenset({"password", "passwd", "pwd"})
 
 
+# A value already masked, as when a reader masks the arguments it keeps and the stored
+# event is masked again, is left as it is, so its offsets keep pointing at the original.
+_MARKER = re.compile(r"\[REDACTED:[a-z0-9_-]{1,40}@\d{1,10}-\d{1,10}\]")
+
+
 def _render(value: str, spans: list[tuple[int, int, str]]) -> Redaction:
+    spans = [span for span in spans if not _MARKER.fullmatch(value[span[0] : span[1]])]
     if not spans:
         return Redaction(value, ())
 
@@ -186,6 +192,34 @@ def redact_command_line(value: str) -> Redaction:
     as command arguments, which carry no secret-shaped marker of their own."""
     if not value:
         return Redaction(value, ())
+    return _render(value, _command_line_spans(value))
+
+
+def redact_arguments(args: list[str]) -> tuple[list[str], tuple[str, ...]]:
+    """Redact a command given as separate arguments, as Linux audit records log it.
+
+    The arguments are read as one command line, so a password that follows its flag as
+    the next argument is still found, and each argument keeps only its own part of what
+    was masked.
+    """
+    joined = " ".join(args)
+    spans = _command_line_spans(joined) if joined else []
+    if not spans:
+        return list(args), ()
+    out: list[str] = []
+    prints: list[str] = []
+    start = 0
+    for arg in args:
+        end = start + len(arg)
+        own = [(max(s, start) - start, min(e, end) - start, kind) for s, e, kind in spans if s < end and e > start]
+        red = _render(arg, own)
+        out.append(red.text)
+        prints.extend(red.fingerprints)
+        start = end + 1
+    return out, tuple(prints)
+
+
+def _command_line_spans(value: str) -> list[tuple[int, int, str]]:
     found = _secret_spans(value)
     spans: list[tuple[int, int, str]] = []
     lowered = value.lower()
@@ -208,7 +242,7 @@ def redact_command_line(value: str) -> Redaction:
     if "net" in lowered:
         for match in _CMD_NET.finditer(value):
             spans.extend(_net_password(value, match.end(), match.group(1).lower()))
-    return _render(value, found + spans)
+    return found + spans
 
 
 _NET_MAX_TOKENS = 16

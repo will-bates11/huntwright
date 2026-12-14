@@ -284,10 +284,15 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
     if rule.timeframe is not None:
         return _sigma_count_hits(store, rule)
     sql = f"""
+        -- Records of one Linux audit event share a time to the millisecond, so a tie on
+        -- time is broken by where the record sits in its file, which keeps the evidence
+        -- the same from run to run.
         WITH hits AS (
             SELECT
                 event_id,
                 event_time,
+                src_file,
+                src_line,
                 coalesce(user_name, '') AS user_name,
                 coalesce(source_ip, '') AS source_ip,
                 coalesce(host_name, '') AS host_name,
@@ -327,7 +332,7 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
             count(*) AS n,
             any_value(target_user_name) AS target_user,
             any_value(target_resource) AS target_resource,
-            arg_min(event_id, event_time) AS event_id
+            arg_min(event_id, (event_time, src_file, src_line, event_id)) AS event_id
         FROM sess
         GROUP BY user_name, source_ip, host_name, grp
         ORDER BY t0
@@ -392,7 +397,7 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
             count(*) AS n,
             any_value(target_user_name) AS target_user,
             any_value(target_resource) AS target_resource,
-            arg_min(event_id, event_time) AS event_id
+            arg_min(event_id, (event_time, src_file, src_line, event_id)) AS event_id
         FROM events_deduped
         WHERE {rule.where_sql}
           AND event_time IS NOT NULL

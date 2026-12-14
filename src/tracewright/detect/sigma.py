@@ -302,6 +302,9 @@ class _Fragment:
 @dataclass
 class _Context:
     unknown: list[str] = field(default_factory=list)
+    # Linux audit rules name the record's own fields (type, a0, SYSCALL, ...), which the
+    # audit reader keeps in extra under those names.
+    auditd: bool = False
 
     def note(self, name: str) -> None:
         if name not in self.unknown:
@@ -414,8 +417,9 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
         raise RuleError(f"{title}: count() requires a timeframe")
     tactics, techniques = _tags(raw.get("tags") or [])
     level = _level(raw.get("level"))
-    source_sql, source_params = _logsource_sql(title, raw.get("logsource") or {})
-    context = _Context()
+    logsource = raw.get("logsource") or {}
+    source_sql, source_params = _logsource_sql(title, logsource)
+    context = _Context(auditd=_is_auditd_source(logsource))
     try:
         if count is not None and timeframe is not None:
             sel_name = count.group("sel")
@@ -875,9 +879,24 @@ def _keywords_sql(words: list[str]) -> _Fragment:
     return _Fragment("(" + " OR ".join(clauses) + ")", params, _KNOWN)
 
 
+def _is_auditd_source(logsource: object) -> bool:
+    if not isinstance(logsource, dict):
+        return False
+    product = str(logsource.get("product") or "").lower()
+    service = str(logsource.get("service") or "").lower()
+    return product == "linux" and service == "auditd"
+
+
+# An audit field name as auditd writes it. The pattern admits no quote, so a name from rule
+# text is safe inside the JSON path.
+_AUDITD_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
+
+
 def _column(field_name: str, context: _Context) -> str | None:
     if not _FIELD_NAME.fullmatch(field_name):
         raise RuleError(f"unknown field {field_name[:60]!r}")
+    if context.auditd and _AUDITD_FIELD.fullmatch(field_name):
+        return f"json_extract_string(extra, '$.\"{field_name}\"')"
     column = FIELD_MAP.get(field_name) or SIGMA_FIELD_MAP.get(field_name)
     if column is None and field_name in _EXTRA_FIELDS:
         # The name comes from a fixed list, never from rule text, so it is safe in SQL.

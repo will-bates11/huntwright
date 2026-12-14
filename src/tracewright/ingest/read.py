@@ -1,5 +1,6 @@
 """Streaming readers for JSONL, NDJSON, JSON documents, TSV, Windows event XML, Windows
-event log files (.evtx), and Splunk's text rendering of Windows event logs.
+event log files (.evtx), Splunk's text rendering of Windows event logs, and Linux audit
+logs (audit.log and ausearch output).
 
 Malformed records are counted and skipped. A single bad line never aborts the file.
 Line and element buffers are capped so one huge record cannot exhaust memory.
@@ -18,6 +19,7 @@ from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import BinaryIO, cast
 
+from tracewright.ingest import auditd
 from tracewright.jsonutil import loads
 
 MAX_RECORD_BYTES = 8 * 1024 * 1024
@@ -64,6 +66,8 @@ def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, 
             yield from _iter_xml_events(stream)
         elif mode == "winevent_text":
             yield from _iter_winevent_text(stream, text_zone)
+        elif mode == "auditd":
+            yield from _iter_auditd(stream, text_zone)
         elif mode == "unknown":
             yield ReadError(1, "unrecognized_format")
         else:
@@ -88,6 +92,8 @@ def _sniff(path: Path, header: bytes) -> str:
         return "xml"
     if _WINEVENT_TEXT_HEAD.match(sample):
         return "winevent_text"
+    if _is_auditd(sample):
+        return "auditd"
     if b"\n" in sample:
         # Split the stripped sample so leading blank lines do not hide line-delimited JSON.
         first, rest = sample.split(b"\n", 1)
@@ -100,6 +106,29 @@ def _sniff(path: Path, header: bytes) -> str:
     if name.endswith((".log", ".log.gz")):
         return "unknown"
     return "lines"
+
+
+def _is_auditd(sample: bytes) -> bool:
+    # ausearch prints a separator and a time line before each event, so the first
+    # record can be a few lines down.
+    for raw in sample.split(b"\n")[:8]:
+        line = raw.decode("utf-8", "replace").strip()
+        if auditd.skippable(line):
+            continue
+        return auditd.is_audit_line(line)
+    return False
+
+
+def _iter_auditd(chunks: Iterator[bytes], zone: tzinfo) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    for number, raw in enumerate(_text_lines(chunks), start=1):
+        line = raw.decode("utf-8", "replace").strip()
+        if auditd.skippable(line):
+            continue
+        record = auditd.parse_line(line, zone)
+        if record is None:
+            yield ReadError(number, "auditd")
+            continue
+        yield number, {auditd.AUDITD_KEY: record}
 
 
 def _iter_lines(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:

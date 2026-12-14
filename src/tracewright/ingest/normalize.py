@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from tracewright.files import dataset_name
+from tracewright.ingest.auditd import AUDITD_KEY, auditd_event
 from tracewright.ingest.fields import as_obj as _as_obj
 from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
@@ -132,6 +133,12 @@ _TIME_KEYS = (
 def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
     if not isinstance(record, dict):
         return None
+    audit = record.get(AUDITD_KEY)
+    if isinstance(audit, dict):
+        event = auditd_event(audit)
+        if event is None or event.event_time is None:
+            return None
+        return event.seal(str(path), line_no)
     # Elasticsearch search hits wrap the ECS document. A field named _source without
     # hit metadata is left alone.
     source = record.get("_source")

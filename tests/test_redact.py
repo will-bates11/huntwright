@@ -128,3 +128,10 @@ def test_assigning_a_credential_command_keeps_the_command_name() -> None:
     # A password that only looks like a command is still masked.
     for value in ("Get-Started", "Read-Hostile", "$" + literal):
         assert value not in redact_text(f"password={value}").text
+
+
+def test_masking_again_leaves_the_first_marker() -> None:
+    secret = "Synth" + "Value9x"
+    once = redact_command_line(f"tool --password={secret}").text
+    assert redact_command_line(once).text == once
+    assert redact_text(f"password={once.split('=', 1)[1]}").text == f"password={once.split('=', 1)[1]}"

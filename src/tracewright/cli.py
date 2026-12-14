@@ -48,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument(
         "--text-time-zone",
         default="UTC",
-        help="IANA zone (such as America/Chicago) of Splunk text event logs, which carry no offset",
+        help=(
+            "IANA zone (such as America/Chicago) of Splunk text event logs and ausearch -i output, "
+            "which carry no offset"
+        ),
     )
     ingest.add_argument(
         "--workers",
