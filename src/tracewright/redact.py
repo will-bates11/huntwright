@@ -91,16 +91,28 @@ _SECRET_HINTS = (
 )
 
 
+# A password in a URL's user info: scheme://user:password@host. Only the password is
+# masked, so the user name stays visible to detections. A password with "@", "/" or a
+# space in it has to be percent-encoded in a URL, so neither ends the match early.
+_URL_USERINFO = re.compile(
+    r"""(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\s/@:'"]{0,256}:([^\s/@'"]{1,256})@"""
+)
+
+
 def _secret_spans(value: str) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
-    # Skip the scanner when nothing secret-shaped is present. This matters on large exports.
-    lowered = value.lower()
-    if not any(token in value or token in lowered for token in _SECRET_HINTS):
-        return spans
 
     def add(kind: str, start: int, end: int) -> None:
         if end > start:
             spans.append((start, end, kind))
+
+    if "://" in value and "@" in value:
+        for match in _URL_USERINFO.finditer(value):
+            add("password", match.start(1), match.end(1))
+    # Skip the scanner when nothing secret-shaped is present. This matters on large exports.
+    lowered = value.lower()
+    if not any(token in value or token in lowered for token in _SECRET_HINTS):
+        return spans
 
     for match in _JWT.finditer(value):
         add("jwt", match.start(), match.end())
@@ -176,13 +188,37 @@ _CMD_FLAG = re.compile(
     r"""(?i)(?:^|(?<=\s))(?:--?|/)(p|pw|pwd|pass|passwd|password|secret|token|apikey|api-key)"""
     r"""(?:\s+|[:=])""" + _CMD_VALUE
 )
-_NOT_A_PASSWORD = re.compile(r"""^["']?(?:\d+|[/\\.~$%-].*)["']?$""")
+# A number, a port mapping such as "docker run -p 8080:80" or "-p 127.0.0.1:8080:80/udp",
+# or a path.
+_NOT_A_PASSWORD = re.compile(r"""^["']?(?:\d[\d.:]*(?:/[a-z]{3,4})?|[/\\.~$%-].*)["']?$""")
 _CMD_SECURE_STRING = re.compile(
     r"""(?i)\bConvertTo-SecureString\s+(?:-String\s+)?(\\"[^"]*"|\\'[^']*'|"[^"]*"|'[^']*'|[^\s"'|;]+)"""
 )
 # MySQL clients take the password glued to the flag: mysql -u root -pSECRET.
 _CMD_MYSQL = re.compile(r"(?i)\bmysql(?:dump|admin)?(?:\.exe)?\b[^|&;]*?\s-p([^\s\"']+)")
 _CMD_NET = re.compile(r"""(?i)\bnet1?(?:\.exe)?["']?\s+(use|user)\b""")
+# Tools that take a user and password in one argument. curl's -u, --user, -U and
+# --proxy-user take "user:password"; Samba's tools take -U or --user "user%password".
+# The command is named first, since "-u user:group" means a user and group to docker and
+# "-U %USERNAME%" is a Windows variable, not a password.
+_CMD_CURL = re.compile(r"""(?i)(?:^|(?<=[\s"'/\\&|;(]))curl(?:\.exe)?["']?(?=\s)""")
+_CMD_SAMBA = re.compile(
+    r"""(?i)(?:^|(?<=[\s"'/&|;(]))(?:smbclient|rpcclient|smbcacls|smbget|smbtree|smbspool|winexe|"""
+    r"""samba-tool|pth-\w{1,20}|net\s+(?:rpc|ads|sam|dom|join))["']?(?=\s)"""
+)
+_CURL_USER_FLAGS = ("-u", "--user", "-U", "--proxy-user")
+_SAMBA_USER_FLAGS = ("-U", "--user", "--username")
+_SEPARATORS = frozenset({"&", "&&", "|", "||", ";"})
+_USER_FLAG_MAX_TOKENS = 64
+# Impacket and tools like it take a target "[domain/]user:password@host". It must start a
+# word, so "user@host:path" (scp) and "8080:localhost:80" (ssh -L) never match. A container
+# image pinned by digest ("name:tag@sha256:...") and a "mailto:" link are not credentials,
+# and neither is "$env:USERNAME@..." or "C:\path@...", whose second part starts with "$" or
+# a backslash.
+_TARGET_CREDENTIAL = re.compile(
+    r"""(?<![^\s"'=])(?!(?:mailto|sips?|tel|xmpp|im|pres):)(?:[\w.-]{1,256}/)?[\w.-][\w.$-]{0,255}:(?![/\\$%])"""
+    r"""([^\s@'"]{1,256})['"]?@(?!sha\d{1,3}:)(?=[\w\[])"""
+)
 _TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
 _DRIVE = re.compile(r"^(?:[A-Za-z]:|\*)$")
 
@@ -242,7 +278,60 @@ def _command_line_spans(value: str) -> list[tuple[int, int, str]]:
     if "net" in lowered:
         for match in _CMD_NET.finditer(value):
             spans.extend(_net_password(value, match.end(), match.group(1).lower()))
+    if "curl" in lowered:
+        for match in _CMD_CURL.finditer(value):
+            spans.extend(_user_flag_passwords(value, match.end(), _CURL_USER_FLAGS, ":"))
+    if "-u" in lowered:
+        for match in _CMD_SAMBA.finditer(value):
+            spans.extend(_user_flag_passwords(value, match.end(), _SAMBA_USER_FLAGS, "%"))
+    if "@" in value and ":" in value:
+        for match in _TARGET_CREDENTIAL.finditer(value):
+            spans.append((match.start(1), match.end(1), "password"))
     return found + spans
+
+
+def _user_flag_passwords(value: str, offset: int, flags: tuple[str, ...], separator: str) -> list[tuple[int, int, str]]:
+    """The password part of "-u user:password" style arguments of one command. The user
+    name is kept. A value with no separator is a user name alone; the tool asks for the
+    password, so nothing is masked."""
+    spans: list[tuple[int, int, str]] = []
+    expect_value = False
+    for count, match in enumerate(_TOKEN.finditer(value, offset)):
+        token = match.group(0)
+        if count >= _USER_FLAG_MAX_TOKENS or token in _SEPARATORS:
+            break
+        start = match.start()
+        if expect_value:
+            expect_value = False
+            spans.extend(_after_separator(value, start, match.end(), separator))
+            continue
+        if token in flags:
+            expect_value = True
+            continue
+        for flag in flags:
+            if flag.startswith("--") and token.startswith(flag + "="):
+                spans.extend(_after_separator(value, start + len(flag) + 1, match.end(), separator))
+                break
+            # A short flag can carry its value: -usvc:password.
+            if not flag.startswith("--") and token.startswith(flag) and len(token) > len(flag):
+                spans.extend(_after_separator(value, start + len(flag), match.end(), separator))
+                break
+    return spans
+
+
+def _after_separator(value: str, start: int, end: int, separator: str) -> list[tuple[int, int, str]]:
+    text = value[start:end]
+    quote = text[:1] if text[:1] in {'"', "'"} else ""
+    if quote and len(text) >= 2 and text.endswith(quote):
+        start, end = start + 1, end - 1
+        text = text[1:-1]
+    cut = text.find(separator)
+    # No separator means a user name alone, and an empty password ("-u svc:" or "-u :")
+    # leaves nothing to hide. An empty user name with a password is still masked, except
+    # before "%", where "%USERNAME%" is a Windows variable.
+    if cut < 0 or cut == len(text) - 1 or (cut == 0 and separator == "%"):
+        return []
+    return [(start + cut + 1, end, "password")]
 
 
 _NET_MAX_TOKENS = 16

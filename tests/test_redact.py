@@ -1,4 +1,4 @@
-from tracewright.redact import redact_command_line, redact_text, redact_url
+from tracewright.redact import redact_arguments, redact_command_line, redact_text, redact_url
 
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
 
@@ -135,3 +135,89 @@ def test_masking_again_leaves_the_first_marker() -> None:
     once = redact_command_line(f"tool --password={secret}").text
     assert redact_command_line(once).text == once
     assert redact_text(f"password={once.split('=', 1)[1]}").text == f"password={once.split('=', 1)[1]}"
+
+
+def test_user_and_password_arguments_mask_only_the_password() -> None:
+    secret = "Synth" + "Value9x"
+    cases = {
+        f"curl -u svc:{secret} https://api.corp.example/x": "curl -u svc:",
+        f"curl --user svc:{secret} https://api.corp.example/x": "curl --user svc:",
+        f"curl --user=svc:{secret} https://api.corp.example/x": "curl --user=svc:",
+        f"curl.exe -usvc:{secret} https://api.corp.example/x": "curl.exe -usvc:",
+        f"/usr/bin/curl -s --proxy-user proxy:{secret} https://example.com": "--proxy-user proxy:",
+        f"curl -U 'proxy:{secret}' https://example.com": "curl -U 'proxy:",
+        f"smbclient //fs.corp.example/share -U 'corp/svc%{secret}'": "-U 'corp/svc%",
+        f"rpcclient -U svc%{secret} 192.0.2.10": "rpcclient -U svc%",
+        f"net rpc user -S 192.0.2.10 --user=svc%{secret}": "--user=svc%",
+        f"impacket-psexec corp.example/svc:{secret}@192.0.2.10": "corp.example/svc:",
+        f"secretsdump.py 'corp.example/svc:{secret}'@192.0.2.10": "'corp.example/svc:",
+        f"wmiexec.py svc:{secret}@198.51.100.4 whoami": "wmiexec.py svc:",
+        f"curl -u ':{secret}' https://api.corp.example/x": "curl -u ':",
+    }
+    for line, kept in cases.items():
+        out = redact_command_line(line)
+        assert secret not in out.text, line
+        assert kept in out.text, line
+        assert "[REDACTED:password@" in out.text, line
+        assert out.fingerprints == (), line
+
+
+def test_url_user_info_masks_only_the_password() -> None:
+    secret = "Synth" + "Value9x"
+    for line in (
+        f"git clone https://svc:{secret}@git.corp.example/r.git",
+        f"curl -x http://proxy:{secret}@192.0.2.5:3128 https://example.com",
+        f"psql postgresql://svc:{secret}@db.corp.example:5432/app",
+        f"mongosh mongodb+srv://svc:{secret}@db.corp.example/admin",
+    ):
+        out = redact_command_line(line)
+        assert secret not in out.text, line
+        # The scheme and user name stay; only the password between ":" and "@" goes.
+        assert "://svc:[REDACTED:password@" in out.text or "://proxy:[REDACTED:password@" in out.text, line
+    # Any text, not only command lines, and URL fields.
+    assert secret not in redact_text(f"fetch failed for https://svc:{secret}@files.corp.example/a").text
+    url = redact_url(f"https://svc:{secret}@files.corp.example/a?x=1")
+    assert secret not in url.text
+    assert "svc:" in url.text and "files.corp.example/a" in url.text
+
+
+def test_user_and_group_and_host_forms_are_not_passwords() -> None:
+    for line in (
+        "chown -R www-data:www-data /var/www/html",
+        "docker run -u 1000:1000 -p 8080:80 nginx",
+        "docker run -p 127.0.0.1:8080:80/udp nginx",
+        "docker pull nginx:1.25@sha256:" + "ab" * 32,
+        "scp backup.tgz svc@192.0.2.9:/tmp/",
+        "git clone git@git.corp.example:org/r.git",
+        "rsync -a host.corp.example:/srv/ /backup/",
+        "ssh -L 8080:localhost:80 svc@192.0.2.9",
+        "curl http://192.0.2.5:8080/path",
+        "curl -u svc https://api.corp.example/x",
+        "curl --user svc: https://api.corp.example/x",
+        "smbclient -L //192.0.2.10 -U svc",
+        "smbclient -L //192.0.2.10 -U %USERNAME%",
+        "echo mailto:help@corp.example",
+        'Write-Host "$env:USERNAME@$env:USERDNSDOMAIN"',
+        "copy C:\\Users\\a@b.txt D:\\x",
+        "ping6 2001:db8::1",
+        "date -s 12:30:00",
+        "ls -lU /tmp",
+    ):
+        assert redact_command_line(line).text == line, line
+
+
+def test_user_flags_belong_to_the_named_command_only() -> None:
+    secret = "Synth" + "Value9x"
+    line = f"curl -u svc:{secret} https://example.com && docker run -u app:app nginx"
+    out = redact_command_line(line).text
+    assert secret not in out
+    assert "docker run -u app:app nginx" in out
+
+
+def test_user_and_password_in_separate_arguments() -> None:
+    secret = "Synth" + "Value9x"
+    args, prints = redact_arguments(["curl", "-u", f"svc:{secret}", "https://api.corp.example/x"])
+    assert args[:2] == ["curl", "-u"]
+    assert args[2].startswith("svc:[REDACTED:password@") and secret not in args[2]
+    assert args[3] == "https://api.corp.example/x"
+    assert prints == ()
