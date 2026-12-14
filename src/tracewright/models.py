@@ -149,7 +149,10 @@ _COMMAND_FIELDS = {"process_command_line", "message"}
 # fields, never a cut value.
 EXTRA_VALUE_LIMIT = 1000
 EXTRA_LIMIT = 8000
-_COMMAND_KEY = re.compile(r"(?i)command|cmdline|cmd_line|script")
+# Fields that hold command lines, and so get the command line redaction. A scheduled task's
+# XML and a WMI consumer's Destination carry the commands they run, and a PowerShell module
+# log's Payload carries the bound parameters of each command, passwords included.
+_COMMAND_KEY = re.compile(r"(?i)command|cmdline|cmd_line|script|taskcontent|^destination$|^payload$")
 
 
 def _redact_url_field(value: str | None) -> tuple[str | None, list[str]]:

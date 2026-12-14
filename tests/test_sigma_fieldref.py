@@ -228,17 +228,17 @@ def test_cloudtrail_key_for_the_caller_names_the_caller_as_target(case: CaseStor
 
 
 def test_a_reference_to_a_field_tracewright_does_not_keep_is_unknown() -> None:
-    only = _rule({"selection": {"Image|fieldref": "FileVersion"}, "condition": "selection"})
-    with pytest.raises(RuleError, match="FileVersion"):
+    only = _rule({"selection": {"Image|fieldref": "ExampleUnkeptField"}, "condition": "selection"})
+    with pytest.raises(RuleError, match="ExampleUnkeptField"):
         compile_rule(only)
     beside = _rule(
         {
             "selection": {"Image|endswith": "\\notepad.exe"},
-            "filter": {"Image|fieldref": "FileVersion"},
+            "filter": {"Image|fieldref": "ExampleUnkeptField"},
             "condition": "selection and not filter",
         }
     )
-    with pytest.raises(RuleError, match="FileVersion"):
+    with pytest.raises(RuleError, match="ExampleUnkeptField"):
         compile_rule(beside)
 
 

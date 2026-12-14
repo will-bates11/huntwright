@@ -517,7 +517,7 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
             record.setdefault("Provider", element.get("Name") or "")
         elif name == "TimeCreated":
             record.setdefault("TimeGenerated", element.get("SystemTime") or "")
-        elif name in {"EventID", "Computer", "Channel", "EventRecordID", "Level"}:
+        elif name in {"EventID", "Computer", "Channel", "EventRecordID", "Level", "Keywords"}:
             # System comes first. A later element of the same name (UserData of a
             # cleared-log event has its own Channel) must not replace it.
             record.setdefault(name, (element.text or "").strip())

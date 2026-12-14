@@ -163,12 +163,17 @@ def _render(value: str, spans: list[tuple[int, int, str]]) -> Redaction:
 # A password given to a command as a flag value: -p X, -Password "X", /pass:X, --secret=X.
 # A bare "-p" also means "parents" or "port" in common tools, so a path or a number after
 # it is kept; any other value after "-p" is masked, which can hide a harmless argument.
+# A value can be quoted with escaped quotes, as in a command line quoted inside another
+# string or a PowerShell module log's parameter binding: -Password \"secret\".
+_CMD_VALUE = r"""(\\"[^"]*"|\\'[^']*'|"[^"]*"|'[^']*'|[^\s"']+)"""
 _CMD_FLAG = re.compile(
     r"""(?i)(?:^|(?<=\s))(?:--?|/)(p|pw|pwd|pass|passwd|password|secret|token|apikey|api-key)"""
-    r"""(?:\s+|[:=])("[^"]*"|'[^']*'|[^\s"']+)"""
+    r"""(?:\s+|[:=])""" + _CMD_VALUE
 )
 _NOT_A_PASSWORD = re.compile(r"""^["']?(?:\d+|[/\\.~$%-].*)["']?$""")
-_CMD_SECURE_STRING = re.compile(r"""(?i)\bConvertTo-SecureString\s+(?:-String\s+)?("[^"]*"|'[^']*'|[^\s"'|;]+)""")
+_CMD_SECURE_STRING = re.compile(
+    r"""(?i)\bConvertTo-SecureString\s+(?:-String\s+)?(\\"[^"]*"|\\'[^']*'|"[^"]*"|'[^']*'|[^\s"'|;]+)"""
+)
 # MySQL clients take the password glued to the flag: mysql -u root -pSECRET.
 _CMD_MYSQL = re.compile(r"(?i)\bmysql(?:dump|admin)?(?:\.exe)?\b[^|&;]*?\s-p([^\s\"']+)")
 _CMD_NET = re.compile(r"""(?i)\bnet1?(?:\.exe)?["']?\s+(use|user)\b""")
@@ -187,7 +192,11 @@ def redact_command_line(value: str) -> Redaction:
     # Each pattern needs one of these substrings; checking first keeps ingest fast.
     if "-" in value or "/" in value:
         for match in _CMD_FLAG.finditer(value):
-            if match.group(1).lower() == "p" and _NOT_A_PASSWORD.match(match.group(2)):
+            # Judge an escaped quote by the value inside it, not by its backslash.
+            candidate = match.group(2)
+            if candidate.startswith(('\\"', "\\'")):
+                candidate = candidate[1:]
+            if match.group(1).lower() == "p" and _NOT_A_PASSWORD.match(candidate):
                 continue
             spans.append((match.start(2), match.end(2), "password"))
         if "mysql" in lowered:

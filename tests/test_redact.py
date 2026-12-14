@@ -59,6 +59,18 @@ def test_command_line_flag_passwords_are_masked() -> None:
     _masked(f'$s = ConvertTo-SecureString "{PW}" -AsPlainText -Force')
 
 
+def test_passwords_in_escaped_quotes_are_masked_whole() -> None:
+    # A command line quoted inside another string escapes its quotes, as a PowerShell
+    # module log's parameter binding does.
+    nested = _masked(f'value="Invoke-Thing -Identity \\"corp\\\\alex\\" -Password \\"{PW}!\\" -Force"')
+    assert "-Password [REDACTED:password@" in nested and nested.endswith(' -Force"')
+    _masked(f"psexec \\\\host01 -u alex -p \\'{PW}\\' cmd")
+    _masked(f'cmd="$s = ConvertTo-SecureString \\"{PW}\\" -AsPlainText"')
+    # An escaped quoted path after -p is still a path.
+    kept = 'cmd="mkdir -p \\"/tmp/build\\""'
+    assert redact_command_line(kept).text == kept
+
+
 def test_net_use_and_net_user_passwords_are_masked() -> None:
     kept = _masked(f"net use Z: \\\\fs01.example.com\\share {PW} /user:CORP\\alex")
     assert kept.startswith("net use Z: \\\\fs01.example.com\\share [REDACTED:password@")
