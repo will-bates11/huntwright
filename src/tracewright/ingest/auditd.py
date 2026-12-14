@@ -2,7 +2,10 @@
 
 Each line is one record: a type, the time and serial number of the audit event it belongs
 to, and name=value pairs. Records are kept one by one, as Sigma's auditd rules read them,
-with every field the line carries kept under its own name for those rules.
+with every field the line carries kept under its own name for those rules. The records of
+one event (a SYSCALL with its EXECVE, CWD, PATH and PROCTITLE records) are read together,
+so each one is stored with the event's user, session, program and result, which only the
+SYSCALL record carries.
 
 Three forms are read:
 
@@ -16,6 +19,7 @@ Three forms are read:
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 
@@ -34,7 +38,9 @@ _HEAD = re.compile(
     r"(?:(?P<epoch>\d{1,12})(?:\.(?P<frac>\d{1,9}))?"
     r"|(?P<mon>\d{2})/(?P<day>\d{2})/(?P<year>\d{4}|\d{2}) (?P<hh>\d{2}):(?P<mm>\d{2}):(?P<ss>\d{2})"
     r"(?:\.(?P<ms>\d{1,9}))?)"
-    r":(?P<serial>\d{1,20})\)\s?:\s?"
+    # Some daemon records (DAEMON_CONFIG on older systems) put text after the header with
+    # no colon: "msg=audit(...:34) config changed, auid=0 ...".
+    r":(?P<serial>\d{1,20})\)(?:\s?:)?\s?"
 )
 _PAIR = re.compile(r"""([A-Za-z0-9_\-]{1,40}(?:\[\d{1,6}\])?)=("[^"]*"|'[^']*'|\S*)""")
 # The kernel logs an argument too long for one record field in numbered pieces:
@@ -114,6 +120,60 @@ def parse_line(line: str, zone: tzinfo = UTC) -> dict[str, Any] | None:
         "interpreted": interpreted,
         "fields": fields,
     }
+
+
+# auditd writes an event's records together, but records of events on other CPUs can come
+# between them, and exports from a search tool may list them newest first. Records are
+# held until this many other events have started, or the file ends. The caps bound memory
+# for a file that never repeats an event.
+_OPEN_EVENTS = 32
+_EVENT_RECORDS = 128
+# The SYSCALL record's fields that the event's other records lack and are stored with.
+_SHARED = ("AUID", "auid", "UID", "uid", "ses", "exe", "comm", "success")
+
+
+class EventJoiner:
+    """Collects the records of each audit event, found by node, time and serial, and
+    gives every record of the event the SYSCALL record's user, session, program and
+    result under "context"."""
+
+    def __init__(self) -> None:
+        self._open: OrderedDict[tuple[object, object, object], list[tuple[int, dict[str, Any]]]] = OrderedDict()
+
+    def add(self, number: int, record: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
+        """Take one record. Returns the records of events that are complete, or as
+        complete as the limits allow, each event's records in the order they were read."""
+        key = (record.get("node"), record.get("time"), record.get("serial"))
+        group = self._open.get(key)
+        if group is None:
+            group = []
+            self._open[key] = group
+        group.append((number, record))
+        ready: list[tuple[int, dict[str, Any]]] = []
+        if len(group) >= _EVENT_RECORDS:
+            ready.extend(self._close(key))
+        while len(self._open) > _OPEN_EVENTS:
+            ready.extend(self._close(next(iter(self._open))))
+        return ready
+
+    def flush(self) -> list[tuple[int, dict[str, Any]]]:
+        """The records still held, at the end of a file."""
+        ready: list[tuple[int, dict[str, Any]]] = []
+        while self._open:
+            ready.extend(self._close(next(iter(self._open))))
+        return ready
+
+    def _close(self, key: tuple[object, object, object]) -> list[tuple[int, dict[str, Any]]]:
+        group = self._open.pop(key)
+        context: dict[str, str] = {}
+        for _number, record in group:
+            fields = record.get("fields")
+            if record.get("type") == "SYSCALL" and isinstance(fields, dict):
+                context = {name: str(fields[name]) for name in _SHARED if name in fields}
+                break
+        for _number, record in group:
+            record["context"] = context
+        return group
 
 
 def _time(head: re.Match[str], zone: tzinfo) -> datetime | None:
@@ -300,27 +360,38 @@ def auditd_event(record: dict[str, Any]) -> Event | None:
             break
         extra.setdefault(name, value)
     extra["serial"] = str(record.get("serial") or "")
+    raw_context = record.get("context")
+    # The event's SYSCALL record, for the fields this record lacks. Its own values come
+    # first, and extra keeps only the record's own fields, as the auditd rules expect.
+    shared = {str(k): str(v) for k, v in raw_context.items()} if isinstance(raw_context, dict) else {}
     executable = _known(values.get("exe"))
+    outcome = _outcome(values)
+    if outcome == "unknown":
+        outcome = _outcome(shared)
     return Event(
         event_time=parse_time(record.get("time")),
         event_category=_CATEGORIES.get(kind, "other"),
         event_type="start" if kind in {"EXECVE", "USER_LOGIN", "USER_START"} else "info",
         event_action=kind.lower(),
-        event_outcome=_outcome(values),
+        event_outcome=outcome,
         event_dataset="auditd",
         event_provider="auditd",
         log_product="linux",
         log_service="auditd",
         event_code=kind,
         message=_message(kind, values),
-        user_name=_user(values),
-        user_id=_known(values.get("auid")) if (values.get("auid") or "").isdigit() else None,
+        user_name=_user(values) or _user(shared),
+        user_id=_user_id(values) or _user_id(shared),
         source_ip=ip(_known(values.get("addr"))),
         # A user-space record's hostname names the remote client, not this host, so only
         # the node name (set when auditd is told to log it) names the host.
         host_name=text(record.get("node"), 200),
-        session_id=_known(values.get("ses")),
-        process_name=executable or process or _known(values.get("comm")),
+        session_id=_known(values.get("ses")) or _known(shared.get("ses")),
+        process_name=executable
+        or process
+        or _known(values.get("comm"))
+        or _known(shared.get("exe"))
+        or _known(shared.get("comm")),
         process_command_line=command,
         file_path=text(_known(values.get("name")), 2000) if kind == "PATH" else None,
         extra=dumps(extra),
@@ -351,6 +422,11 @@ def _user(values: dict[str, str]) -> str | None:
         if value and not value.isdigit():
             return value
     return None
+
+
+def _user_id(values: dict[str, str]) -> str | None:
+    value = _known(values.get("auid"))
+    return value if value and value.isdigit() else None
 
 
 def _outcome(values: dict[str, str]) -> str:

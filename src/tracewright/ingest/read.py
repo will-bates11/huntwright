@@ -120,6 +120,7 @@ def _is_auditd(sample: bytes) -> bool:
 
 
 def _iter_auditd(chunks: Iterator[bytes], zone: tzinfo) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    joiner = auditd.EventJoiner()
     for number, raw in enumerate(_text_lines(chunks), start=1):
         line = raw.decode("utf-8", "replace").strip()
         if auditd.skippable(line):
@@ -128,7 +129,10 @@ def _iter_auditd(chunks: Iterator[bytes], zone: tzinfo) -> Iterator[tuple[int, d
         if record is None:
             yield ReadError(number, "auditd")
             continue
-        yield number, {auditd.AUDITD_KEY: record}
+        for ready_number, ready in joiner.add(number, record):
+            yield ready_number, {auditd.AUDITD_KEY: ready}
+    for ready_number, ready in joiner.flush():
+        yield ready_number, {auditd.AUDITD_KEY: ready}
 
 
 def _iter_lines(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:

@@ -271,3 +271,101 @@ def test_evidence_for_records_of_one_event_is_the_first_line(tmp_path: Path) -> 
     first = store.execute("SELECT event_id FROM events WHERE src_line = 1").fetchone()
     assert first is not None
     assert alerts[0].evidence_ids == [first[0]]
+
+
+def _ingest(tmp_path: Path, lines: list[str]) -> CaseStore:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "audit.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [logs], workers=0)
+    return store
+
+
+# One execve as auditd writes it: only the SYSCALL record names the user, session, program
+# and result. A record of another event (serial 778) comes between them, as it can when
+# two CPUs log at once.
+EVENT = [
+    "type=SYSCALL msg=audit(1796670100.500:777): arch=c000003e syscall=59 success=yes exit=0 a0=55d0"
+    ' a1=55d1 a2=55d2 a3=0 items=2 ppid=880 pid=881 auid=1000 uid=0 euid=0 ses=7 comm="wget"'
+    f' exe="/usr/bin/wget" key="exec"{_GS}ARCH=x86_64 SYSCALL=execve AUID="alex" UID="root"',
+    'type=EXECVE msg=audit(1796670100.500:777): argc=2 a0="wget" a1="http://192.0.2.80/x.sh"',
+    "type=SYSCALL msg=audit(1796670100.501:778): arch=c000003e syscall=2 success=no exit=-13 a0=1 a1=0"
+    ' a2=0 a3=0 items=1 ppid=1 pid=2 auid=4294967295 uid=0 ses=4294967295 comm="cron" exe="/usr/sbin/cron"',
+    'type=CWD msg=audit(1796670100.500:777): cwd="/tmp"',
+    'type=PATH msg=audit(1796670100.500:777): item=0 name="/usr/bin/wget" nametype=NORMAL',
+    f"type=PROCTITLE msg=audit(1796670100.500:777): proctitle={_hex('wget\x00http://192.0.2.80/x.sh')}",
+    "type=EOE msg=audit(1796670100.500:777): ",
+]
+
+
+def test_records_of_one_event_share_its_user_session_program_and_result(tmp_path: Path) -> None:
+    store = _ingest(tmp_path, EVENT)
+    rows = store.execute(
+        "SELECT event_code, user_name, user_id, session_id, process_name, event_outcome FROM events"
+        " WHERE json_extract_string(extra, '$.serial') = '777' ORDER BY src_line"
+    ).fetchall()
+    assert [row[0] for row in rows] == ["SYSCALL", "EXECVE", "CWD", "PATH", "PROCTITLE", "EOE"]
+    for code, user, user_id, session, process, outcome in rows:
+        assert (user, user_id, session, outcome) == ("alex", "1000", "7", "success"), code
+        # An EXECVE record keeps the program it names itself; the others take the SYSCALL's.
+        assert process == ("wget" if code == "EXECVE" else "/usr/bin/wget"), code
+    # The other event keeps its own values and none of this one's.
+    other = store.execute(
+        "SELECT user_name, user_id, session_id, process_name, event_outcome FROM events"
+        " WHERE json_extract_string(extra, '$.serial') = '778'"
+    ).fetchone()
+    assert other == (None, None, None, "/usr/sbin/cron", "failure")
+
+
+def test_joined_fields_stay_out_of_the_fields_auditd_rules_read(tmp_path: Path) -> None:
+    store = _ingest(tmp_path, EVENT)
+    extra = store.execute("SELECT extra FROM events WHERE event_code = 'EXECVE'").fetchone()
+    assert extra is not None
+    fields = json.loads(extra[0])
+    # A rule that checks an EXECVE record's uid or exe must not match fields that came from
+    # the SYSCALL record.
+    assert not {"auid", "AUID", "uid", "exe", "ses", "success"} & set(fields)
+
+
+def test_records_listed_newest_first_are_still_joined(tmp_path: Path) -> None:
+    store = _ingest(tmp_path, list(reversed(EVENT)))
+    users = store.execute(
+        "SELECT DISTINCT user_name FROM events WHERE json_extract_string(extra, '$.serial') = '777'"
+    ).fetchall()
+    assert users == [("alex",)]
+
+
+def test_record_without_its_syscall_keeps_only_its_own_fields(tmp_path: Path) -> None:
+    store = _ingest(tmp_path, EVENT[1:2])
+    row = store.execute("SELECT user_name, session_id, process_name, event_outcome FROM events").fetchone()
+    assert row == (None, None, "wget", "unknown")
+
+
+def test_open_events_are_bounded_and_every_record_is_kept() -> None:
+    joiner = auditd.EventJoiner()
+    out: list[tuple[int, dict[str, Any]]] = []
+    for number in range(1, 2001):
+        record = auditd.parse_line(f'type=PATH msg=audit(1796670100.{number % 1000:03d}:{number}): name="/x"')
+        assert record is not None
+        out.extend(joiner.add(number, record))
+        assert len(joiner._open) <= auditd._OPEN_EVENTS
+    out.extend(joiner.flush())
+    assert sorted(number for number, _ in out) == list(range(1, 2001))
+    # One event that never ends is let out in pieces, not held whole.
+    joiner = auditd.EventJoiner()
+    released = 0
+    for number in range(1, 1001):
+        record = auditd.parse_line('type=PATH msg=audit(1796670100.000:5): name="/x"')
+        assert record is not None
+        released += len(joiner.add(number, record))
+    assert released >= 1000 - auditd._EVENT_RECORDS
+
+
+def test_daemon_record_with_text_after_its_header_is_read() -> None:
+    record = auditd.parse_line(
+        "type=DAEMON_CONFIG msg=audit(1796670100.477:34) config changed, auid=0 pid=1512 res=success"
+    )
+    assert record is not None
+    assert record["type"] == "DAEMON_CONFIG"
+    assert record["fields"]["pid"] == "1512"
