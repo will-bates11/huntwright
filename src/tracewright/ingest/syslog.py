@@ -30,7 +30,7 @@ from tracewright.models import Event
 SYSLOG_KEY = "\x00tracewright.syslog"
 
 MAX_LINE_CHARS = 16_000
-_MESSAGE_CHARS = 8_000
+MESSAGE_CHARS = 8_000
 
 _MONTHS = {name: index for index, name in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
 _PRIORITY = r"(?:<\d{1,3}>(?:1 )?)?"
@@ -111,15 +111,24 @@ def parse_line(line: str, zone: tzinfo, reference: datetime, *, tagged: bool = F
             "host": head.group("host"),
             "program": "",
             "pid": None,
-            "message": head.group("rest")[:_MESSAGE_CHARS],
+            "message": head.group("rest")[:MESSAGE_CHARS],
         }
     return {
         "time": when,
         "host": head.group("host"),
         "program": tag.group("program"),
         "pid": tag.group("pid"),
-        "message": tag.group("message")[:_MESSAGE_CHARS],
+        "message": tag.group("message")[:MESSAGE_CHARS],
     }
+
+
+def split_tag(text: str) -> tuple[str, str | None, str] | None:
+    """The program, process id and message of a "program[pid]: message" text, for
+    collectors that keep the tag inside the message."""
+    tag = _TAG.match(text)
+    if tag is None:
+        return None
+    return tag.group("program"), tag.group("pid"), tag.group("message")
 
 
 def skippable(line: str) -> bool:
@@ -239,6 +248,10 @@ def syslog_event(record: dict[str, Any]) -> Event | None:
     pid = record.get("pid")
     if isinstance(pid, str) and pid:
         reading.extra["pid"] = pid
+    for key in ("facility", "severity"):
+        value = record.get(key)
+        if isinstance(value, str) and value:
+            reading.extra[key] = value[:40]
     return Event(
         event_time=when.astimezone(UTC).replace(tzinfo=None),
         event_category=reading.category,

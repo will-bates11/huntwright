@@ -8,6 +8,7 @@ documentation ranges.
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -300,3 +301,98 @@ def test_su_and_account_forms(line: str, expected: tuple[Any, ...]) -> None:
         event.target_user_name,
         event.target_resource,
     ) == expected
+
+
+def _sentinel(second: int, program: str, message: str, **more: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "TimeGenerated": f"2026-12-14T15:{second // 60:02d}:{second % 60:02d}Z",
+        "Computer": "lnx-db1",
+        "HostIP": "192.0.2.20",
+        "Facility": "authpriv",
+        "SeverityLevel": "info",
+        "ProcessName": program,
+        "ProcessID": 900 + second,
+        "SyslogMessage": message,
+        "Type": "Syslog",
+    }
+    record.update(more)
+    return record
+
+
+@pytest.fixture(scope="module")
+def sentinel(tmp_path_factory: pytest.TempPathFactory) -> tuple[CaseStore, list[Any]]:
+    """Sentinel's Syslog table, as the Azure Monitor agent fills it: the program and
+    process id beside the message, not in it."""
+    records = [
+        _sentinel(n, "sshd", f"Failed password for invalid user user{n % 12} from 203.0.113.61 port {41000 + n} ssh2")
+        for n in range(40)
+    ]
+    records += [
+        _sentinel(100, "sudo", f"   jordan : TTY=pts/0 ; PWD=/srv ; USER=root ; COMMAND=/usr/bin/mysql -p{_PASSWORD}"),
+        _sentinel(101, "", "sshd[4410]: Accepted password for jordan from 198.51.100.9 port 5050 ssh2"),
+        _sentinel(102, "useradd", "new user: name=svc-x, UID=1050, GID=1050, home=/home/svc-x, shell=/bin/sh"),
+        _sentinel(103, "kernel", "device eth0 entered promiscuous mode", Facility="kern"),
+    ]
+    root = tmp_path_factory.mktemp("sentinel-syslog")
+    logs = root / "logs"
+    logs.mkdir()
+    (logs / "Syslog.jsonl").write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+    store = CaseStore(root / "case.duckdb")
+    ingest_paths(store, [logs], workers=0)
+    report, alerts = run_detections(store, packaged_rules_dir())
+    assert report.rule_errors == []
+    return store, alerts
+
+
+def test_sentinel_syslog_is_read_like_a_syslog_line(sentinel: tuple[CaseStore, list[Any]]) -> None:
+    store, _ = sentinel
+    rows = store.execute("SELECT event_provider, log_service, count(*) FROM events GROUP BY ALL ORDER BY 2").fetchall()
+    assert rows == [("sentinel", "auth", 43), ("sentinel", "syslog", 1)]
+    row = store.execute(
+        "SELECT event_time, host_name, user_name, source_ip, event_outcome, json_extract_string(extra, '$.facility')"
+        " FROM events WHERE event_action = 'ssh_login' ORDER BY event_time LIMIT 1"
+    ).fetchone()
+    assert row == (datetime(2026, 12, 14, 15, 0), "lnx-db1", "user0", "203.0.113.61", "failure", "authpriv")
+
+
+def test_sentinel_sudo_is_masked(sentinel: tuple[CaseStore, list[Any]]) -> None:
+    store, _ = sentinel
+    row = store.execute(
+        "SELECT user_name, target_user_name, process_command_line, message FROM events"
+        " WHERE event_action = 'sudo_command'"
+    ).fetchone()
+    assert row is not None
+    assert row[:2] == ("jordan", "root")
+    assert _PASSWORD not in str(row[2]) + str(row[3])
+
+
+def test_sentinel_tag_inside_the_message_is_read(sentinel: tuple[CaseStore, list[Any]]) -> None:
+    store, _ = sentinel
+    row = store.execute(
+        "SELECT process_name, json_extract_string(extra, '$.pid'), user_name, event_outcome FROM events"
+        " WHERE source_ip = '198.51.100.9'"
+    ).fetchone()
+    assert row == ("sshd", "4410", "jordan", "success")
+    created = store.execute("SELECT target_user_name FROM events WHERE event_action = 'user_created'").fetchone()
+    assert created == ("svc-x",)
+
+
+def test_sentinel_brute_force_raises_the_spray_analytic(sentinel: tuple[CaseStore, list[Any]]) -> None:
+    _, alerts = sentinel
+    sprayed = {
+        entity.value
+        for alert in alerts
+        if alert.analytic_id.startswith("TW-SPRAY")
+        for entity in alert.entities
+        if entity.type == "ip"
+    }
+    assert sprayed == {"203.0.113.61"}
+
+
+def test_sentinel_syslog_record_with_no_time_is_not_read_as_a_line() -> None:
+    from tracewright.ingest.normalize import normalize_events
+
+    record = _sentinel(1, "sshd", "Accepted password for jordan from 198.51.100.9 port 5050 ssh2")
+    del record["TimeGenerated"]
+    for event in normalize_events(record, Path("Syslog.jsonl"), 1):
+        assert event.event_action != "ssh_login"

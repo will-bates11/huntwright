@@ -8,6 +8,7 @@ when a timestamp or an action is present.
 from __future__ import annotations
 
 import re
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
 from tracewright.ingest.read import parse_event_xml
 from tracewright.ingest.saas import saas_event
-from tracewright.ingest.syslog import SYSLOG_KEY, syslog_event
+from tracewright.ingest.syslog import MESSAGE_CHARS, SYSLOG_KEY, split_tag, syslog_event
 from tracewright.jsonutil import dumps
 from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
 from tracewright.schema import SIGMA_EXTRA_FIELDS, windows_service
@@ -158,6 +159,9 @@ def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[E
     if isinstance(source, dict) and ("_index" in record or "_id" in record):
         record = source
     merged = _unwrap_syslog_sysmon(_unwrap_diagnostic(_unwrap_audit(record)))
+    collected = _collected_syslog(merged)
+    if collected is not None:
+        return [collected.seal(str(path), line_no)]
     if _is_elastic(merged, path) and is_elastic_audit(merged):
         audits = _elastic_audit_events(merged, path)
         if audits:
@@ -202,6 +206,48 @@ def _unwrap_audit(record: dict[str, Any]) -> dict[str, Any]:
 
 
 _SYSLOG_COLLECTOR_KEYS = frozenset({"SyslogMessage", "ProcessName", "ProcessID"})
+
+
+def _collected_syslog(record: dict[str, Any]) -> Event | None:
+    """A syslog message that Sentinel's Syslog table (the Azure Monitor and Log Analytics
+    agents) collected, read the way a syslog file's line is, so sign-ins, sudo and
+    account changes get the same fields from either source.
+
+    The agents keep the program and process id beside the message; when the program is
+    missing, the message may still start with its "program[pid]:" tag. A record with no
+    readable time is left to the general reader.
+    """
+    message = record.get("SyslogMessage")
+    if not isinstance(message, str):
+        return None
+    view = _View(record)
+    if view.get("ProcessName", "Facility", "SeverityLevel", "HostName", "Computer") is None:
+        return None
+    when = parse_time(view.get(*_TIME_KEYS, "EventTime"))
+    if when is None:
+        return None
+    program = _text(view.get("ProcessName"), 64) or ""
+    pid = _text(view.get("ProcessID", "ProcessId"), 10)
+    text = message.strip()
+    if not program:
+        tagged = split_tag(text)
+        if tagged is not None:
+            program, pid, text = tagged
+    event = syslog_event(
+        {
+            "time": when.replace(tzinfo=UTC),
+            "host": _text(view.get("Computer", "HostName"), 255),
+            "program": program,
+            "pid": pid,
+            "message": text[:MESSAGE_CHARS],
+            "facility": _text(view.get("Facility"), 40),
+            "severity": _text(view.get("SeverityLevel"), 40),
+        }
+    )
+    if event is None:
+        return None
+    event.event_provider = "sentinel"
+    return event
 
 
 def _unwrap_syslog_sysmon(record: dict[str, Any]) -> dict[str, Any]:

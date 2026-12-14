@@ -152,8 +152,9 @@ def test_linux_sysmon_is_stored_as_a_linux_log(case: CaseStore) -> None:
     assert rows["lnx05"] == ("linux", "sysmon", "process", None)
     assert rows["lnx06"][:2] == ("linux", "sysmon")
     assert rows["ws21"][:2] == ("windows", "sysmon")
-    # A syslog record from another program, or one whose event cannot be read, stays syslog.
-    assert rows["lnx07"][:2] == ("linux", "syslog")
+    # A syslog record from another program is read as a syslog line: sshd's goes to auth,
+    # as auth.log holds it. One whose Sysmon event cannot be read stays syslog.
+    assert rows["lnx07"][:2] == ("linux", "auth")
     assert rows["lnx08"][:2] == ("linux", "syslog")
 
 
