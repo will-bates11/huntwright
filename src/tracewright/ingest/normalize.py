@@ -1383,6 +1383,7 @@ def _extra_microsoft(view: _View) -> str:
         "ActivityDisplayName",
         "LoggedByService",
         "ResourceId",
+        "ResultReason",
     )
     extra: dict[str, object] = {}
     for key in keep:
@@ -1404,6 +1405,7 @@ def _extra_microsoft(view: _View) -> str:
     changed = _modified_property_names(view)
     if changed:
         extra["ModifiedProperties"] = changed
+    _audit_targets(view, extra)
     return dumps(extra)
 
 
@@ -1471,6 +1473,78 @@ def _windows_named_fields(view: _View) -> dict[str, object]:
         for match in _EVENTDATA_FIELD.finditer(raw[:8000]):
             named.setdefault(match.group("name"), match.group("value"))
     return named
+
+
+# Directory properties whose new values are kept, because community rules match on them
+# and they name roles, policies or flags rather than holding credential material. Every
+# other value is dropped (see _modified_property_names).
+_KEPT_PROPERTY_VALUES = frozenset(
+    {
+        "role.displayname",
+        "role.templateid",
+        "role.wellknownobjectname",
+        "included updated properties",
+        "strongauthenticationrequirement",
+        "consentcontext.isadminconsent",
+        "consentcontext.isapponly",
+    }
+)
+
+
+def _audit_targets(view: _View, extra: dict[str, object]) -> None:
+    """What an Entra directory audit record acted on, for community rules.
+
+    TargetResources is the record's list of targets: their type, name and id, and the
+    role names and ids written into the changed properties. TargetType is the first
+    target's type. ModifiedValues holds the new values of the properties named in
+    _KEPT_PROPERTY_VALUES only. AdditionalInfo is the additionalInfo entry of
+    AdditionalDetails, the text Entra writes for actions such as a LAPS password read.
+    """
+    targets = _as_obj(view.get("TargetResources", "targetResources"))
+    if isinstance(targets, list):
+        described: list[str] = []
+        kept: list[str] = []
+        for item in targets:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("type")
+            if isinstance(kind, str) and kind.strip() and "TargetType" not in extra:
+                extra["TargetType"] = kind.strip()[:80]
+            parts = [
+                str(item.get(name)).strip()[:120]
+                for name in ("type", "displayName", "userPrincipalName", "id")
+                if isinstance(item.get(name), str) and str(item.get(name)).strip()
+            ]
+            for prop in item.get("modifiedProperties") or []:
+                if not isinstance(prop, dict):
+                    continue
+                name = prop.get("displayName")
+                value = prop.get("newValue")
+                if not isinstance(name, str) or not isinstance(value, str):
+                    continue
+                label = name.strip().lower()
+                if label not in _KEPT_PROPERTY_VALUES:
+                    continue
+                value = value.strip()[:300]
+                kept.append(f"{name.strip()}={value}")
+                if label.startswith("role."):
+                    parts.append(value.strip('"'))
+                elif label == "consentcontext.isadminconsent":
+                    extra["IsAdminConsent"] = value.strip('"').lower()[:10]
+            if parts:
+                described.append(" ".join(parts))
+        if described:
+            extra["TargetResources"] = "; ".join(described)[:600]
+        if kept:
+            extra["ModifiedValues"] = "; ".join(kept)[:600]
+    details = _as_obj(view.get("AdditionalDetails", "additionalDetails"))
+    if isinstance(details, list):
+        for entry in details:
+            if isinstance(entry, dict) and str(entry.get("key") or "").lower() == "additionalinfo":
+                info = entry.get("value")
+                if isinstance(info, str) and info.strip():
+                    extra["AdditionalInfo"] = info.strip()[:300]
+                break
 
 
 def _modified_property_names(view: _View) -> str:

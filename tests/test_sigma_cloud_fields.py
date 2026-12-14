@@ -16,6 +16,7 @@ from tracewright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0)
 CODE = "Synth" + "Value9x"
+GLOBAL_ADMIN = "62e90394-69f5-4237-9190-012177145e10"
 
 
 def _iso(value: datetime) -> str:
@@ -72,8 +73,72 @@ def _audit() -> dict:
         "Result": "success",
         "LoggedByService": "Core Directory",
         "InitiatedBy": {"user": {"userPrincipalName": "adm-casey@corp.example"}},
-        "TargetResources": [{"type": "User", "userPrincipalName": "jordan@corp.example"}],
+        "TargetResources": [
+            {
+                "type": "User",
+                "userPrincipalName": "jordan@corp.example",
+                "modifiedProperties": [
+                    {"displayName": "Role.DisplayName", "newValue": '"Global Administrator"'},
+                    {"displayName": "Role.TemplateId", "newValue": f'"{GLOBAL_ADMIN}"'},
+                ],
+            },
+            {"type": "Role", "displayName": "Global Administrator"},
+        ],
     }
+
+
+def _directory(when: datetime, operation: str, actor: str, **fields: object) -> dict:
+    return {
+        "TimeGenerated": _iso(when),
+        "OperationName": operation,
+        "Category": "ApplicationManagement",
+        "Result": "success",
+        "LoggedByService": "Core Directory",
+        "InitiatedBy": {"user": {"userPrincipalName": actor}},
+        **fields,
+    }
+
+
+def _more_audits() -> list[dict]:
+    at = T0 + timedelta(minutes=5)
+    consent = [
+        {"displayName": "ConsentContext.IsAdminConsent", "newValue": '"False"'},
+        {"displayName": "ConsentAction.Permissions", "newValue": '"Scope: Mail.Read"'},
+    ]
+    secret = [
+        {"displayName": "KeyDescription", "newValue": f'"[KeyIdentifier={CODE}]"'},
+        {"displayName": "Included Updated Properties", "newValue": '"KeyDescription"'},
+    ]
+    return [
+        _directory(
+            at,
+            "Consent to application",
+            "bea@corp.example",
+            TargetResources=[{"type": "ServicePrincipal", "displayName": "Sample App", "modifiedProperties": consent}],
+        ),
+        _directory(
+            at + timedelta(minutes=1),
+            "Consent to application",
+            "cal@corp.example",
+            Result="failure",
+            ResultReason="Microsoft.online.Security.userConsentBlockedForRiskyAppsExceptions",
+        ),
+        _directory(
+            at + timedelta(minutes=2),
+            "Recover device local administrator password",
+            "dee@corp.example",
+            Category="Device",
+            AdditionalDetails=[
+                {"key": "additionalInfo", "value": "Successfully recovered local credential by device id"}
+            ],
+        ),
+        _directory(
+            at + timedelta(minutes=3),
+            "Update application",
+            "eli@corp.example",
+            TargetResources=[{"type": "Application", "displayName": "Sample App", "modifiedProperties": secret}],
+        ),
+    ]
 
 
 def _activity() -> dict:
@@ -118,7 +183,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
     logs = root / "logs"
     _write(logs / "SigninLogs.json", [_sentinel_signin()])
     _write(logs / "graph-signins.json", [_graph_signin()])
-    _write(logs / "AuditLogs.json", [_audit()])
+    _write(logs / "AuditLogs.json", [_audit(), *_more_audits()])
     _write(logs / "AzureActivity.json", [_activity()])
     _write(logs / "okta-system-log.json", [_okta()])
     case = CaseStore(root / "case.duckdb")
@@ -177,6 +242,37 @@ def test_audit_log_names(store: CaseStore) -> None:
     assert _users(store, audits, {"selection": {"operationName": "Add member to role"}}) == ["adm-casey@corp.example"]
 
 
+def test_audit_targets_and_kept_property_values(store: CaseStore) -> None:
+    audits = {"product": "azure", "service": "auditlogs"}
+    admin_role = {"operationName": "Add member to role", "properties.targetResources|contains": "Administrator"}
+    assert _users(store, audits, {"selection": admin_role}) == ["adm-casey@corp.example"]
+    by_template = {"Category": "RoleManagement", "TargetResources|contains": GLOBAL_ADMIN}
+    assert _users(store, audits, {"selection": by_template}) == ["adm-casey@corp.example"]
+    assert _users(store, audits, {"selection": {"targetResources.type": "ServicePrincipal"}}) == ["bea@corp.example"]
+    assert _users(store, audits, {"selection": {"ConsentContext.IsAdminConsent": "false"}}) == ["bea@corp.example"]
+    blocked = {"failure_status_reason": "Microsoft.online.Security.userConsentBlockedForRiskyAppsExceptions"}
+    assert _users(store, audits, {"selection": blocked}) == ["cal@corp.example"]
+    assert _users(store, audits, {"selection": {"properties.result": "failure"}}) == ["cal@corp.example"]
+    laps = {
+        "category": "Device",
+        "activityType|contains": "Recover device local administrator password",
+        "additionalDetails.additionalInfo|contains": "Successfully recovered local credential",
+    }
+    assert _users(store, audits, {"selection": laps}) == ["dee@corp.example"]
+    # A property's name is matched, and Included Updated Properties lists names too.
+    changed = {"TargetResources.modifiedProperties|contains": "KeyDescription"}
+    assert _users(store, audits, {"selection": changed}) == ["eli@corp.example"]
+
+
+def test_audit_property_values_not_listed_are_not_stored(store: CaseStore) -> None:
+    # KeyDescription and similar values can hold credential material, so only the values
+    # of role, consent and MFA requirement properties are kept.
+    rows = store.execute("SELECT extra FROM events WHERE lower(log_service) = 'auditlogs'").fetchall()
+    assert rows
+    assert all(CODE not in str(row[0]) for row in rows)
+    assert "Scope: Mail.Read" not in " ".join(str(row[0]) for row in rows)
+
+
 def test_activity_log_operation_is_the_provider_path(store: CaseStore) -> None:
     activity = {"product": "azure", "service": "activitylogs"}
     selection = {"operationName": "MICROSOFT.COMPUTE/VIRTUALMACHINES/DELETE", "callerIpAddress": "203.0.113.9"}
@@ -184,8 +280,17 @@ def test_activity_log_operation_is_the_provider_path(store: CaseStore) -> None:
 
 
 def test_azure_product_covers_entra_and_azure_logs(store: CaseStore) -> None:
-    everything = _users(store, {"product": "azure"}, {"selection": {"Username|endswith": "@corp.example"}})
-    assert everything == ["adm-casey@corp.example", "casey@corp.example", "jordan@corp.example", "jordan@corp.example"]
+    raw = {
+        "title": "azure product",
+        "logsource": {"product": "azure"},
+        "detection": {"selection": {"Username|endswith": "@corp.example"}, "condition": "selection"},
+    }
+    rule = compile_rule(raw)
+    rows = store.execute(
+        f"SELECT DISTINCT log_product, log_service FROM events_deduped WHERE {rule.where_sql} ORDER BY 1, 2",
+        rule.params,
+    ).fetchall()
+    assert rows == [("azure", "activitylogs"), ("entra", "auditlogs"), ("entra", "signinlogs")]
 
 
 def test_okta_system_log_paths(store: CaseStore) -> None:

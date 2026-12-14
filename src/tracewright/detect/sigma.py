@@ -102,6 +102,7 @@ def _extra(key: str) -> str:
 # taken from rule text.
 _OPERATION = f"coalesce({_extra('OperationNameValue')}, {_extra('OperationName')})"
 _ACTIVITY = f"coalesce({_extra('ActivityDisplayName')}, {_extra('OperationName')})"
+_CHANGED = f"concat_ws('; ', {_extra('ModifiedProperties')}, {_extra('ModifiedValues')})"
 _SOURCE_FIELDS: dict[str, dict[str, str]] = {
     # Entra ID sign-in and audit logs and Azure activity logs, under the names of Azure
     # Monitor's diagnostic export and Sentinel's tables. An activity log's operationName
@@ -142,6 +143,23 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "properties.message": _ACTIVITY,
         "LoggedByService": _extra("LoggedByService"),
         "resourceId": _extra("ResourceId"),
+        # What an audited change acted on. Only the property values ingest lists in
+        # _KEPT_PROPERTY_VALUES are kept, so a rule that looks for another value misses.
+        "TargetResources": _extra("TargetResources"),
+        "properties.targetResources": _extra("TargetResources"),
+        "Target": _extra("TargetResources"),
+        "targetResources.type": _extra("TargetType"),
+        "TargetResources.modifiedProperties": _CHANGED,
+        "TargetResources.ModifiedProperties.DisplayName": _extra("ModifiedProperties"),
+        "TargetResources.modifiedProperties.newValue": _extra("ModifiedValues"),
+        "TargetResources.ModifiedProperties.NewValue": _extra("ModifiedValues"),
+        "ConsentContext.IsAdminConsent": _extra("IsAdminConsent"),
+        "failure_status_reason": _extra("ResultReason"),
+        "properties.result": "event_outcome",
+        "Status": "event_outcome",
+        "activityType": _ACTIVITY,
+        "ActivityType": _ACTIVITY,
+        "additionalDetails.additionalInfo": _extra("AdditionalInfo"),
         # Who started an audited change; ingest names that account as the event's user.
         "properties.initiatedBy": "user_name",
         "Initiatedby": "user_name",
