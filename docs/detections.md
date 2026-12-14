@@ -18,6 +18,46 @@ Supported:
 
 String comparison is case-insensitive unless the field has `cased`, and `re` is case-insensitive too. Regular expressions run on RE2, so a pattern with lookaround or a backreference fails that rule. Values are bound as parameters. `timeframe` is accepted only with a condition of the form `selection | count() > N` (also `>=`, `<`, `<=`). The count is a tumbling `time_bucket` over that duration, grouped by user, address, and host. Any other `timeframe` or aggregation, and any modifier not listed above (such as `expand`), fails that rule and is skipped. A `fieldref` value names the other field; an empty or missing value on either side never matches, so two blank fields are not equal, and a reference to a field Tracewright does not keep counts as unknown, like any other such field. Sigma hits that are not counts are split when the gap between events for the same user, address, and host is longer than 15 minutes, so one alert does not cover a multi-day span.
 
+### Correlation rules
+
+A rule file can hold several YAML documents separated by `---`, so a correlation rule can sit beside the rules it uses, as the Sigma correlation specification (version 2.1) writes them. Tracewright supports these correlation types:
+
+| Type | Fires when, within the timespan and for one group |
+|------|---------------------------------------------------|
+| `event_count` | The number of matching events meets the condition. |
+| `value_count` | The number of distinct values of `condition.field` meets the condition. |
+| `value_sum`, `value_avg` | The sum or average of `condition.field` meets the condition. Values that are not numbers are skipped. |
+| `temporal` | Enough of the referenced rules matched, in any order. With no condition, all of them. |
+| `temporal_ordered` | Every referenced rule matched, in the order listed. It takes no condition. |
+
+```yaml
+title: Failed logon
+name: failed_logon
+logsource: {product: windows, service: security}
+detection:
+  selection: {EventID: 4625}
+  condition: selection
+---
+title: Many failed logons for one account from one address
+correlation:
+  type: event_count
+  rules: [failed_logon]
+  group-by: [TargetUserName, IpAddress]
+  timespan: 5m
+  condition: {gte: 10}
+level: high
+```
+
+- `rules` names other rules by `name` or `id`, in the same rules directory. A rule can name another correlation, which counts as one match each time it fires, at the time it fires; the outer rule must group by fields the inner one groups by. Chains go at most 4 deep.
+- The condition takes `gt`, `gte`, `lt`, `lte`, `eq` and `neq`. Two of them make a range: `{gt: 100, lte: 200}`.
+- `timespan` is a number and `s`, `m`, `h` or `d`, up to 30 days. `timeframe` is read as the same key.
+- `group-by` fields must be fields Tracewright keeps. `aliases` gives one group-by name a different field in each rule, by rule name. A match with no value for a group-by field belongs to no group. With no `group-by`, the whole case is one group.
+- The condition is checked at every match, against the window of `timespan` that ends at it, so a burst is found wherever it starts. Windows that fire and overlap for the same group become one alert, from the first event of the first window to the last firing match.
+- Rules a correlation names feed it and raise no alerts of their own, unless the correlation sets `generate: true`.
+- The alert takes the correlation's title, level and tags. Its entities are the group-by values that name a user, address or host, and the user, address and host of its first event.
+- A referenced rule that matches more than 200,000 events fails the correlation rather than being sampled. A file holds at most 64 documents, and a correlation names at most 16 rules and groups by at most 8 fields.
+- `value_percentile` is not supported, and a rule that uses `count()` cannot feed a correlation. Both fail that rule.
+
 ### Your own and community rules
 
 `detect --rules DIR` runs the Sigma rules under `DIR`, subdirectories included, beside the packaged rules. The option can be repeated. `--no-default-rules` runs only the given directories. A rule whose `id` was already loaded is skipped and reported, so a copy cannot double its alerts. A directory may hold at most 20,000 rule files of at most 256 KiB each. The `detect` output counts rules that failed (`rule_error_count`, with each one and its reason under `rule_errors`) and rules that loaded with fields Tracewright does not keep (`partial_rule_count`, `partial_rules`).

@@ -23,7 +23,7 @@ An unknown field fails that rule and is listed in the detect report. The rest of
 
 ## Consequences
 
-Some community rules will not load. `timeframe` with `count()` and IPv6 CIDR are in the subset. Correlation rules and other aggregations are not. Those still fail the individual rule.
+Some community rules will not load. `timeframe` with `count()`, IPv6 CIDR and correlation rules (all types but `value_percentile`) are in the subset. Other aggregations are not. Those still fail the individual rule.
 
 ## Confirmation
 

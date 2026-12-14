@@ -64,6 +64,8 @@ from tracewright.detect.native import (
     web_spray_sql,
 )
 from tracewright.detect.sigma import CompiledRule, RuleFailure, load_rules
+from tracewright.detect.sigma_correlation import CorrelationError
+from tracewright.detect.sigma_correlation import evaluate as evaluate_correlation
 from tracewright.identity import IdentityResolver
 from tracewright.ingest.inventory import annotate_alerts
 from tracewright.models import Entity
@@ -130,8 +132,11 @@ def run_detections(
     ]
     alerts: list[StoredAlert] = []
     for rule in rules:
+        if not rule.standalone:
+            # It feeds a correlation and raises no alerts of its own.
+            continue
         try:
-            hits = _sigma_hits(store, rule)
+            hits = _correlation_hits(store, rule) if rule.correlation is not None else _sigma_hits(store, rule)
         except RuleFailureError as exc:
             report.rule_errors.append({"path": rule.path, "error": exc.error})
             continue
@@ -435,6 +440,84 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
             )
         )
     return found
+
+
+# Which entity a correlation's group-by value names, by the column it was read from.
+_GROUP_ENTITY = {
+    "user_name": "user",
+    "target_user_name": "user",
+    "source_ip": "ip",
+    "destination_ip": "ip",
+    "host_name": "host",
+}
+# Account fields Tracewright keeps in extra rather than a column.
+_GROUP_USER_FIELDS = {"TargetUserName", "SubjectUserName", "User", "UserName", "SamAccountName"}
+_CORRELATION_WORDS = {
+    "event_count": "matching events",
+    "value_count": "distinct values",
+    "value_sum": "total",
+    "value_avg": "average",
+    "temporal": "of the rules matched",
+    "temporal_ordered": "rules matched in order",
+}
+
+
+def _correlation_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
+    correlation = rule.correlation
+    if correlation is None:
+        raise RuleFailureError(rule.title, "not a correlation rule")
+    try:
+        firings = evaluate_correlation(store, rule)
+    except CorrelationError as exc:
+        raise RuleFailureError(rule.title, str(exc)[:300]) from exc
+    found: list[StoredAlert] = []
+    for firing in firings:
+        entities: list[Entity] = []
+        named: list[str] = []
+        for name, column, value in zip(correlation.group_by, correlation.group_columns, firing.group, strict=True):
+            named.append(f"{name} {value[:120]}")
+            kind = _GROUP_ENTITY.get(column or "") or ("user" if name in _GROUP_USER_FIELDS else None)
+            if kind:
+                entities.append(Entity(kind, value[:200]))
+        if firing.ids:
+            # The first event behind the finding names who and where, beside what it grouped by.
+            row = store.execute(
+                "SELECT user_name, source_ip, host_name FROM events_deduped WHERE event_id = ?", [firing.ids[0]]
+            ).fetchone()
+            if row:
+                entities.extend(entities_for(user=row[0], ip=row[1], host=row[2]))
+        entities = _unique_entities(entities)
+        amount = f"{firing.metric:g} {_CORRELATION_WORDS.get(correlation.kind, '')}".strip()
+        where = f" for {', '.join(named)}" if named else ""
+        found.append(
+            _alert(
+                analytic_id=f"sigma:{rule.rule_id}",
+                title=rule.title,
+                severity=rule.level,
+                start=firing.start,
+                end=firing.end,
+                description=f"{rule.description or rule.title} Correlation: {amount}{where}.",
+                tactics=rule.tactics,
+                techniques=rule.techniques,
+                entities=entities,
+                evidence_count=firing.last_seq - firing.first_seq + 1,
+                evidence_ids=firing.ids,
+                source="sigma",
+                entity_key="|".join([*firing.group, firing.start.isoformat()]),
+            )
+        )
+    return found
+
+
+def _unique_entities(entities: list[Entity]) -> list[Entity]:
+    seen: set[tuple[str, str]] = set()
+    kept = []
+    for entity in entities:
+        key = (entity.type, entity.value.lower())
+        if key not in seen:
+            seen.add(key)
+            kept.append(entity)
+    return kept
 
 
 class RuleFailureError(Exception):

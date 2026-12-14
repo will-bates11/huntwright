@@ -7,8 +7,10 @@ modifiers contains, startswith, endswith, re (with i, m and s), cidr (IPv4 and I
 all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset, the utf16
 encodings, and fieldref, which compares a field with another field of the same record.
 It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma engine. A
-timeframe is accepted only as a count() over one selection. Any other
-aggregation, and any modifier not listed here, is rejected with a rule error.
+timeframe in a detection is accepted only as a count() over one selection. Sigma
+correlation rules (event_count, value_count, value_sum, value_avg, temporal and
+temporal_ordered, chained or not) are linked here and evaluated in sigma_correlation.
+Any other aggregation, and any modifier not listed here, is rejected with a rule error.
 
 Community rules name fields the way Sysmon, Windows Security and CloudTrail do
 (CommandLine, Image, eventName). Those that Tracewright keeps map through
@@ -23,6 +25,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,6 +56,16 @@ MAX_RULE_FILES = 20_000
 MAX_RULE_FILE_BYTES = 256 * 1024
 # Values one field check may expand to after windash and base64offset.
 _MAX_VALUES = 512
+# Correlation rules come as several YAML documents in one file; bound them too.
+MAX_RULE_DOCUMENTS = 64
+MAX_CORRELATION_RULES = 16
+MAX_GROUP_BY = 8
+MAX_TIMESPAN_SECONDS = 30 * 86400
+# A correlation may count over another; deeper chains are refused.
+MAX_CHAIN_DEPTH = 4
+CORRELATION_TYPES = ("event_count", "value_count", "value_sum", "value_avg", "temporal", "temporal_ordered")
+_VALUE_CORRELATIONS = {"value_count", "value_sum", "value_avg"}
+_CONDITION_OPS = ("gt", "gte", "lt", "lte", "eq", "neq")
 
 _MATCH_MODIFIERS = ("contains", "startswith", "endswith", "re", "cidr", "gt", "gte", "lt", "lte")
 _ENCODINGS = {"utf16le": "utf-16-le", "wide": "utf-16-le", "utf16be": "utf-16-be", "utf16": "utf-16"}
@@ -189,6 +202,38 @@ class CompiledRule:
     count_value: int | None = None
     # Fields the rule names that Tracewright does not keep. Checks on them never match.
     unknown_fields: list[str] = field(default_factory=list)
+    # The Sigma `name` correlations refer to the rule by, if it has one.
+    name: str = ""
+    # False for a rule a correlation refers to, unless that correlation asks to generate
+    # it: such a rule only feeds the correlation and raises no alerts of its own.
+    standalone: bool = True
+    # Set for a correlation rule, which has no SQL of its own.
+    correlation: Correlation | None = None
+
+
+@dataclass
+class CorrelationMember:
+    rule: CompiledRule
+    # For a detection rule: SQL for each group-by field, in group-by order, and for the
+    # value field of value_count, value_sum and value_avg. Each is a column or a fixed
+    # json_extract_string over a known field name, never rule text.
+    group_sql: list[str] = field(default_factory=list)
+    value_sql: str | None = None
+    # For a correlation: where each group-by field sits in that correlation's group key.
+    group_index: list[int] = field(default_factory=list)
+
+
+@dataclass
+class Correlation:
+    kind: str
+    group_by: list[str]
+    seconds: int
+    # Every (operator, threshold) pair must hold, so two of them give a range.
+    condition: list[tuple[str, float]]
+    members: list[CorrelationMember]
+    # The plain column behind each group-by field when every detection member reads the
+    # same one, used to name the alert's entities.
+    group_columns: list[str | None]
 
 
 @dataclass
@@ -248,16 +293,46 @@ def load_rules(directory: Path) -> tuple[list[CompiledRule], list[RuleFailure]]:
             RuleFailure(str(directory), "", f"more than {MAX_RULE_FILES} rule files; only the first were read")
         )
         paths = paths[:MAX_RULE_FILES]
+    pending: list[tuple[dict[str, Any], str]] = []
     for path in paths:
         try:
             if not path.is_file():
                 continue
             if path.stat().st_size > MAX_RULE_FILE_BYTES:
                 raise RuleError("rule file is too large")
-            rules.append(compile_rule_file(path))
+            documents = _read_documents(path)
         except (RuleError, yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             failures.append(RuleFailure(str(path), "", str(exc)[:300]))
+            continue
+        for number, document in enumerate(documents, start=1):
+            source = str(path) if len(documents) == 1 else f"{path}#{number}"
+            if "correlation" in document:
+                pending.append((document, source))
+                continue
+            try:
+                rules.append(compile_rule(document, source=source))
+            except RuleError as exc:
+                failures.append(RuleFailure(source, "", str(exc)[:300]))
+    if pending:
+        correlations, failed = link_correlations(pending, rules)
+        rules.extend(correlations)
+        failures.extend(failed)
     return rules, failures
+
+
+def _read_documents(path: Path) -> list[dict[str, Any]]:
+    documents = []
+    for document in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+        if document is None:
+            continue
+        if not isinstance(document, dict):
+            raise RuleError("rule file must be a mapping")
+        documents.append(document)
+        if len(documents) > MAX_RULE_DOCUMENTS:
+            raise RuleError(f"rule file has more than {MAX_RULE_DOCUMENTS} documents")
+    if not documents:
+        raise RuleError("rule file must be a mapping")
+    return documents
 
 
 def compile_rule_file(path: Path) -> CompiledRule:
@@ -303,6 +378,10 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
             fragment = _emit(tree, fragments)
     except RuleError as exc:
         raise RuleError(f"{title}: {exc}") from exc
+    try:
+        name = _rule_name(raw.get("name"))
+    except RuleError as exc:
+        raise RuleError(f"{title}: {exc}") from exc
     if _T not in fragment.outcomes:
         names = ", ".join(context.unknown[:8])
         raise RuleError(f"{title}: unknown field; the rule can only match on fields Tracewright does not keep: {names}")
@@ -318,12 +397,274 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
         params=[*source_params, *fragment.params],
         path=source,
         unknown_fields=list(context.unknown),
+        name=name,
     )
     if count is not None and timeframe is not None:
         rule.timeframe = timeframe
         rule.count_op = _COUNT_OPS[count.group("op")]
         rule.count_value = count_value
     return rule
+
+
+def _rule_name(value: object) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str) or not _FIELD_NAME.fullmatch(value):
+        raise RuleError("name must be letters, digits, dots, dashes or underscores")
+    return value
+
+
+def link_correlations(
+    pending: list[tuple[dict[str, Any], str]], rules: list[CompiledRule]
+) -> tuple[list[CompiledRule], list[RuleFailure]]:
+    """Compile correlation rules against the detection rules loaded beside them.
+
+    A correlation refers to rules by `name` or `id`, and may refer to another correlation.
+    Rules it refers to feed it and raise no alerts of their own unless it sets generate.
+    """
+    known: dict[str, CompiledRule] = {}
+    for rule in rules:
+        for ref in (rule.name, rule.rule_id):
+            if ref:
+                known.setdefault(ref, rule)
+    waiting: dict[str, int] = {}
+    for index, (raw, _source) in enumerate(pending):
+        for key in ("name", "id"):
+            if isinstance(raw.get(key), str) and raw[key]:
+                waiting.setdefault(raw[key], index)
+    done: dict[int, CompiledRule] = {}
+    errors: dict[int, str] = {}
+    generated: set[int] = set()
+    referenced: set[int] = set()
+
+    def resolve(ref: str, stack: tuple[int, ...]) -> CompiledRule:
+        if ref in waiting:
+            return build(waiting[ref], stack)
+        if ref in known:
+            return known[ref]
+        raise RuleError(f"unknown rule {ref[:80]!r}")
+
+    def build(index: int, stack: tuple[int, ...]) -> CompiledRule:
+        if index in done:
+            return done[index]
+        if index in errors:
+            raise RuleError(f"refers to a correlation that failed to load: {errors[index]}")
+        if index in stack:
+            raise RuleError("correlations refer to each other in a loop")
+        if len(stack) >= MAX_CHAIN_DEPTH:
+            raise RuleError(f"correlations are chained more than {MAX_CHAIN_DEPTH} deep")
+        raw, source = pending[index]
+        try:
+            compiled = compile_correlation(raw, source, lambda ref: resolve(ref, (*stack, index)))
+        except RuleError as exc:
+            errors[index] = str(exc)[:300]
+            raise
+        done[index] = compiled
+        return compiled
+
+    failures: list[RuleFailure] = []
+    for index, (_raw, source) in enumerate(pending):
+        try:
+            build(index, ())
+        except RuleError:
+            failures.append(RuleFailure(source, "", errors.get(index, "correlation failed to load")))
+    for index, compiled in done.items():
+        if compiled.correlation is None:
+            continue
+        raw = pending[index][0]
+        generate = raw.get("generate") is True or _correlation_body(raw).get("generate") is True
+        for member in compiled.correlation.members:
+            referenced.add(id(member.rule))
+            if generate:
+                generated.add(id(member.rule))
+    for rule in [*rules, *done.values()]:
+        if id(rule) in referenced and id(rule) not in generated:
+            rule.standalone = False
+    return [done[index] for index in sorted(done)], failures
+
+
+def _correlation_body(raw: dict[str, Any]) -> dict[str, Any]:
+    body = raw.get("correlation")
+    return body if isinstance(body, dict) else {}
+
+
+def compile_correlation(raw: dict[str, Any], source: str, resolve: Callable[[str], CompiledRule]) -> CompiledRule:
+    title = str(raw.get("title") or "untitled correlation")
+    try:
+        return _compile_correlation(raw, title, source, resolve)
+    except RuleError as exc:
+        raise RuleError(f"{title}: {exc}") from exc
+
+
+def _compile_correlation(
+    raw: dict[str, Any], title: str, source: str, resolve: Callable[[str], CompiledRule]
+) -> CompiledRule:
+    body = raw.get("correlation")
+    if not isinstance(body, dict):
+        raise RuleError("correlation must be a mapping")
+    kind = body.get("type")
+    if kind == "value_percentile":
+        raise RuleError("value_percentile correlations are not supported")
+    if kind not in CORRELATION_TYPES:
+        raise RuleError(f"correlation type must be one of {', '.join(CORRELATION_TYPES)}")
+    refs = body.get("rules")
+    if isinstance(refs, str):
+        refs = [refs]
+    if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) and ref for ref in refs):
+        raise RuleError("correlation rules must be a list of rule names or ids")
+    if len(refs) > MAX_CORRELATION_RULES:
+        raise RuleError(f"a correlation can refer to at most {MAX_CORRELATION_RULES} rules")
+    if len(set(refs)) != len(refs):
+        raise RuleError("a correlation refers to the same rule twice")
+    if kind in {"temporal", "temporal_ordered"} and len(refs) < 2:
+        raise RuleError(f"{kind} needs at least two rules")
+    group_by = body.get("group-by") or []
+    if isinstance(group_by, str):
+        group_by = [group_by]
+    if not isinstance(group_by, list) or not all(isinstance(name, str) for name in group_by):
+        raise RuleError("group-by must be a list of field names")
+    if len(group_by) > MAX_GROUP_BY:
+        raise RuleError(f"group-by takes at most {MAX_GROUP_BY} fields")
+    for name in group_by:
+        if not _FIELD_NAME.fullmatch(name):
+            raise RuleError(f"group-by field {name[:60]!r} is not a field name")
+    seconds = _timespan_seconds(body)
+    aliases = _aliases(body.get("aliases"))
+    condition, value_field = _correlation_condition(kind, body.get("condition"), len(refs))
+    generate = raw.get("generate", body.get("generate", False))
+    if not isinstance(generate, bool):
+        raise RuleError("generate must be true or false")
+    members: list[CorrelationMember] = []
+    columns: list[set[str | None]] = [set() for _ in group_by]
+    for ref in refs:
+        rule = resolve(ref)
+        if rule.timeframe is not None:
+            raise RuleError(f"rule {ref[:80]!r} uses count(); refer to a rule without an aggregation")
+        names = {ref, rule.name, rule.rule_id} - {""}
+
+        def field_for(name: str, names: set[str] = names) -> str:
+            mapped = aliases.get(name, {})
+            for candidate in names:
+                if candidate in mapped:
+                    return mapped[candidate]
+            return name
+
+        if rule.correlation is not None:
+            if kind in _VALUE_CORRELATIONS:
+                raise RuleError(f"{kind} cannot read a field from correlation {ref[:80]!r}")
+            inner = rule.correlation.group_by
+            index = []
+            for position, name in enumerate(group_by):
+                wanted = field_for(name)
+                if wanted not in inner:
+                    raise RuleError(f"group-by field {wanted[:60]!r} is not one correlation {ref[:80]!r} groups by")
+                index.append(inner.index(wanted))
+                columns[position].add(rule.correlation.group_columns[inner.index(wanted)])
+            members.append(CorrelationMember(rule=rule, group_index=index))
+            continue
+        context = _Context()
+        group_sql = []
+        for position, name in enumerate(group_by):
+            column = _column(field_for(name), context)
+            if column is None:
+                raise RuleError(f"group-by field {field_for(name)[:60]!r} is not kept by Tracewright")
+            group_sql.append(column)
+            columns[position].add(column)
+        value_sql = None
+        if value_field is not None:
+            value_sql = _column(field_for(value_field), context)
+            if value_sql is None:
+                raise RuleError(f"field {field_for(value_field)[:60]!r} is not kept by Tracewright")
+        members.append(CorrelationMember(rule=rule, group_sql=group_sql, value_sql=value_sql))
+    group_columns = [next(iter(found)) if len(found) == 1 else None for found in columns]
+    tactics, techniques = _tags(raw.get("tags") or [])
+    return CompiledRule(
+        rule_id=str(raw.get("id") or title),
+        title=title,
+        level=_level(raw.get("level")),
+        description=str(raw.get("description") or "").strip(),
+        tactics=tactics,
+        techniques=techniques,
+        where_sql="",
+        params=[],
+        path=source,
+        name=_rule_name(raw.get("name")),
+        correlation=Correlation(
+            kind=kind,
+            group_by=list(group_by),
+            seconds=seconds,
+            condition=condition,
+            members=members,
+            group_columns=group_columns,
+        ),
+    )
+
+
+def _timespan_seconds(body: dict[str, Any]) -> int:
+    # The specification names it timespan; early drafts and some tools wrote timeframe.
+    spans = [body[key] for key in ("timespan", "timeframe") if key in body]
+    if not spans:
+        raise RuleError("timespan is required")
+    if len(spans) == 2 and spans[0] != spans[1]:
+        raise RuleError("timespan and timeframe disagree")
+    value = spans[0]
+    match = _TIMEFRAME.fullmatch(value.strip()) if isinstance(value, str) else None
+    if match is None:
+        raise RuleError("timespan must be a duration such as 5m")
+    seconds = int(match.group("n")) * _TIMEFRAME_UNIT[match.group("unit").lower()]
+    if seconds < 1 or seconds > MAX_TIMESPAN_SECONDS:
+        raise RuleError("timespan must be between 1 second and 30 days")
+    return seconds
+
+
+def _aliases(value: object) -> dict[str, dict[str, str]]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise RuleError("aliases must map an alias to a field for each rule")
+    aliases: dict[str, dict[str, str]] = {}
+    for alias, mapping in value.items():
+        if not isinstance(alias, str) or not isinstance(mapping, dict):
+            raise RuleError("aliases must map an alias to a field for each rule")
+        fields: dict[str, str] = {}
+        for rule_name, field_name in mapping.items():
+            if not isinstance(rule_name, str) or not isinstance(field_name, str):
+                raise RuleError(f"alias {alias[:60]!r} must map rule names to field names")
+            fields[rule_name] = field_name
+        aliases[alias] = fields
+    return aliases
+
+
+def _correlation_condition(kind: str, value: object, rule_count: int) -> tuple[list[tuple[str, float]], str | None]:
+    if value is None:
+        if kind in {"temporal", "temporal_ordered"}:
+            # Every referenced rule must have matched.
+            return [("gte", float(rule_count))], None
+        raise RuleError(f"{kind} needs a condition")
+    if not isinstance(value, dict):
+        raise RuleError("condition must map an operator such as gte to a number")
+    if kind == "temporal_ordered":
+        raise RuleError("temporal_ordered takes no condition: every rule must match, in order")
+    field_name = value.get("field")
+    if kind in _VALUE_CORRELATIONS:
+        if not isinstance(field_name, str) or not _FIELD_NAME.fullmatch(field_name):
+            raise RuleError(f"{kind} needs condition.field")
+    elif field_name is not None:
+        raise RuleError(f"{kind} takes no condition.field")
+    pairs: list[tuple[str, float]] = []
+    for op, threshold in value.items():
+        if op == "field":
+            continue
+        if op not in _CONDITION_OPS:
+            raise RuleError(f"condition operator must be one of {', '.join(_CONDITION_OPS)}")
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            raise RuleError(f"condition {op} needs a number")
+        if not abs(float(threshold)) <= 1e12:
+            raise RuleError(f"condition {op} is out of range")
+        pairs.append((op, float(threshold)))
+    if not pairs:
+        raise RuleError("condition needs an operator such as gte")
+    return pairs, field_name if kind in _VALUE_CORRELATIONS else None
 
 
 def _level(value: object) -> str:
