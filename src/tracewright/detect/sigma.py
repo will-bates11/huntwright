@@ -652,6 +652,28 @@ def _correlation_condition(kind: str, value: object, rule_count: int) -> tuple[l
             raise RuleError(f"{kind} needs condition.field")
     elif field_name is not None:
         raise RuleError(f"{kind} takes no condition.field")
+    return _condition_pairs(value), field_name if kind in _VALUE_CORRELATIONS else None
+
+
+def parse_timespan(value: object) -> int:
+    """Seconds in a correlation timespan such as 10m, as a tuning file gives it."""
+    return _timespan_seconds({"timespan": value})
+
+
+def parse_threshold(value: object) -> list[tuple[str, float]]:
+    """Operator and threshold pairs such as {gte: 12}, as a tuning file gives them.
+
+    The field a value_* correlation counts stays the rule's own: a tuning file changes
+    how many, not what is counted.
+    """
+    if not isinstance(value, dict):
+        raise RuleError("condition must map an operator such as gte to a number")
+    if "field" in value:
+        raise RuleError("condition.field comes from the rule and cannot be changed")
+    return _condition_pairs(value)
+
+
+def _condition_pairs(value: dict[Any, Any]) -> list[tuple[str, float]]:
     pairs: list[tuple[str, float]] = []
     for op, threshold in value.items():
         if op == "field":
@@ -665,7 +687,7 @@ def _correlation_condition(kind: str, value: object, rule_count: int) -> tuple[l
         pairs.append((op, float(threshold)))
     if not pairs:
         raise RuleError("condition needs an operator such as gte")
-    return pairs, field_name if kind in _VALUE_CORRELATIONS else None
+    return pairs
 
 
 def _level(value: object) -> str:

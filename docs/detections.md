@@ -66,7 +66,7 @@ Tracewright ships three correlation rules, each in one file with the base rule i
 | `correlation_logon_fanout.yml` | One account has successful network or remote desktop logons (4624, type 3 or 10) on 8 or more hosts within 30 minutes. | Computer accounts and anonymous logons. Backup, deployment and monitoring accounts still fire. |
 | `correlation_aws_denied_enumeration.yml` | One IAM user or the root user is refused 8 or more different AWS API actions within 10 minutes. | Role sessions, because scanners and single sign-on users work under roles and are refused calls daily. |
 
-To change a threshold, copy the file into your own rules directory and give both documents new `id`s and `name`s before editing it. The shipped copy still runs beside yours unless you pass `--no-default-rules`, which drops every shipped rule.
+To change a threshold or timespan for one environment, list the rule under `correlations` in the tuning file, for example `sigma:tw-corr-logon-fanout: {condition: {gte: 12}}` (see the README's Tuning section). To change anything else, copy the file into your own rules directory and give both documents new `id`s and `name`s before editing it. The shipped copy still runs beside yours unless you pass `--no-default-rules`, which drops every shipped rule.
 
 ### Your own and community rules
 
@@ -191,7 +191,7 @@ TW-SPRAY-001 to 004 read the `events` table. The other analytics, cadence includ
 
 ## Tuning
 
-`detect --tuning FILE` reads a YAML tuning file (format in the README). Thresholds in the table above marked as counts for TW-CADENCE-001, TW-SPRAY-001, TW-SPRAY-002, TW-SPRAY-003, TW-CRED-001, TW-SPN-002, TW-STORAGE-001, and TW-VAULT-001 can be changed there; the defaults are the values shown. Allow entries and severity changes are applied after all analytics run and before routine repeats are folded, so an allowed alert does not count toward a `Recurring` alert. A tuning file that fails to load stops detection before the case is changed.
+`detect --tuning FILE` reads a YAML tuning file (format in the README). Thresholds in the table above marked as counts for TW-CADENCE-001, TW-SPRAY-001, TW-SPRAY-002, TW-SPRAY-003, TW-CRED-001, TW-SPN-002, TW-STORAGE-001, and TW-VAULT-001 can be changed there; the defaults are the values shown. So can the timespan and condition of any Sigma correlation rule, under `correlations`. Allow entries and severity changes are applied after all analytics run and before routine repeats are folded, so an allowed alert does not count toward a `Recurring` alert. A tuning file that fails to load stops detection before the case is changed.
 
 ## Linking accounts across sources
 

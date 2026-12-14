@@ -71,7 +71,7 @@ from tracewright.ingest.inventory import annotate_alerts
 from tracewright.models import Entity
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
-from tracewright.tuning import Tuning, apply_tuning, resolver_for
+from tracewright.tuning import Tuning, apply_tuning, resolver_for, tune_correlations
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -121,10 +121,12 @@ def run_detections(
     today: date | None = None,
 ) -> tuple[DetectReport, list[StoredAlert]]:
     tuning = tuning or Tuning()
+    rules, failures = load_rule_dirs([rules_dir] if isinstance(rules_dir, Path) else list(rules_dir))
+    # Before the case is touched, so a tuning entry that names no correlation changes nothing.
+    tune_correlations(rules, tuning)
     store.rebuild_deduped()
     store.clear_findings()
     report = DetectReport()
-    rules, failures = load_rule_dirs([rules_dir] if isinstance(rules_dir, Path) else list(rules_dir))
     report.rules_loaded = len(rules)
     report.rule_errors = [{"path": item.path, "error": item.error} for item in failures]
     report.partial_rules = [

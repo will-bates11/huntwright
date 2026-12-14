@@ -396,6 +396,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"- File: {tuning.get('path', '')} (sha256 {str(tuning.get('sha256', ''))[:16]})")
         lines.append(f"- Alerts allowed by the file and left out of this report: {tuning.get('suppressed', 0)}")
         lines.append(f"- Alerts whose severity the file changed: {tuning.get('severity_changed', 0)}")
+        changed = tuning.get("correlations") or {}
+        if isinstance(changed, dict) and changed:
+            lines.append(f"- Correlation rules the file changed: {', '.join(sorted(str(name) for name in changed))}")
         expired = tuning.get("expired") or []
         if expired:
             lines.append(f"- Expired entries, which allowed nothing: {len(expired)}")

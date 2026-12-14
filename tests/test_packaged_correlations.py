@@ -7,15 +7,19 @@ AWS account is the documentation example account.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tracewright.detect.run import load_rule_dirs, packaged_rules_dir, run_detections
+from tracewright.identity import IdentityResolver
 from tracewright.ingest.run import ingest_paths
+from tracewright.report import render_markdown
 from tracewright.store import CaseStore
+from tracewright.tuning import TuningError, apply_tuning, parse_tuning
 
 BASE = datetime(2026, 12, 7, 9, 0, 0)
 ACCOUNT = "111122223333"
@@ -269,3 +273,132 @@ def test_each_packaged_correlation_file_loads_on_its_own(tmp_path: Path) -> None
         rules, failures = load_rule_dirs([copy])
         assert failures == [], path.name
         assert any(rule.correlation is not None for rule in rules), path.name
+
+
+# Tuning a correlation's threshold and timespan.
+
+
+def _tuned(root: Path, text: str) -> tuple[dict[str, list[Any]], Any]:
+    logs = root / "logs"
+    logs.mkdir(exist_ok=True)
+    (logs / "events.json").write_text("".join(json.dumps(row) + "\n" for row in _events()), encoding="utf-8")
+    with CaseStore(root / "case.duckdb") as store:
+        ingest_paths(store, [logs], workers=0)
+        report, alerts = run_detections(store, packaged_rules_dir(), parse_tuning(yaml.safe_load(text)))
+    result: dict[str, list[Any]] = {}
+    for alert in alerts:
+        result.setdefault(alert.title, []).append(alert)
+    return result, report
+
+
+def test_tuning_raises_a_correlation_threshold(tmp_path: Path) -> None:
+    found, report = _tuned(tmp_path, "correlations:\n  sigma:tw-corr-logon-fanout:\n    condition: {gte: 9}\n")
+    assert FANOUT not in found
+    assert report.tuning is None  # parse_tuning keeps no file name or hash, as with other entries
+    # The other shipped correlations keep their defaults.
+    assert len(found[DENIED]) == 1
+
+
+def test_tuning_lowers_a_threshold_and_widens_a_timespan(tmp_path: Path) -> None:
+    text = "correlations:\n  sigma:TW-CORR-LOGON-FANOUT:\n    condition: {gte: 7}\n    timespan: 3h\n"
+    found, _report = _tuned(tmp_path, text)
+    # lee reaches seven hosts in fourteen minutes, kim eight hosts over almost two hours.
+    assert _values(found[FANOUT], "user") == ["kim", "lee", "pat"]
+
+
+def test_tuning_report_lists_changed_correlations(tmp_path: Path) -> None:
+    tuning = parse_tuning(
+        {"correlations": {"sigma:tw-corr-discovery-burst": {"timespan": "30m", "condition": {"gte": 5, "lt": 9.5}}}}
+    )
+    _alerts, tuning_report = apply_tuning([], tuning, IdentityResolver(), date(2026, 12, 14))
+    assert tuning_report.as_dict()["correlations"] == {
+        "sigma:tw-corr-discovery-burst": {"timespan_seconds": 1800, "condition": {"gte": 5, "lt": 9.5}}
+    }
+    markdown = render_markdown_tuning({"correlations": tuning_report.as_dict()["correlations"]})
+    assert "Correlation rules the file changed: sigma:tw-corr-discovery-burst" in markdown
+
+
+def render_markdown_tuning(tuning: dict[str, Any]) -> str:
+    report = {
+        "events": 0,
+        "deduped_events": 0,
+        "alerts": 0,
+        "chains": 0,
+        "first_event": None,
+        "last_event": None,
+        "tuning": {"path": "tuning.yml", "sha256": "0" * 64, **tuning},
+    }
+    try:
+        return render_markdown(report)
+    except KeyError as exc:  # pragma: no cover - names the report key the test must add
+        raise AssertionError(f"render_markdown needs {exc}") from exc
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"TW-SPRAY-002": {"timespan": "5m"}}, "must be a Sigma correlation rule"),
+        ({"sigma:x": {}}, "needs a timespan, a condition, or both"),
+        ({"sigma:x": {"window": "5m"}}, "unknown keys: window"),
+        ({"sigma:x": "5m"}, "must be a mapping"),
+        ({"sigma:x": {"timespan": "5 weeks"}}, "timespan must be a duration"),
+        ({"sigma:x": {"timespan": "31d"}}, "between 1 second and 30 days"),
+        ({"sigma:x": {"condition": {"field": "host.name", "gte": 3}}}, "condition.field comes from the rule"),
+        ({"sigma:x": {"condition": {"atleast": 3}}}, "condition operator must be one of"),
+        ({"sigma:x": {"condition": {"gte": "3"}}}, "condition gte needs a number"),
+        ({"sigma:x": {"condition": {"gte": True}}}, "condition gte needs a number"),
+        ({"sigma:x": {"condition": {"gte": float("nan")}}}, "out of range"),
+        ({"sigma:x": {"condition": {}}}, "needs an operator"),
+        ({"sigma:x": {"condition": [3]}}, "must map an operator"),
+    ],
+)
+def test_bad_correlation_entries_are_refused(entry: dict[str, Any], message: str) -> None:
+    with pytest.raises(TuningError, match=message):
+        parse_tuning({"correlations": entry})
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("correlations:\n  sigma:tw-corr-no-such-rule:\n    timespan: 5m\n", "names no rule that loaded"),
+        ("correlations:\n  sigma:tw-lsass-access:\n    timespan: 5m\n", "is not a correlation"),
+    ],
+)
+def test_entries_naming_no_correlation_stop_detection_before_the_case_changes(
+    tmp_path: Path, text: str, message: str
+) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "events.json").write_text("".join(json.dumps(row) + "\n" for row in _events()), encoding="utf-8")
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        ingest_paths(store, [logs], workers=0)
+        _report, alerts = run_detections(store, packaged_rules_dir())
+        before = store.execute("SELECT count(*) FROM alerts").fetchone()
+        with pytest.raises(TuningError, match=message):
+            run_detections(store, packaged_rules_dir(), parse_tuning(yaml.safe_load(text)))
+        assert store.execute("SELECT count(*) FROM alerts").fetchone() == before
+    assert alerts
+
+
+def test_temporal_ordered_correlations_take_no_tuned_condition(tmp_path: Path) -> None:
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "ordered.yml").write_text(
+        "title: Whoami\nname: who\nlogsource: {category: process_creation}\n"
+        "detection: {selection: {Image|endswith: '\\\\whoami.exe'}, condition: selection}\n"
+        "---\n"
+        "title: Net\nname: net\nlogsource: {category: process_creation}\n"
+        "detection: {selection: {Image|endswith: '\\\\net.exe'}, condition: selection}\n"
+        "---\n"
+        "title: Whoami then net\nid: tw-test-ordered\n"
+        "correlation: {type: temporal_ordered, rules: [who, net], group-by: [Computer], timespan: 5m}\n",
+        encoding="utf-8",
+    )
+    tuning = parse_tuning({"correlations": {"sigma:tw-test-ordered": {"condition": {"gte": 1}}}})
+    with CaseStore(tmp_path / "case.duckdb") as store, pytest.raises(TuningError, match="takes no condition"):
+        run_detections(store, rules, tuning)
+    # A timespan alone is accepted.
+    tuning = parse_tuning({"correlations": {"sigma:tw-test-ordered": {"timespan": "1h"}}})
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        report, _alerts = run_detections(store, rules, tuning)
+    assert report.rule_errors == []
