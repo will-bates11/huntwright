@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -121,7 +121,8 @@ def run_detections(
     today: date | None = None,
 ) -> tuple[DetectReport, list[StoredAlert]]:
     tuning = tuning or Tuning()
-    rules, failures = load_rule_dirs([rules_dir] if isinstance(rules_dir, Path) else list(rules_dir))
+    directories = [rules_dir] if isinstance(rules_dir, Path) else list(rules_dir)
+    rules, failures = load_rule_dirs(directories, tuning.placeholders)
     # Before the case is touched, so a tuning entry that names no correlation changes nothing.
     tune_correlations(rules, tuning)
     store.rebuild_deduped()
@@ -1372,8 +1373,10 @@ def packaged_rules_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "rules" / "sigma"
 
 
-def load_rule_dirs(directories: Sequence[Path]) -> tuple[list[CompiledRule], list[RuleFailure]]:
-    """Load rules from each directory in turn.
+def load_rule_dirs(
+    directories: Sequence[Path], placeholders: Mapping[str, tuple[str, ...]] | None = None
+) -> tuple[list[CompiledRule], list[RuleFailure]]:
+    """Load rules from each directory in turn, filling expand placeholders from placeholders.
 
     A rule whose id was already loaded is reported and skipped, so a copy of a rule in a
     second directory cannot double its alerts.
@@ -1382,7 +1385,7 @@ def load_rule_dirs(directories: Sequence[Path]) -> tuple[list[CompiledRule], lis
     failures: list[RuleFailure] = []
     first_seen: dict[str, str] = {}
     for directory in directories:
-        loaded, failed = load_rules(directory)
+        loaded, failed = load_rules(directory, placeholders)
         failures.extend(failed)
         for rule in loaded:
             if rule.rule_id in first_seen:

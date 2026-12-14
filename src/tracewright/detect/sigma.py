@@ -5,7 +5,8 @@ selections (a mapping, or a list of mappings that any one may match), keyword li
 boolean conditions with `1 of` and `all of`, wildcards in values, null values, and the
 modifiers contains, startswith, endswith, re (with i, m and s), cidr (IPv4 and IPv6),
 all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset, the utf16
-encodings, and fieldref, which compares a field with another field of the same record.
+encodings, fieldref, which compares a field with another field of the same record, and
+expand, which fills %name% placeholders with values the analyst lists for their site.
 It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma engine. A
 timeframe in a detection is accepted only as a count() over one selection. Sigma
 correlation rules (event_count, value_count, value_sum, value_avg, temporal and
@@ -24,8 +25,9 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import itertools
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -86,7 +88,11 @@ _KNOWN_MODIFIERS = {
     "m",
     "s",
     "fieldref",
+    "expand",
 }
+# A placeholder in a value with expand, as %name%. Names are kept to a plain set so a
+# literal percent sign elsewhere in a value is not read as one.
+_PLACEHOLDER = re.compile(r"%([A-Za-z0-9_.-]{1,64})%")
 # Modifiers that may go with fieldref. The others transform a literal value, which a
 # field reference does not have.
 _FIELDREF_MODIFIERS = {"fieldref", "contains", "startswith", "endswith", "cased", "all"}
@@ -318,14 +324,23 @@ class _Context:
     # Linux audit rules name the record's own fields (type, a0, SYSCALL, ...), which the
     # audit reader keeps in extra under those names.
     auditd: bool = False
+    # Values for %name% placeholders, from the tuning file. A rule that uses expand on a
+    # placeholder with no values fails, as a placeholder left in would match nothing and
+    # one read as a wildcard would match everything.
+    placeholders: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def note(self, name: str) -> None:
         if name not in self.unknown:
             self.unknown.append(name)
 
 
-def load_rules(directory: Path) -> tuple[list[CompiledRule], list[RuleFailure]]:
-    """Compile every .yml and .yaml file under directory, subdirectories included."""
+def load_rules(
+    directory: Path, placeholders: Mapping[str, tuple[str, ...]] | None = None
+) -> tuple[list[CompiledRule], list[RuleFailure]]:
+    """Compile every .yml and .yaml file under directory, subdirectories included.
+
+    placeholders gives the values that fill %name% in a value with the expand modifier.
+    """
     rules: list[CompiledRule] = []
     failures: list[RuleFailure] = []
     if not directory.is_dir():
@@ -366,7 +381,7 @@ def load_rules(directory: Path) -> tuple[list[CompiledRule], list[RuleFailure]]:
                 pending.append((document, source))
                 continue
             try:
-                rules.append(compile_rule(document, source=source))
+                rules.append(compile_rule(document, source=source, placeholders=placeholders))
             except RuleError as exc:
                 failures.append(RuleFailure(source, "", str(exc)[:300]))
     if pending:
@@ -411,7 +426,9 @@ def compile_rule_file(path: Path) -> CompiledRule:
     return compile_rule(raw, source=str(path))
 
 
-def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
+def compile_rule(
+    raw: dict[str, Any], source: str = "", placeholders: Mapping[str, tuple[str, ...]] | None = None
+) -> CompiledRule:
     title = str(raw.get("title") or "untitled rule")
     detection = raw.get("detection")
     if not isinstance(detection, dict) or "condition" not in detection:
@@ -432,7 +449,7 @@ def compile_rule(raw: dict[str, Any], source: str = "") -> CompiledRule:
     level = _level(raw.get("level"))
     logsource = raw.get("logsource") or {}
     source_sql, source_params = _logsource_sql(title, logsource)
-    context = _Context(auditd=_is_auditd_source(logsource))
+    context = _Context(auditd=_is_auditd_source(logsource), placeholders=placeholders or {})
     try:
         if count is not None and timeframe is not None:
             sel_name = count.group("sel")
@@ -951,6 +968,16 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
     values = value if isinstance(value, list) else [value]
     if not values:
         raise RuleError(f"field {key} has no values")
+    # Each value of the rule becomes its alternatives: itself, or with expand one string
+    # per combination of placeholder values. Alternatives of one value are joined by OR,
+    # so all still needs every value of the rule to match.
+    groups: list[list[object]] = [[item] for item in values]
+    if "expand" in modifiers:
+        if {"fieldref", "exists"} & set(modifiers):
+            raise RuleError(f"field {field_name}: expand cannot go with fieldref or exists")
+        groups = [_fill_placeholders(item, context.placeholders) for item in values]
+        modifiers = [name for name in modifiers if name != "expand"]
+        values = [item for group in groups for item in group]
     if "fieldref" in modifiers:
         return _fieldref_sql(field_name, column, match, modifiers, values, context)
     if "exists" in modifiers:
@@ -977,8 +1004,10 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
     joiner = " AND " if "all" in modifiers else " OR "
     parts: list[str] = []
     params: list[Any] = []
-    for item in values:
-        variants = _expand_value(item, modifiers)
+    for group in groups:
+        variants = list(dict.fromkeys(variant for item in group for variant in _expand_value(item, modifiers)))
+        if len(variants) > _MAX_VALUES:
+            raise RuleError("value expands to too many alternatives")
         sqls: list[str] = []
         for variant in variants:
             sql, bound = _predicate(column, match, variant, modifiers)
@@ -1076,6 +1105,35 @@ class _Literal:
     """A value after encoding modifiers. Wildcards in it are plain characters."""
 
     text: str
+
+
+def _fill_placeholders(value: object, placeholders: Mapping[str, tuple[str, ...]]) -> list[object]:
+    """The strings a value with expand stands for: one per combination of the values of
+    the placeholders in it. A value with no placeholder stands for itself."""
+    if not isinstance(value, str):
+        raise RuleError("expand needs a string value")
+    names = list(dict.fromkeys(_PLACEHOLDER.findall(value)))
+    missing = [name for name in names if not placeholders.get(name)]
+    if missing:
+        listed = ", ".join(f"%{name}%" for name in missing[:8])
+        raise RuleError(f"placeholder {listed} has no values; list them under placeholders in the tuning file")
+    total = 1
+    for name in names:
+        total *= len(placeholders[name])
+        if total > _MAX_VALUES:
+            raise RuleError("value expands to too many alternatives")
+    filled: list[object] = []
+    for combination in itertools.product(*(placeholders[name] for name in names)):
+        # One pass, so a placeholder value that itself reads %name% is kept as written.
+        filled.append(_fill_once(value, dict(zip(names, combination, strict=True))))
+    return list(dict.fromkeys(filled))
+
+
+def _fill_once(value: str, chosen: dict[str, str]) -> str:
+    def pick(match: re.Match[str]) -> str:
+        return chosen[match.group(1)]
+
+    return _PLACEHOLDER.sub(pick, value)
 
 
 def _expand_value(value: object, modifiers: list[str]) -> list[object]:

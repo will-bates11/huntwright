@@ -2,7 +2,8 @@
 
 A tuning file adjusts detection for one environment: it allows known activity, changes an
 analytic's severity or count threshold, changes a Sigma correlation rule's timespan or
-threshold, and names user accounts that belong together. It
+threshold, names user accounts that belong together, and lists the values of the %name%
+placeholders that Sigma rules with the expand modifier use. It
 is read with yaml.safe_load and checked strictly. A misspelled key or a malformed entry
 stops detection with an error rather than being skipped, because a tuning entry that is
 quietly ignored, or quietly wider than intended, changes what an investigation sees.
@@ -35,7 +36,12 @@ LEVELS = ("critical", "high", "medium", "low", "info")
 MIN_PREFIX = {4: 8, 6: 16}
 
 _ANALYTIC = re.compile(r"TW-[A-Z0-9]+(-[A-Z0-9]+)*|sigma:[^\x00-\x1f\x7f]{1,200}")
-_TOP_KEYS = frozenset({"version", "domains", "identities", "suppress", "severity", "thresholds", "correlations"})
+_TOP_KEYS = frozenset(
+    {"version", "domains", "identities", "suppress", "severity", "thresholds", "correlations", "placeholders"}
+)
+_PLACEHOLDER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+# A Sigma value expands to at most this many alternatives, see detect.sigma.
+MAX_PLACEHOLDER_VALUES = 512
 _CORRELATION_KEYS = frozenset({"timespan", "condition"})
 _SUPPRESS_KEYS = frozenset({"analytic", "user", "ip", "host", "reason", "expires"})
 _IDENTITY_KEYS = frozenset({"user", "also"})
@@ -91,6 +97,8 @@ class Tuning:
     thresholds: dict[str, int] = field(default_factory=dict)
     # Keyed by the lowercased analytic id, sigma: and the rule's id.
     correlations: dict[str, CorrelationChange] = field(default_factory=dict)
+    # Keyed by placeholder name as the rules write it between percent signs.
+    placeholders: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def threshold(self, analytic: str) -> int:
         return self.thresholds.get(analytic, THRESHOLD_DEFAULTS[analytic])
@@ -142,6 +150,7 @@ def load_tuning(path: Path) -> Tuning:
         severity=tuning.severity,
         thresholds=tuning.thresholds,
         correlations=tuning.correlations,
+        placeholders=tuning.placeholders,
     )
 
 
@@ -161,6 +170,7 @@ def parse_tuning(data: object) -> Tuning:
     severity = _severity(data.get("severity"))
     thresholds = _thresholds(data.get("thresholds"))
     correlations = _correlations(data.get("correlations"))
+    placeholders = _placeholders(data.get("placeholders"))
     return Tuning(
         domains=domains,
         aliases=aliases,
@@ -168,6 +178,7 @@ def parse_tuning(data: object) -> Tuning:
         severity=severity,
         thresholds=thresholds,
         correlations=correlations,
+        placeholders=placeholders,
     )
 
 
@@ -197,6 +208,23 @@ def _text(value: object, name: str, limit: int = 300) -> str:
     if len(value) > limit or any(ord(char) < 32 for char in value):
         raise TuningError(f"{name} must be one line of at most {limit} characters")
     return value.strip()
+
+
+def _placeholders(value: object) -> dict[str, tuple[str, ...]]:
+    found: dict[str, tuple[str, ...]] = {}
+    for key, items in _mapping(value, "placeholders").items():
+        if not isinstance(key, str) or not _PLACEHOLDER_NAME.fullmatch(key):
+            raise TuningError("placeholders names must be letters, digits, '_', '.' or '-', at most 64 characters")
+        name = f"placeholders {key}"
+        listed = [items] if isinstance(items, str) else _list(items, name)
+        if not listed:
+            raise TuningError(f"{name} must list at least one value")
+        if len(listed) > MAX_PLACEHOLDER_VALUES:
+            raise TuningError(f"{name} has more than {MAX_PLACEHOLDER_VALUES} values")
+        # A value of only wildcards would make a rule's filter pass over everything, which
+        # hides every alert the rule would raise.
+        found[key] = tuple(dict.fromkeys(_pattern(item, f"{name} value", 1024) for item in listed))
+    return found
 
 
 def _domains(value: object) -> list[str]:
@@ -242,8 +270,8 @@ def _analytic(value: object, name: str) -> str:
     return text
 
 
-def _pattern(value: object, name: str) -> str:
-    text = _text(value, name, 200)
+def _pattern(value: object, name: str, limit: int = 200) -> str:
+    text = _text(value, name, limit)
     if not text.strip("*?"):
         raise TuningError(f"{name} matches every value; name the account or host")
     return text

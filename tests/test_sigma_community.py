@@ -379,7 +379,10 @@ def test_a_field_tracewright_does_not_keep_never_decides_a_match(case: CaseStore
         ),
         (_rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"category": "proxy"}), "log source"),
         (_rule({"s": {"CommandLine|fieldref|re": "Image"}, "condition": "s"}), "fieldref cannot be combined"),
-        (_rule({"s": {"CommandLine|expand": "%x%"}, "condition": "s"}), "modifier"),
+        (_rule({"s": {"CommandLine|example_modifier": "x"}, "condition": "s"}), "unsupported modifier"),
+        # expand is supported now, but a placeholder the tuning file does not list still
+        # refuses the rule, with the placeholder named.
+        (_rule({"s": {"CommandLine|expand": "%x%"}, "condition": "s"}), "placeholder %x% has no values"),
         (_rule({"s": {"CommandLine|re": "(?<=a)b"}, "condition": "s"}), "lookaround"),
         (_rule({"s": {"CommandLine|contains|i": "x"}, "condition": "s"}), "only to re"),
         (_rule({"s": {"CommandLine|contains": None}, "condition": "s"}), "null"),
