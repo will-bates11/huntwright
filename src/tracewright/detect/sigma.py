@@ -4,9 +4,10 @@ This is an original implementation of the parts of Sigma that detection rules us
 selections (a mapping, or a list of mappings that any one may match), keyword lists,
 boolean conditions with `1 of` and `all of`, wildcards in values, null values, and the
 modifiers contains, startswith, endswith, re (with i, m and s), cidr (IPv4 and IPv6),
-all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset and the utf16
-encodings. It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma
-engine. A timeframe is accepted only as a count() over one selection. Any other
+all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset, the utf16
+encodings, and fieldref, which compares a field with another field of the same record.
+It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma engine. A
+timeframe is accepted only as a count() over one selection. Any other
 aggregation, and any modifier not listed here, is rejected with a rule error.
 
 Community rules name fields the way Sysmon, Windows Security and CloudTrail do
@@ -67,7 +68,11 @@ _KNOWN_MODIFIERS = {
     "i",
     "m",
     "s",
+    "fieldref",
 }
+# Modifiers that may go with fieldref. The others transform a literal value, which a
+# field reference does not have.
+_FIELDREF_MODIFIERS = {"fieldref", "contains", "startswith", "endswith", "cased", "all"}
 # The dash and slash forms Windows programs accept for a command line switch. Escapes keep
 # the en dash, em dash and horizontal bar out of the source text.
 _WINDASH = ("-", "/", "\u2013", "\u2014", "\u2015")
@@ -466,6 +471,8 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
     values = value if isinstance(value, list) else [value]
     if not values:
         raise RuleError(f"field {key} has no values")
+    if "fieldref" in modifiers:
+        return _fieldref_sql(field_name, column, match, modifiers, values, context)
     if "exists" in modifiers:
         if len(values) != 1 or not isinstance(values[0], bool):
             raise RuleError(f"field {field_name}: exists takes true or false")
@@ -499,6 +506,52 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
             params.extend(bound)
         parts.append(sqls[0] if len(sqls) == 1 else "(" + " OR ".join(sqls) + ")")
     return _Fragment(joiner.join(f"({part})" for part in parts), params, _KNOWN)
+
+
+def _fieldref_sql(
+    field_name: str, column: str | None, match: str, modifiers: list[str], values: list[object], context: _Context
+) -> _Fragment:
+    """Compare one field with another field of the same record.
+
+    Each value names the other field. As with literal values, the comparison ignores
+    case unless cased is given. An empty or missing value on either side never matches,
+    so two fields that are both blank are not taken as equal.
+    """
+    other = sorted(set(modifiers) - _FIELDREF_MODIFIERS)
+    if other:
+        raise RuleError(f"field {field_name}: fieldref cannot be combined with {other[0]}")
+    if len(values) > _MAX_VALUES:
+        raise RuleError(f"field {field_name} lists more than {_MAX_VALUES} field references")
+    references: list[str | None] = []
+    for item in values:
+        if not isinstance(item, str) or not item.strip():
+            raise RuleError(f"field {field_name}: fieldref takes field names")
+        references.append(_column(item.strip(), context))
+    known = [reference for reference in references if reference is not None]
+    if column is None or len(known) != len(references):
+        return _Fragment("CAST(NULL AS BOOLEAN)", [], _UNKNOWN)
+    cased = "cased" in modifiers
+    left = _fieldref_text(column, cased)
+    parts: list[str] = []
+    for reference in known:
+        right = _fieldref_text(reference, cased)
+        if match == "contains":
+            compare = f"contains({left}, {right})"
+        elif match == "startswith":
+            compare = f"starts_with({left}, {right})"
+        elif match == "endswith":
+            compare = f"ends_with({left}, {right})"
+        else:
+            compare = f"{left} = {right}"
+        parts.append(f"({left} <> '' AND {right} <> '' AND {compare})")
+    joiner = " AND " if "all" in modifiers else " OR "
+    return _Fragment("(" + joiner.join(parts) + ")", [], _KNOWN)
+
+
+def _fieldref_text(column: str, cased: bool) -> str:
+    # Columns come from the fixed field maps, never from rule text.
+    text = f"coalesce(CAST({column} AS VARCHAR), '')"
+    return text if cased else f"lower({text})"
 
 
 def _split_field(key: str) -> tuple[str, list[str]]:

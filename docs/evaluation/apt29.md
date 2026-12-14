@@ -29,6 +29,8 @@ Run with `detect --rules` pointed at a SigmaHQ checkout (commit 97a340d, not par
 
 Most of the added alerts name the same steps in more detail, such as Mimikatz by name, the sdclt UAC bypass, WMI persistence, the WebDAV drive mapping, timestamp changes and the new account. The routine alerts are logoff events, root certificate updates, the Azure guest agent reading LSASS and Defender writing its own settings. Every step still has at least one alert.
 
+Rerun on December 14, 2026 against the same SigmaHQ commit, after Tracewright began reading the System, Application and Defender logs and supporting `fieldref`: 2,393 rules load, 21 of them as partial, and 89 are skipped. Of those, 62 match only on fields Tracewright does not keep, 20 name a log source it does not keep, 6 put a modifier on a keyword list (`'|all'` or `'|re'`), which the runner does not read, and 1 file is over the size limit. Alerts with shipped and SigmaHQ rules are 134 on day 1 and 172 on day 2, and 22 and 26 with shipped rules only. The added alerts include remote PowerShell sessions on both days and a remote logon with explicit credentials on day 2. The table above and the routine alert counts are from the earlier run and were not recounted.
+
 ## Known issues
 
 - The day 1 Sysinternals upload is labelled as credential dumping, because its PowerShell record names `procdump` among the unpacked tools.

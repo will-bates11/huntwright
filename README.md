@@ -23,7 +23,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 ## Planned
 
-- Sigma aggregations and correlation rules. `timeframe` with `count()` is implemented. Other aggregations, and the `fieldref` and `expand` modifiers, are not.
+- Sigma aggregations and correlation rules. `timeframe` with `count()` is implemented. Other aggregations, and the `expand` modifier, are not.
 - Conditional Access policies and resource-graph documents as inventory. Records that are not principals, roles, or applications are counted and not stored.
 - A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
 
@@ -40,7 +40,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - TW-DEVICECODE-001 also fires on legitimate device code sign-ins from command line tools and shared-device apps. TW-TOOL-001 only knows tools that announce themselves; a renamed user agent is not reported.
 - Folding repeated alerts can lower the severity of an intrusion that recurs daily from the same addresses. The folded alert keeps the span and evidence count.
 - Ingesting both a Sentinel export and an Elastic export of the same activity stores both copies. The per-address spray analytics count every stored row. Other analytics read `events_deduped`: a session or correlation id collapses across files, and without one the file with the most copies of that activity is kept in full so repeated requests inside one export stay distinct.
-- The Sigma runner matches normalized columns. Community rule field names are mapped to them only for Windows event logs and CloudTrail, and only where ingest keeps the field; a check on any other field never makes a rule fire. Windows channels that Sigma has no service name for, and Linux and macOS process rules, are not read by community rules. Sigma's `fieldref` modifier and correlation rules are not supported. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
+- The Sigma runner matches normalized columns. Community rule field names are mapped to them only for Windows event logs and CloudTrail, and only where ingest keeps the field; a check on any other field never makes a rule fire. Windows channels that Sigma has no service name for, and Linux and macOS process rules, are not read by community rules. Sigma correlation rules are not supported. Shipped rules are original. SigmaHQ packs are not part of the tree, because the Detection Rule License is not accepted ([ADR 0003](docs/adr/0003-sigma-engine.md)).
 - A case file cannot be used to recover a password, token, or cookie that matches the redaction patterns. Redaction happens before insert ([ADR 0005](docs/adr/0005-security-model.md)). Command lines, messages, and raw command fields also have passwords given as arguments masked (`-p`, `-Password`, `/P`, `net use ... PASSWORD`, `net user NAME PASSWORD /add`, `ConvertTo-SecureString "..."`). The marker keeps the flag, so a check that looks for a password written in a command still fires. Cases built before this change keep those passwords until they are ingested again into a new case.
 - Two exports of the same action collapse in `events_deduped`. Two different script blocks do not. Identical requests inside the richer file do not collapse just because they share a second.
 - The default report and the UI show a page of chains and alerts. `tracewright report --full` writes every chain and alert.

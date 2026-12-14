@@ -375,7 +375,7 @@ def test_a_field_tracewright_does_not_keep_never_decides_a_match(case: CaseStore
             "log source",
         ),
         (_rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"category": "proxy"}), "log source"),
-        (_rule({"s": {"CommandLine|fieldref": "Image"}, "condition": "s"}), "modifier"),
+        (_rule({"s": {"CommandLine|fieldref|re": "Image"}, "condition": "s"}), "fieldref cannot be combined"),
         (_rule({"s": {"CommandLine|expand": "%x%"}, "condition": "s"}), "modifier"),
         (_rule({"s": {"CommandLine|re": "(?<=a)b"}, "condition": "s"}), "lookaround"),
         (_rule({"s": {"CommandLine|contains|i": "x"}, "condition": "s"}), "only to re"),

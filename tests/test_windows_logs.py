@@ -380,3 +380,92 @@ def test_module_logging_context_is_kept_past_its_first_lines(tmp_path: Path) -> 
         )
     assert len(record["ContextInfo"]) > 400
     assert found == [("ws06.corp.example.com", "4103")]
+
+
+def test_network_stream_and_logon_fields_the_community_rules_check(tmp_path: Path) -> None:
+    def sysmon(code: int, minute: int, **fields: Any) -> dict[str, Any]:
+        return {
+            "EventID": code,
+            "Channel": "Microsoft-Windows-Sysmon/Operational",
+            "TimeGenerated": f"2026-12-07T16:{minute:02d}:00Z",
+            "Computer": f"ws{minute:02d}.corp.example.com",
+            **fields,
+        }
+
+    records = [
+        # An outbound remote PowerShell connection, and the same port on loopback.
+        sysmon(
+            3,
+            1,
+            Image="C:\\Tools\\client.exe",
+            Initiated="true",
+            SourceIsIpv6="false",
+            SourceIp="192.0.2.10",
+            SourcePort=50111,
+            DestinationIp="198.51.100.20",
+            DestinationPort=5985,
+        ),
+        sysmon(
+            3,
+            2,
+            Image="C:\\Tools\\client.exe",
+            Initiated="true",
+            SourceIsIpv6="false",
+            SourceIp="127.0.0.1",
+            SourcePort=50112,
+            DestinationIp="127.0.0.1",
+            DestinationPort=5985,
+        ),
+        # A stream written next to a file, with and without an import hash.
+        sysmon(15, 3, TargetFilename="C:\\Users\\pat\\notes.txt:payload.exe", Hash="IMPHASH=1A2B3C4D5E6F"),
+        sysmon(15, 4, TargetFilename="C:\\Users\\pat\\notes.txt:Zone.Identifier", Hash="SHA256=ABCDEF"),
+        # Explicit credentials used against this machine.
+        {
+            "EventID": 4648,
+            "Channel": "Security",
+            "TimeGenerated": "2026-12-07T16:05:00Z",
+            "Computer": "ws05.corp.example.com",
+            "SubjectUserName": "pat",
+            "TargetUserName": "admin-jo",
+            "TargetServerName": "localhost",
+            "TargetInfo": "localhost",
+        },
+    ]
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "events.json").write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        ingest_paths(store, [logs], workers=0)
+        store.rebuild_deduped(force=True)
+        ports = store.execute(
+            "SELECT source_ip, source_port FROM events_deduped WHERE event_code = '3' ORDER BY source_port"
+        ).fetchall()
+        remote = _hosts(
+            store,
+            {"product": "windows", "category": "network_connection"},
+            {
+                "selection": {"DestinationPort": 5985, "Initiated": "true", "SourceIsIpv6": "false"},
+                "filter_main_localhost": {"SourceIp": ["::1", "127.0.0.1"], "DestinationIp": ["::1", "127.0.0.1"]},
+                "condition": "selection and not 1 of filter_main_*",
+            },
+        )
+        by_port = _hosts(
+            store,
+            {"product": "windows", "category": "network_connection"},
+            {"selection": {"SourcePort|gte": 50112}, "condition": "selection"},
+        )
+        stream = _hosts(
+            store,
+            {"product": "windows", "category": "create_stream_hash"},
+            {"selection": {"Hash|contains": "IMPHASH="}, "condition": "selection"},
+        )
+        local = _hosts(
+            store,
+            {"product": "windows", "service": "security"},
+            {"selection": {"EventID": 4648, "TargetServerName": "localhost"}, "condition": "selection"},
+        )
+    assert ports == [("192.0.2.10", 50111), ("127.0.0.1", 50112)]
+    assert remote == [("ws01.corp.example.com", "3")]
+    assert by_port == [("ws02.corp.example.com", "3")]
+    assert stream == [("ws03.corp.example.com", "15")]
+    assert local == [("ws05.corp.example.com", "4648")]

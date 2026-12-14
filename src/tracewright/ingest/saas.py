@@ -206,7 +206,10 @@ def _cloudtrail(record: dict[str, Any]) -> Event:
         message=text(record.get("errorMessage"), 500),
         user_name=user,
         user_id=text(identity.get("arn"), 400),
-        target_user_name=text(request.get("userName"), 200),
+        # CreateAccessKey without a userName makes a key for the caller; the response
+        # names that user.
+        target_user_name=text(request.get("userName"), 200)
+        or text(_obj(response.get("accessKey")).get("userName"), 200),
         target_resource=resource,
         source_ip=ip(record.get("sourceIPAddress")),
         user_agent=text(record.get("userAgent"), 800),

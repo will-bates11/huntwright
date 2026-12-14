@@ -377,7 +377,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         target_user_name=target_user,
         target_resource=target_resource,
         source_ip=source,
-        source_port=_port(view.get("IpPort", "ClientPort", "clientPort_d", "RemotePort")),
+        source_port=_port(view.get("IpPort", "ClientPort", "clientPort_d", "RemotePort", "SourcePort")),
         destination_ip=_ip(view.get("DestinationIP", "DestIp", "RemoteIP", "dIP")),
         destination_port=_port(view.get("DestinationPort", "DestPort", "RemotePort")),
         host_name=host,
