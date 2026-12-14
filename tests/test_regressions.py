@@ -698,3 +698,66 @@ def test_envelope_file_is_not_reported_as_empty(tmp_path: Path) -> None:
     assert report.stored == 1
     assert report.empty_files == []
     store.close()
+
+
+def test_same_second_calls_in_one_session_stay_distinct(tmp_path: Path) -> None:
+    # An agent working through temporary keys often repeats a call within one second, for
+    # example paging through a list. Each call must count, while a second export of the
+    # same calls must not.
+    primary = tmp_path / "primary"
+    copy = tmp_path / "copy"
+    primary.mkdir()
+    copy.mkdir()
+    start = datetime(2026, 12, 6, 18, 0, 0)
+    calls = [
+        {
+            "eventVersion": "1.08",
+            "userIdentity": {
+                "type": "AssumedRole",
+                "arn": "arn:aws:sts::111122223333:assumed-role/worker/w-1",
+                "accountId": "111122223333",
+                "accessKeyId": "ASIA" + "SAMESECONDEXAMP1",
+            },
+            "eventTime": (start + timedelta(milliseconds=200 * index)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "eventSource": "iam.amazonaws.com",
+            "eventName": "ListUsers",
+            "awsRegion": "us-east-1",
+            "sourceIPAddress": "203.0.113.40",
+            "eventType": "AwsApiCall",
+        }
+        for index in range(4)
+    ]
+    text = "".join(json.dumps(call) + "\n" for call in calls)
+    (primary / "cloudtrail.json").write_text(text, encoding="utf-8")
+    (copy / "cloudtrail.json").write_text(text, encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    ingest_paths(store, [primary])
+    store.rebuild_deduped(force=True)
+    one = store.execute("SELECT count(*), count(DISTINCT session_id) FROM events_deduped").fetchone()
+    assert one is not None
+    assert one[1] == 1
+    assert one[0] == 4
+    ingest_paths(store, [copy])
+    store.rebuild_deduped(force=True)
+    both = store.execute("SELECT count(*) FROM events").fetchone()
+    deduped = store.execute("SELECT count(*) FROM events_deduped").fetchone()
+    assert both is not None and deduped is not None
+    assert both[0] == 8
+    assert deduped[0] == 4
+    store.close()
+
+
+def test_cases_from_an_earlier_dedupe_rule_rebuild(tmp_path: Path) -> None:
+    store = CaseStore(tmp_path / "case.duckdb")
+    (tmp_path / "logs").mkdir()
+    record = {"TimeGenerated": "2026-12-06T18:00:00Z", "OperationName": "ok", "Caller": "ada@example.com"}
+    (tmp_path / "logs" / "AzureActivity.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    ingest_paths(store, [tmp_path / "logs"])
+    store.rebuild_deduped(force=True)
+    # A case saved by the earlier rule stamped only the row count, with a stale table.
+    store.execute("DELETE FROM events_deduped")
+    store.meta_set("dedupe_count", "1")
+    store.rebuild_deduped()
+    rows = store.execute("SELECT count(*) FROM events_deduped").fetchone()
+    assert rows is not None and rows[0] == 1
+    store.close()

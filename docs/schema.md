@@ -73,9 +73,9 @@ A record that matches none of those shapes is counted and not stored. Re-ingesti
 
 `events` keeps every ingested row. `events_deduped` is rebuilt for detection.
 
-When `session_id` is present, the dedupe key is `content_hash` plus that id. The same id from two files becomes one row. A different id stays, even when the rest of the activity matches.
+Rows are grouped by `content_hash` plus `session_id`, when there is one. From each group, every row in the one file that contains the most copies is kept. A tie keeps the file path that sorts first. Other files contribute no extra row for that group. Thirty identical requests in one export stay thirty rows, with or without a session id, so an agent that makes the same call twice in one second counts twice. A second export of those requests does not raise the count. The same session id from two files becomes one set of rows. A different id stays, even when the rest of the activity matches.
 
-When `session_id` is absent, every row from the one file that contains the most copies of that content hash is kept. A tie keeps the file path that sorts first. Other files contribute no extra row for that hash. Thirty identical requests in one export stay thirty rows. A second export of those requests does not raise the count.
+The content hash uses whole seconds and no per-record id, so one export that holds two copies of the same record keeps both.
 
 ## Log source catalog
 

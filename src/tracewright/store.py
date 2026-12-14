@@ -1,7 +1,7 @@
 """DuckDB case store.
 
 One file per case. events holds every normalized row. events_deduped collapses overlapping
-exports without collapsing distinct requests inside the file that holds the most copies.
+exports without collapsing repeated requests inside the file that holds the most copies.
 """
 
 from __future__ import annotations
@@ -32,59 +32,46 @@ _INSERT = (
     "ON CONFLICT (event_id) DO NOTHING"
 )
 
-# A session or correlation id collapses that id across files. Without one, keep every
-# row from the single file that has the most copies of the content hash. Other files
-# add nothing, so a second export does not inflate a count, and repeated requests
-# inside the richest file stay distinct even when they share a one-second timestamp.
+# Two exports of the same activity must count once, but one export can hold the same
+# request twice in one second (an agent paging through a list, say), and those must both
+# count. So for each content hash, plus the session or correlation id when there is one,
+# keep every row from the single file that holds the most copies. Other files add
+# nothing, so a second export does not inflate a count, and the same id from two files
+# still becomes one row.
+# Bump when _DEDUPE changes, so cases built by an earlier version rebuild their table.
+_DEDUPE_VERSION = "2"
 _DEDUPE = """
 CREATE TABLE events_deduped AS
-WITH plain AS (
-    SELECT * FROM events
-    WHERE session_id IS NULL OR session_id = ''
+WITH keyed AS (
+    SELECT *, coalesce(session_id, '') AS _dedupe_session, coalesce(src_file, '') AS _dedupe_file
+    FROM events
 ),
 file_counts AS (
-    SELECT content_hash, coalesce(src_file, '') AS src_file, count(*) AS n
-    FROM plain
-    GROUP BY 1, 2
+    SELECT content_hash, _dedupe_session, _dedupe_file, count(*) AS n
+    FROM keyed
+    GROUP BY 1, 2, 3
 ),
 best AS (
-    SELECT content_hash, src_file
+    SELECT content_hash, _dedupe_session, _dedupe_file
     FROM (
         SELECT
             content_hash,
-            src_file,
+            _dedupe_session,
+            _dedupe_file,
             row_number() OVER (
-                PARTITION BY content_hash
-                ORDER BY n DESC, src_file ASC
+                PARTITION BY content_hash, _dedupe_session
+                ORDER BY n DESC, _dedupe_file ASC
             ) AS rn
         FROM file_counts
     )
     WHERE rn = 1
-),
-kept_plain AS (
-    SELECT plain.*
-    FROM plain
-    JOIN best
-      ON plain.content_hash = best.content_hash
-     AND coalesce(plain.src_file, '') = best.src_file
-),
-kept_session AS (
-    SELECT * EXCLUDE (_dedupe_rn)
-    FROM (
-        SELECT
-            *,
-            row_number() OVER (
-                PARTITION BY content_hash, session_id
-                ORDER BY src_file, src_line, event_id
-            ) AS _dedupe_rn
-        FROM events
-        WHERE session_id IS NOT NULL AND session_id <> ''
-    )
-    WHERE _dedupe_rn = 1
 )
-SELECT * FROM kept_plain
-UNION ALL
-SELECT * FROM kept_session
+SELECT keyed.* EXCLUDE (_dedupe_session, _dedupe_file)
+FROM keyed
+JOIN best
+  ON keyed.content_hash = best.content_hash
+ AND keyed._dedupe_session = best._dedupe_session
+ AND keyed._dedupe_file = best._dedupe_file
 """
 
 
@@ -264,7 +251,8 @@ class CaseStore:
     def rebuild_deduped(self, force: bool = False) -> int:
         counted = self.con.execute("SELECT count(*) FROM events").fetchone()
         count = 0 if counted is None else int(counted[0])
-        if not force and self.meta_get("dedupe_count") == str(count):
+        stamp = f"{_DEDUPE_VERSION}:{count}"
+        if not force and self.meta_get("dedupe_count") == stamp:
             exists = self.con.execute(
                 "SELECT count(*) FROM information_schema.tables WHERE table_name = 'events_deduped'"
             ).fetchone()
@@ -281,7 +269,7 @@ class CaseStore:
             "content_hash",
         ):
             self.con.execute(f"CREATE INDEX IF NOT EXISTS idx_deduped_{column} ON events_deduped ({column})")
-        self.meta_set("dedupe_count", str(count))
+        self.meta_set("dedupe_count", stamp)
         return count
 
     def clear_findings(self) -> None:
