@@ -91,3 +91,14 @@ def test_net_use_to_a_web_folder_keeps_the_address() -> None:
     assert _masked(f"net use https://dav.example.com/files {PW} /user:alex").startswith(
         "net use https://dav.example.com/files [REDACTED:password@"
     )
+
+
+def test_command_line_passwords_leave_no_fingerprint() -> None:
+    from tracewright.redact import redact_command_line
+
+    # A fingerprint of a typed password could be guessed offline and would become the
+    # event's token hash, so only secret-shaped tokens keep one.
+    assert redact_command_line(f"psexec \\\\host01 -u alex -p {PW} cmd").fingerprints == ()
+    jwt = "eyJ" + "a" * 12 + "." + "b" * 12 + "." + "c" * 12
+    red = redact_command_line(f"curl -H 'Authorization: x {jwt}' -p {PW} https://example.com")
+    assert len(red.fingerprints) == 1 and PW not in red.text and jwt not in red.text

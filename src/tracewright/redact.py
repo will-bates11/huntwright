@@ -112,7 +112,9 @@ def _secret_spans(value: str) -> list[tuple[int, int, str]]:
     return spans
 
 
-def _render(value: str, spans: list[tuple[int, int, str]]) -> Redaction:
+def _render(
+    value: str, spans: list[tuple[int, int, str]], unprinted: frozenset[tuple[int, int]] = frozenset()
+) -> Redaction:
     if not spans:
         return Redaction(value, ())
 
@@ -131,7 +133,7 @@ def _render(value: str, spans: list[tuple[int, int, str]]) -> Redaction:
     for start, end, kind in chosen:
         pieces.append(value[last:start])
         secret = value[start:end]
-        if len(secret) >= 6:
+        if len(secret) >= 6 and (start, end) not in unprinted:
             prints.append(fingerprint(secret))
         pieces.append(_marker(kind, start, end))
         last = end
@@ -160,7 +162,8 @@ def redact_command_line(value: str) -> Redaction:
     as command arguments, which carry no secret-shaped marker of their own."""
     if not value:
         return Redaction(value, ())
-    spans = _secret_spans(value)
+    found = _secret_spans(value)
+    spans: list[tuple[int, int, str]] = []
     lowered = value.lower()
     # Each pattern needs one of these substrings; checking first keeps ingest fast.
     if "-" in value or "/" in value:
@@ -177,7 +180,11 @@ def redact_command_line(value: str) -> Redaction:
     if "net" in lowered:
         for match in _CMD_NET.finditer(value):
             spans.extend(_net_password(value, match.end(), match.group(1).lower()))
-    return _render(value, spans)
+    # No fingerprint for these: a short unsalted hash of a typed password can be guessed
+    # offline, and it would otherwise become the event's token hash and link unrelated
+    # commands that reuse one password as if they shared a session.
+    unprinted = frozenset((start, end) for start, end, _ in spans)
+    return _render(value, found + spans, unprinted=unprinted)
 
 
 def _net_password(value: str, offset: int, verb: str) -> list[tuple[int, int, str]]:
