@@ -537,6 +537,8 @@ def _windows_security(event: Event, view: _View) -> None:
 
 _SYSMON_CATEGORY = {
     "1": "process",
+    "2": "file",
+    "4": "host",
     "3": "network",
     "5": "process",
     "7": "process",
@@ -549,7 +551,10 @@ _SYSMON_CATEGORY = {
     "15": "file",
     "22": "network",
     "23": "file",
+    "16": "host",
     "26": "file",
+    "29": "file",
+    "255": "host",
 }
 
 

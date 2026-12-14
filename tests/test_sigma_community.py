@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tracewright.detect.run import load_rule_dirs, packaged_rules_dir
-from tracewright.detect.sigma import RuleError, compile_rule, load_rules
+from tracewright.detect.sigma import MAX_RULE_FILE_BYTES, RuleError, compile_rule, load_rules
 from tracewright.ingest.run import ingest_paths
 from tracewright.models import EXTRA_LIMIT, EXTRA_VALUE_LIMIT, Event
 from tracewright.store import CaseStore
@@ -411,7 +411,8 @@ def test_rule_directories_are_read_recursively_and_duplicate_ids_are_reported(tm
 
 
 def test_oversized_rule_file_is_reported_not_read(tmp_path: Path) -> None:
-    (tmp_path / "big.yml").write_text("title: big\n" + "#" * (300 * 1024), encoding="utf-8")
+    # Sized from the limit, so the test still writes a file past it if the limit changes.
+    (tmp_path / "big.yml").write_text("title: big\n" + "#" * MAX_RULE_FILE_BYTES, encoding="utf-8")
     rules, failures = load_rules(tmp_path)
     assert rules == []
     assert "too large" in failures[0].error

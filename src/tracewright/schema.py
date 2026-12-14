@@ -326,6 +326,17 @@ SIGMA_EXTRA_FIELDS: tuple[str, ...] = (
     "Flags",
     "process",
     "payload",
+    # Sysmon status and file time changes, and the smaller Windows logs below
+    # (LDAP client, SMB server, AppX packaging).
+    "State",
+    "CreationUtcTime",
+    "PreviousCreationUtcTime",
+    "SearchFilter",
+    "subjectName",
+    "ClientAddress",
+    "SigningUsed",
+    "EncyptionUsed",
+    "DistinguishedName",
 )
 
 # Windows event log channels, by the service name Sigma rules give them (logsource
@@ -371,6 +382,29 @@ WINDOWS_CHANNEL_SERVICES: dict[str, str] = {
     "microsoft-windows-diagnosis-scripted/operational": "diagnosis-scripted",
     "microsoft-iis-configuration/operational": "iis-configuration",
     "microsoft-windows-kernel-file/analytic": "kernel-file",
+    "microsoft-windows-dhcp-server/operational": "dhcp",
+    "microsoft-windows-smbserver/connectivity": "smbserver-connectivity",
+    "microsoft-windows-ldap-client/debug": "ldap",
+    "microsoft-windows-bitlocker/bitlocker management": "bitlocker",
+    "microsoft-windows-vhdmp/operational": "vhdmp",
+    "microsoft-windows-appxpackaging/operational": "appxpackaging-om",
+    "microsoft-windows-appmodel-runtime/admin": "appmodel-runtime",
+    "microsoft-windows-capi2/operational": "capi2",
+    "microsoft-windows-certificateservicesclient-lifecycle-system/operational": (
+        "certificateservicesclient-lifecycle-system"
+    ),
+    "microsoft-windows-kernel-shimengine/operational": "kernel-shimengine",
+    "microsoft-windows-kernel-shimengine/diagnostic": "kernel-shimengine",
+    "microsoft-windows-application-experience/program-telemetry": "application-experience",
+    "microsoft-windows-application-experience/program-compatibility-assistant": "application-experience",
+    "microsoft-windows-ntfs/operational": "ntfs",
+    "microsoft-windows-hyper-v-worker": "hyper-v-worker",
+    "microsoft-windows-hyper-v-worker-admin": "hyper-v-worker",
+    "microsoft-windows-kernel-eventtracing": "kernel-event-tracing",
+    "microsoft-windows-kernel-eventtracing/admin": "kernel-event-tracing",
+    "microsoft-windows-sense/operational": "sense",
+    "microsoft-servicebus-client/admin": "servicebus-client",
+    "microsoft-servicebus-client/operational": "servicebus-client",
 }
 
 

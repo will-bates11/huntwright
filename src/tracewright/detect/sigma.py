@@ -54,7 +54,10 @@ _FIELD_NAME = re.compile(r"^[A-Za-z_@][A-Za-z0-9_.@-]{0,127}$")
 
 # Rule files are read from a directory a user points at, so bound the work.
 MAX_RULE_FILES = 20_000
-MAX_RULE_FILE_BYTES = 256 * 1024
+# SigmaHQ's vulnerable driver rule lists over 4,000 hashes in about 290 KB; the total
+# bounds a directory of many large files.
+MAX_RULE_FILE_BYTES = 1024 * 1024
+MAX_RULE_BYTES_TOTAL = 64 * 1024 * 1024
 # Values one field check may expand to after windash and base64offset.
 _MAX_VALUES = 512
 # Correlation rules come as several YAML documents in one file; bound them too.
@@ -110,7 +113,9 @@ _WINDOWS_CATEGORIES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "process_access": (("sysmon", ("10",)),),
     "create_remote_thread": (("sysmon", ("8",)),),
     "raw_access_thread": (("sysmon", ("9",)),),
+    "file_change": (("sysmon", ("2",)),),
     "file_event": (("sysmon", ("11",)),),
+    "file_executable_detected": (("sysmon", ("29",)),),
     "file_delete": (("sysmon", ("23", "26")),),
     "create_stream_hash": (("sysmon", ("15",)),),
     "registry_event": (("sysmon", ("12", "13", "14")),),
@@ -118,9 +123,12 @@ _WINDOWS_CATEGORIES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "pipe_created": (("sysmon", ("17", "18")),),
     "wmi_event": (("sysmon", ("19", "20", "21")),),
     "process_tampering": (("sysmon", ("25",)),),
+    "sysmon_status": (("sysmon", ("4", "16")),),
+    "sysmon_error": (("sysmon", ("255",)),),
     "ps_script": (("powershell", ("4104",)),),
     "ps_module": (("powershell", ("4103",)),),
     "ps_classic_start": (("powershell", ("400",)),),
+    "ps_classic_provider_start": (("powershell", ("600",)),),
 }
 # Sigma's file_access category is written for the Microsoft-Windows-Kernel-File ETW
 # provider: 10 (NameCreate), 12 (Create, which is also an open) and 30 (CreateNewFile)
@@ -143,6 +151,8 @@ _EXTRA_FIELDS = frozenset(SIGMA_EXTRA_FIELDS)
 # Classic PowerShell is stored with the rest of PowerShell.
 _WINDOWS_SERVICES = {service: service for service in WINDOWS_CHANNEL_SERVICES.values()}
 _WINDOWS_SERVICES["powershell-classic"] = "powershell"
+# SigmaHQ still names the Service Bus client log by its provider in some rules.
+_WINDOWS_SERVICES["microsoft-servicebus-client"] = "servicebus-client"
 # event.category values ingest writes, which Tracewright's own rules may name.
 _OWN_CATEGORIES = {
     "authentication",
@@ -305,12 +315,24 @@ def load_rules(directory: Path) -> tuple[list[CompiledRule], list[RuleFailure]]:
         )
         paths = paths[:MAX_RULE_FILES]
     pending: list[tuple[dict[str, Any], str]] = []
+    budget = MAX_RULE_BYTES_TOTAL
     for path in paths:
         try:
             if not path.is_file():
                 continue
-            if path.stat().st_size > MAX_RULE_FILE_BYTES:
+            size = path.stat().st_size
+            if size > MAX_RULE_FILE_BYTES:
                 raise RuleError("rule file is too large")
+            if size > budget:
+                failures.append(
+                    RuleFailure(
+                        str(path),
+                        "",
+                        f"rule files exceed {MAX_RULE_BYTES_TOTAL} bytes in all; this and later files were not read",
+                    )
+                )
+                break
+            budget -= size
             documents = _read_documents(path)
         except (RuleError, yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             failures.append(RuleFailure(str(path), "", str(exc)[:300]))
@@ -331,9 +353,22 @@ def load_rules(directory: Path) -> tuple[list[CompiledRule], list[RuleFailure]]:
     return rules, failures
 
 
+def _read_rule_text(path: Path) -> str:
+    """The text of a rule file, refused past the size limit.
+
+    The size is checked on what is read, not only on what stat reported, so a file that
+    grows after the check is still bounded.
+    """
+    with path.open("rb") as handle:
+        data = handle.read(MAX_RULE_FILE_BYTES + 1)
+    if len(data) > MAX_RULE_FILE_BYTES:
+        raise RuleError("rule file is too large")
+    return data.decode("utf-8")
+
+
 def _read_documents(path: Path) -> list[dict[str, Any]]:
     documents = []
-    for document in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+    for document in yaml.safe_load_all(_read_rule_text(path)):
         if document is None:
             continue
         if not isinstance(document, dict):
@@ -347,7 +382,7 @@ def _read_documents(path: Path) -> list[dict[str, Any]]:
 
 
 def compile_rule_file(path: Path) -> CompiledRule:
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = yaml.safe_load(_read_rule_text(path))
     if not isinstance(raw, dict):
         raise RuleError("rule file must be a mapping")
     return compile_rule(raw, source=str(path))
