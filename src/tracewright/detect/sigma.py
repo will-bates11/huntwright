@@ -29,7 +29,14 @@ from typing import Any
 import yaml
 
 from tracewright.netmatch import MAX_NETWORKS, network_predicate, networks_predicate
-from tracewright.schema import FIELD_MAP, INT_COLUMNS, KEYWORD_COLUMNS, SIGMA_EXTRA_FIELDS, SIGMA_FIELD_MAP
+from tracewright.schema import (
+    FIELD_MAP,
+    INT_COLUMNS,
+    KEYWORD_COLUMNS,
+    SIGMA_EXTRA_FIELDS,
+    SIGMA_FIELD_MAP,
+    WINDOWS_CHANNEL_SERVICES,
+)
 
 _COUNT = re.compile(
     r"^(?P<sel>[A-Za-z_][A-Za-z0-9_]*)\s*\|\s*count\(\s*\)\s*(?P<op>>=|<=|>|<)\s*(?P<n>\d+)\s*$",
@@ -97,8 +104,9 @@ _REGISTRY_EVENT_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "registry_rename": ("14", ("RenameKey",)),
 }
 _EXTRA_FIELDS = frozenset(SIGMA_EXTRA_FIELDS)
-# Windows channels ingest keeps under their own service name.
-_WINDOWS_SERVICES = {"security": "security", "sysmon": "sysmon", "powershell": "powershell"}
+# Windows services ingest keeps under their own name (see WINDOWS_CHANNEL_SERVICES).
+# Classic PowerShell is stored with the rest of PowerShell.
+_WINDOWS_SERVICES = {service: service for service in WINDOWS_CHANNEL_SERVICES.values()}
 _WINDOWS_SERVICES["powershell-classic"] = "powershell"
 # event.category values ingest writes, which Tracewright's own rules may name.
 _OWN_CATEGORIES = {

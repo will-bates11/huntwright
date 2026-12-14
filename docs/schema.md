@@ -46,7 +46,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | http.request.method | http_method | HTTP method |
 | http.response.status_code | http_status | HTTP status |
 | process.name | process_name | Process |
-| process.command_line | process_command_line | Command line, with secret-shaped values and passwords given as arguments redacted; see [export.md](export.md). |
+| process.command_line | process_command_line | Command line or PowerShell script block, up to 32,768 characters, with secret-shaped values and passwords given as arguments redacted; see [export.md](export.md). |
 | process.parent.name | parent_process_name | Parent process |
 | file.path | file_path | File or object path |
 | dns.question.name | dns_question | DNS question |
@@ -94,6 +94,9 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | windows | security | SecurityEvent, Elastic `system.security`, and Security channel events saved as XML |
 | windows | sysmon | Sysmon operational |
 | windows | powershell | PowerShell transcripts and operational logs |
+| windows | system, application, windefend | The System, Application and Windows Defender Operational channels, from XML, evtx, flat JSON, Splunk's text rendering, Elastic (`winlog.channel`) and Sentinel's Event table (`EventLog`) |
+| windows | taskscheduler, wmi, bits-client, firewall-as and the other names in [detections](detections.md#your-own-and-community-rules) | The Windows channel Sigma gives that service name |
+| windows | event | Any other Windows channel |
 | windows | process | Defender DeviceProcessEvents |
 | linux | auth | auth logs |
 | linux | auditd | auditd |

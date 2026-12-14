@@ -17,8 +17,8 @@ from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
 from tracewright.ingest.saas import saas_event
 from tracewright.jsonutil import dumps
-from tracewright.models import Event
-from tracewright.schema import SIGMA_EXTRA_FIELDS
+from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
+from tracewright.schema import SIGMA_EXTRA_FIELDS, windows_service
 from tracewright.timeutil import parse_time
 
 Kind = tuple[str, str, str, str]  # provider, product, service, category
@@ -234,9 +234,9 @@ def _from_elastic(record: dict[str, Any], path: Path) -> Event:
     rule = _text(_ecs(record, "kibana.alert.rule.name")) or _text(_ecs(record, "rule.name"))
     severity = _norm_severity(_text(_ecs(record, "event.severity")) or _text(_ecs(record, "kibana.alert.severity")))
     url = _text(_ecs(record, "url.original")) or _text(_ecs(record, "url.path")) or _text(_ecs(record, "url.full"))
-    command = _text(_ecs(record, "process.command_line"), 4000)
+    command = _text(_ecs(record, "process.command_line"), COMMAND_LINE_LIMIT)
     if service == "powershell" and not command:
-        command = _text(_ecs(record, "powershell.file.script_block_text"), 4000)
+        command = _text(_ecs(record, "powershell.file.script_block_text"), COMMAND_LINE_LIMIT)
     event = Event(
         event_time=parse_time(_ecs(record, "@timestamp")),
         event_kind=kind,
@@ -328,7 +328,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
             "Content",
             "scriptBlockText",
         ),
-        4000,
+        COMMAND_LINE_LIMIT,
     )
     outcome = _microsoft_outcome(view, category)
     method = _text(view.get("RequestMethod", "HttpMethod", "httpMethod_s", "csMethod", "csMethod_s", "verb"))
@@ -619,6 +619,9 @@ def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
         return ("defender", product, service, category)
     if key in _SENTINEL and hint in {"sentinel", "entra", "ual", "azure_activity"}:
         provider, product, service, category = _SENTINEL[key]
+        if service == "event":
+            # Sentinel's Event table holds every other Windows log, named in EventLog.
+            service = windows_service(view.get("EventLog", "Channel")) or service
         if hint == "entra":
             provider = "entra"
         elif hint == "ual":
@@ -641,14 +644,9 @@ def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
         return ("azure_activity", "azure", "activitylogs", "cloud")
     if "eventid" in keys and "channel" in keys:
         # Windows events saved as XML name their log in Channel.
-        channel = str(view.get("Channel") or "").lower()
-        if channel == "security":
-            return ("windows", "windows", "security", "host")
-        if "sysmon" in channel:
-            return ("windows", "windows", "sysmon", "process")
-        if "powershell" in channel:
-            return ("windows", "windows", "powershell", "process")
-        return ("windows", "windows", "event", "host")
+        service = windows_service(view.get("Channel")) or "event"
+        category = "process" if service in {"sysmon", "powershell"} else "host"
+        return ("windows", "windows", service, category)
     if "cip" in keys or "csuristem" in keys or "csuristem_s" in keys:
         return (hint if hint != "sentinel" else "sentinel", "web", "iis", "web")
     if "scriptblocktext" in keys or "payload" in keys:
@@ -705,6 +703,9 @@ def _elastic_kind(dataset: str, record: dict[str, Any]) -> tuple[str, str, str]:
     low = dataset.lower()
     if low.startswith("metrics") or ".metric" in low:
         return ("elastic", "metrics", "metric")
+    service = windows_service(_ecs(record, "winlog.channel"))
+    if service is not None:
+        return ("windows", service, "process" if service in {"sysmon", "powershell"} else "host")
     if "sysmon" in low:
         return ("windows", "sysmon", "process")
     if "powershell" in low:
@@ -1199,18 +1200,52 @@ def _extra_microsoft(view: _View) -> str:
         value = view.get(key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool):
             extra[key] = value if not isinstance(value, str) else value[:200]
-    if view.get("Channel"):
+    if view.get("Channel", "EventLog"):
         # Windows event log records: the fields community Sigma rules check.
+        named = _windows_named_fields(view)
         for key in SIGMA_EXTRA_FIELDS:
             if key in extra:
                 continue
             value = view.get(key)
+            if value is None:
+                value = named.get(key)
             if isinstance(value, (str, int, float)) and not isinstance(value, bool):
-                extra[key] = value if not isinstance(value, str) else value[:400]
+                extra[key] = value if not isinstance(value, str) else value[:EXTRA_VALUE_LIMIT]
     changed = _modified_property_names(view)
     if changed:
         extra["ModifiedProperties"] = changed
     return dumps(extra)
+
+
+def _windows_named_fields(view: _View) -> dict[str, object]:
+    """Sigma's names for Windows event fields that a record spells another way.
+
+    Provider_Name is the event's provider, which readers keep as Provider (and Sentinel's
+    Event table as Source). Defender and some other providers name their fields with
+    spaces ("New Value", "Feature Name"); Sigma rules drop the space or use an
+    underscore, so both forms are offered. Sentinel's Event table keeps the event's
+    fields only inside its EventData XML, so those are read from there last.
+    """
+    named: dict[str, object] = {}
+    provider = view.get("Provider_Name", "ProviderName", "Provider")
+    if provider is None and view.get("EventLog") and not view.get("Channel"):
+        provider = view.get("Source")
+    if provider is None:
+        provider = view.get("SourceName")
+    if provider is not None:
+        named["Provider_Name"] = provider
+    channel = view.get("Channel", "EventLog")
+    if channel is not None:
+        named["Channel"] = channel
+    for key, value in view.raw.items():
+        if isinstance(key, str) and " " in key:
+            named.setdefault(key.replace(" ", ""), value)
+            named.setdefault(key.replace(" ", "_"), value)
+    raw = view.raw.get("EventData")
+    if isinstance(raw, str) and "<Data" in raw and not view.raw.get("Channel"):
+        for match in _EVENTDATA_FIELD.finditer(raw[:8000]):
+            named.setdefault(match.group("name"), match.group("value"))
+    return named
 
 
 def _modified_property_names(view: _View) -> str:
@@ -1245,10 +1280,43 @@ def _extra_elastic(record: dict[str, Any]) -> str:
     channel = _ecs(record, "winlog.channel")
     if isinstance(channel, str):
         extra["winlog.channel"] = channel[:80]
+        extra.update(_elastic_windows_fields(record, channel))
     priority = _ecs(record, "falco.priority") or record.get("priority")
     if isinstance(priority, str):
         extra["priority"] = priority[:40]
     return dumps(extra)
+
+
+def _elastic_windows_fields(record: dict[str, Any], channel: str) -> dict[str, object]:
+    """The Sigma fields of a Windows event that Winlogbeat or Elastic Agent shipped.
+
+    The event's own fields sit under winlog.event_data (or winlog.user_data), its
+    provider in winlog.provider_name.
+    """
+    flat: dict[str, Any] = {"Channel": channel}
+    provider = _ecs(record, "winlog.provider_name")
+    if provider is not None:
+        flat["Provider_Name"] = provider
+    for part in ("winlog.event_data", "winlog.user_data"):
+        data = _ecs(record, part)
+        if isinstance(data, dict):
+            for key, value in list(data.items())[:200]:
+                if isinstance(key, str):
+                    flat.setdefault(key, value)
+    params = [flat[f"param{n}"] for n in range(1, 21) if isinstance(flat.get(f"param{n}"), str)]
+    if params and "Data" not in flat:
+        # Winlogbeat names the unnamed Data elements of classic providers param1, param2.
+        flat["Data"] = " ".join(params)
+    view = _View(flat)
+    named = _windows_named_fields(view)
+    fields: dict[str, object] = {}
+    for key in SIGMA_EXTRA_FIELDS:
+        value = view.get(key)
+        if value is None:
+            value = named.get(key)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            fields[key] = value if not isinstance(value, str) else value[:EXTRA_VALUE_LIMIT]
+    return fields
 
 
 def _ecs(record: dict[str, Any], dotted: str) -> Any:

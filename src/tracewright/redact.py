@@ -12,7 +12,9 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-_JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+# A token starts where a run of token characters starts. Without the lookbehind every
+# "eyJ" inside a long run would start a fresh scan to its end, which is quadratic.
+_JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 _BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _AWS_KEY = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
@@ -20,6 +22,12 @@ _SAS = re.compile(r"(?i)(?:\?|&|\b)(?:sig|signature)=([A-Za-z0-9%._~+/-]{16,})")
 _ASSIGN = re.compile(
     r"(?i)\b(password|passwd|pwd|client_secret|refresh_token|access_token|id_token|"
     r"session_token|secret|api_key|accountkey)\b(\s*[:=]\s*)([^\s\"',;&]{4,})"
+)
+# PowerShell commands that produce a credential, on the right of an assignment. Only these
+# names are skipped, so a password that merely looks like Verb-Noun is still masked.
+_CODE_VALUE = re.compile(
+    r"(?i)(?:convertto-securestring|convertfrom-securestring|read-host|get-credential|get-content|"
+    r"get-secret|get-storedcredential|get-azkeyvaultsecret|new-object|import-clixml)(?:$|[^a-z0-9-])"
 )
 _COOKIE = re.compile(r"(?i)\b(cookie|set-cookie)\b(\s*:\s*)(\S.{0,500})")
 _COOKIE_PAIR = re.compile(
@@ -105,6 +113,11 @@ def _secret_spans(value: str) -> list[tuple[int, int, str]]:
     for match in _SAS.finditer(value):
         add("sas", match.start(1), match.end(1))
     for match in _ASSIGN.finditer(value):
+        if _CODE_VALUE.match(match.group(3)):
+            # "$password = ConvertTo-SecureString ..." assigns the result of a command, not
+            # a secret. Masking the command name would hide it from detections; the
+            # literal it is given is caught by the command-line patterns.
+            continue
         add(match.group(1).lower(), match.start(3), match.end(3))
     for match in _COOKIE.finditer(value):
         add("cookie", match.start(3), match.end(3))
@@ -189,13 +202,20 @@ def redact_command_line(value: str) -> Redaction:
     return _render(value, found + spans)
 
 
+_NET_MAX_TOKENS = 16
+
+
 def _net_password(value: str, offset: int, verb: str) -> list[tuple[int, int, str]]:
     r"""The password in "net use [drive] \\host\share PASSWORD /user:NAME" or
     "net user NAME PASSWORD /add". A "*" asks for the password and is kept."""
     positional: list[tuple[int, int, str]] = []
     after_user = False
-    for match in _TOKEN.finditer(value, offset):
+    for count, match in enumerate(_TOKEN.finditer(value, offset)):
         token = match.group(0)
+        # The grammar needs at most three positionals and a few switches. Stopping there
+        # keeps a command that repeats "net use" thousands of times linear to scan.
+        if count >= _NET_MAX_TOKENS or len(positional) >= 3:
+            break
         if token in {"&", "&&", "|", "||", ";"}:
             break
         if token.startswith("/"):

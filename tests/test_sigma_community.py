@@ -20,7 +20,7 @@ import pytest
 from tracewright.detect.run import load_rule_dirs, packaged_rules_dir
 from tracewright.detect.sigma import RuleError, compile_rule, load_rules
 from tracewright.ingest.run import ingest_paths
-from tracewright.models import Event
+from tracewright.models import EXTRA_LIMIT, EXTRA_VALUE_LIMIT, Event
 from tracewright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 9, 0, 0)
@@ -367,7 +367,7 @@ def test_a_field_tracewright_does_not_keep_never_decides_a_match(case: CaseStore
     ("rule", "message"),
     [
         (
-            _rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"product": "windows", "service": "system"}),
+            _rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"product": "windows", "service": "example"}),
             "log source",
         ),
         (
@@ -423,11 +423,13 @@ def test_packaged_rules_use_only_fields_tracewright_keeps() -> None:
 
 
 def test_extra_fields_stay_valid_json_when_they_are_long() -> None:
-    event = Event(event_time=DAY, extra=json.dumps({f"Field{index}": "v" * 390 for index in range(30)}))
+    value = "v" * (EXTRA_VALUE_LIMIT - 10)
+    event = Event(event_time=DAY, extra=json.dumps({f"Field{index}": value for index in range(30)}))
     event.seal("x.json", 1)
     kept = json.loads(event.extra)
     assert 0 < len(kept) < 30
-    assert len(event.extra) <= 4000
+    assert all(item == value for item in kept.values())
+    assert len(event.extra) <= EXTRA_LIMIT
 
 
 def _cli(*args: str) -> dict[str, Any]:

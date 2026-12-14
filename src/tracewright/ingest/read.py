@@ -491,6 +491,7 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
         return
     record: dict[str, object] = {}
     data: list[str] = []
+    unnamed: list[str] = []
     for element in root.iter():
         name = _local(element.tag)
         if name == "Data" and len(record) < _MAX_EVENT_FIELDS:
@@ -499,15 +500,32 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
             if field and field not in record:
                 record[field] = value
                 data.append(f'<Data Name="{_escape(field)}">{_escape(value)}</Data>')
+            elif not field and value and len(unnamed) < _MAX_EVENT_FIELDS:
+                # Classic providers (most Application log sources) write their values
+                # as unnamed Data elements. Sigma rules read them together as Data.
+                unnamed.append(value)
+                data.append(f"<Data>{_escape(value)}</Data>")
+        elif name == "UserData":
+            # Some System events (a cleared log, for one) keep their fields in UserData.
+            for leaf in element.iter():
+                if leaf is element or len(leaf) or len(record) >= _MAX_EVENT_FIELDS:
+                    continue
+                field = _local(leaf.tag)
+                if field not in record and leaf.text and leaf.text.strip():
+                    record[field] = leaf.text.strip()[:_MAX_FIELD_CHARS]
         elif name == "Provider":
             record.setdefault("Provider", element.get("Name") or "")
         elif name == "TimeCreated":
-            record["TimeGenerated"] = element.get("SystemTime") or ""
+            record.setdefault("TimeGenerated", element.get("SystemTime") or "")
         elif name in {"EventID", "Computer", "Channel", "EventRecordID"}:
-            record[name] = (element.text or "").strip()
+            # System comes first. A later element of the same name (UserData of a
+            # cleared-log event has its own Channel) must not replace it.
+            record.setdefault(name, (element.text or "").strip())
     if "EventID" not in record:
         yield ReadError(number, "xml_no_event_id")
         return
+    if unnamed and "Data" not in record:
+        record["Data"] = " ".join(unnamed)[:_MAX_FIELD_CHARS]
     record["EventData"] = "<EventData>" + "".join(data) + "</EventData>"
     yield number, record
 

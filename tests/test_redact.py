@@ -1,4 +1,4 @@
-from tracewright.redact import redact_text, redact_url
+from tracewright.redact import redact_command_line, redact_text, redact_url
 
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
 
@@ -44,7 +44,6 @@ PW = "Synth" + "Value9x"
 
 
 def _masked(command: str) -> str:
-    from tracewright.redact import redact_command_line
 
     text = redact_command_line(command).text
     assert PW not in text, text
@@ -71,7 +70,6 @@ def test_net_use_and_net_user_passwords_are_masked() -> None:
 
 
 def test_command_lines_without_passwords_are_unchanged() -> None:
-    from tracewright.redact import redact_command_line
 
     for command in (
         "mkdir -p /tmp/build",
@@ -86,7 +84,6 @@ def test_command_lines_without_passwords_are_unchanged() -> None:
 
 
 def test_net_use_to_a_web_folder_keeps_the_address() -> None:
-    from tracewright.redact import redact_command_line
 
     for command in (
         "net use y: https://d.docs.live.net/abc /user:x",
@@ -100,7 +97,6 @@ def test_net_use_to_a_web_folder_keeps_the_address() -> None:
 
 
 def test_command_line_passwords_leave_no_fingerprint() -> None:
-    from tracewright.redact import redact_command_line
 
     # A fingerprint of a typed password could be guessed offline and would become the
     # event's token hash, so only secret-shaped tokens keep one.
@@ -108,3 +104,15 @@ def test_command_line_passwords_leave_no_fingerprint() -> None:
     jwt = "eyJ" + "a" * 12 + "." + "b" * 12 + "." + "c" * 12
     red = redact_command_line(f"curl -H 'Authorization: x {jwt}' -p {PW} https://example.com")
     assert len(red.fingerprints) == 1 and PW not in red.text and jwt not in red.text
+
+
+def test_assigning_a_credential_command_keeps_the_command_name() -> None:
+    literal = "Synth" + "Value9x"
+    red = redact_command_line(f'$password = ConvertTo-SecureString -String "{literal}" -AsPlainText -Force')
+    # The command stays visible to detections; the literal it is given is masked.
+    assert "ConvertTo-SecureString" in red.text
+    assert literal not in red.text
+    assert "Read-Host" in redact_text("pwd=Read-Host").text
+    # A password that only looks like a command is still masked.
+    for value in ("Get-Started", "Read-Hostile", "$" + literal):
+        assert value not in redact_text(f"password={value}").text

@@ -11,10 +11,15 @@ from datetime import UTC, datetime
 from tracewright.redact import clip, fingerprint, redact_command_line, redact_text, redact_url
 from tracewright.schema import COLUMN_NAMES
 
+# Windows accepts command lines up to 32767 characters, and PowerShell logs a script block
+# of about that size in one event. Detections search the whole stored value, so a shorter
+# limit would let padding push the telling part out of reach.
+COMMAND_LINE_LIMIT = 32768
+
 _LIMITS = {
     "message": 1200,
     "user_agent": 400,
-    "process_command_line": 2000,
+    "process_command_line": COMMAND_LINE_LIMIT,
     "url_path": 1500,
     "file_path": 500,
     "event_action": 300,
@@ -139,6 +144,11 @@ class Event:
 
 
 _COMMAND_FIELDS = {"process_command_line", "message"}
+# One value in extra, and the whole JSON. PowerShell's ContextInfo names the script about
+# 400 characters in, so a value keeps up to 1000. A record over the total loses whole
+# fields, never a cut value.
+EXTRA_VALUE_LIMIT = 1000
+EXTRA_LIMIT = 8000
 _COMMAND_KEY = re.compile(r"(?i)command|cmdline|cmd_line|script")
 
 
@@ -154,7 +164,7 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
         obj = json.loads(raw) if raw else {}
     except json.JSONDecodeError:
         red = redact_text(raw)
-        clipped = clip(red.text, 4000) or ""
+        clipped = clip(red.text, EXTRA_LIMIT) or ""
         return clipped, list(red.fingerprints)
     prints: list[str] = []
 
@@ -162,7 +172,7 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
         if isinstance(value, str):
             red = redact_command_line(value) if command else redact_text(value)
             prints.extend(red.fingerprints)
-            return clip(red.text, 400)
+            return clip(red.text, EXTRA_VALUE_LIMIT)
         if isinstance(value, list):
             return [walk(item, command) for item in value[:20]]
         if isinstance(value, dict):
@@ -177,10 +187,10 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
     if isinstance(cleaned, dict):
         # Drop whole fields rather than cut the text, so the column stays valid JSON that
         # rules can read fields from.
-        while len(encoded) > 4000 and cleaned:
+        while len(encoded) > EXTRA_LIMIT and cleaned:
             cleaned.popitem()
             encoded = json.dumps(cleaned, separators=(",", ":"), default=str)
-    return clip(encoded, 4000) or "{}", prints
+    return clip(encoded, EXTRA_LIMIT) or "{}", prints
 
 
 def _content_hash(event: Event) -> str:

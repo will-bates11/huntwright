@@ -185,7 +185,134 @@ SIGMA_EXTRA_FIELDS: tuple[str, ...] = (
     "Signature",
     "StartModule",
     "StartFunction",
+    # System, Application and Defender logs.
+    "Provider_Name",
+    "Channel",
+    "Data",
+    "ImagePath",
+    "ServiceType",
+    "StartType",
+    "AccountName",
+    "param1",
+    "param2",
+    "param3",
+    "Binary",
+    "HiveName",
+    "DeviceName",
+    "Origin",
+    "Caption",
+    "AppName",
+    "ExceptionCode",
+    "NewValue",
+    "OldValue",
+    "Value",
+    "Path",
+    "Feature_Name",
+    "SourceName",
+    "Reason",
+    # Other Windows logs Sigma names (BITS, Task Scheduler, firewall, AppX, WMI and more).
+    "RemoteName",
+    "LocalName",
+    "Configuration",
+    "ModifyingApplication",
+    "ModifyingUser",
+    "ApplicationPath",
+    "Action",
+    "Address",
+    "ProcessPath",
+    "processPath",
+    "PackageFullName",
+    "PackagePath",
+    "PackageSourceUri",
+    "HasFullTrust",
+    "ErrorCode",
+    "UserName",
+    "TaskName",
+    "FileNameBuffer",
+    "ProcessNameBuffer",
+    "ModuleName",
+    "AppID",
+    "AppVersion",
+    "CallingProcess",
+    "ImageName",
+    "Operation",
+    "PossibleCause",
+    "Query",
+    "TargetUserSid",
+    "SidList",
+    "RequestedPolicy",
+    "WorkstationName",
+    "TargetName",
+    "ServerName",
+    "ServerAddress",
+    "RemoteAddress",
+    "IsatapRouter",
+    "ThreatName",
 )
+
+# Windows event log channels, by the service name Sigma rules give them (logsource
+# product windows, service ...). Ingest stores a record from one of these channels under
+# that service, so community rules for it can run. Keys are lower case. A channel that is
+# not listed keeps the generic service "event". The names follow the channels Windows
+# writes; where SigmaHQ rules spell a channel two ways, both are listed.
+WINDOWS_CHANNEL_SERVICES: dict[str, str] = {
+    "security": "security",
+    "system": "system",
+    "application": "application",
+    "microsoft-windows-sysmon/operational": "sysmon",
+    "microsoft-windows-powershell/operational": "powershell",
+    "windows powershell": "powershell",
+    "microsoft-windows-windows defender/operational": "windefend",
+    "microsoft-windows-taskscheduler/operational": "taskscheduler",
+    "microsoft-windows-wmi-activity/operational": "wmi",
+    "microsoft-windows-bits-client/operational": "bits-client",
+    "microsoft-windows-windows firewall with advanced security/firewall": "firewall-as",
+    "microsoft-windows-appxdeploymentserver/operational": "appxdeployment-server",
+    "microsoft-windows-appxdeployment-server/operational": "appxdeployment-server",
+    "microsoft-windows-codeintegrity/operational": "codeintegrity-operational",
+    "microsoft-windows-dns-client/operational": "dns-client",
+    "microsoft-windows-dns client events/operational": "dns-client",
+    "microsoft-windows-ntlm/operational": "ntlm",
+    "msexchange management": "msexchange-management",
+    "microsoft-windows-applocker/exe and dll": "applocker",
+    "microsoft-windows-applocker/msi and script": "applocker",
+    "microsoft-windows-applocker/packaged app-deployment": "applocker",
+    "microsoft-windows-applocker/packaged app-execution": "applocker",
+    "dns server": "dns-server",
+    "microsoft-windows-security-mitigations/kernel mode": "security-mitigations",
+    "microsoft-windows-security-mitigations/user mode": "security-mitigations",
+    "microsoft-windows-smbclient/security": "smbclient-security",
+    "microsoft-windows-smbclient/connectivity": "smbclient-connectivity",
+    "microsoft-windows-terminalservices-localsessionmanager/operational": "terminalservices-localsessionmanager",
+    "openssh/operational": "openssh",
+    "microsoft-windows-printservice/admin": "printservice-admin",
+    "microsoft-windows-printservice/operational": "printservice-operational",
+    "microsoft-windows-driverframeworks-usermode/operational": "driver-framework",
+    "microsoft-windows-lsa/operational": "lsa-server",
+    "microsoft-windows-shell-core/operational": "shell-core",
+    "microsoft-windows-diagnosis-scripted/operational": "diagnosis-scripted",
+    "microsoft-iis-configuration/operational": "iis-configuration",
+}
+
+
+def windows_service(channel: object) -> str | None:
+    """The service a Windows channel is stored under, or None for a channel not listed.
+
+    Sysmon and PowerShell logs are also recognized by name alone, since collectors
+    sometimes shorten their channel names.
+    """
+    if not isinstance(channel, str):
+        return None
+    low = channel.strip().lower()
+    service = WINDOWS_CHANNEL_SERVICES.get(low)
+    if service is not None:
+        return service
+    if "sysmon" in low:
+        return "sysmon"
+    if "powershell" in low:
+        return "powershell"
+    return None
+
 
 KEYWORD_COLUMNS = (
     "message",

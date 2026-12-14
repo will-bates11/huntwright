@@ -268,12 +268,16 @@ def test_xml_events_are_read(tmp_path: Path) -> None:
 
 def test_xml_channel_picks_the_service() -> None:
     sysmon = {"EventID": "1", "Channel": "Microsoft-Windows-Sysmon/Operational", "TimeGenerated": _iso(DAY)}
-    other = {"EventID": "7036", "Channel": "System", "TimeGenerated": _iso(DAY)}
+    system = {"EventID": "7036", "Channel": "System", "TimeGenerated": _iso(DAY)}
+    # A channel Sigma has no service name for keeps the generic service.
+    other = {"EventID": "1", "Channel": "Microsoft-Windows-Example/Operational", "TimeGenerated": _iso(DAY)}
     first = normalize(sysmon, Path("events.xml"), 1)
-    second = normalize(other, Path("events.xml"), 2)
-    assert first is not None and second is not None
+    second = normalize(system, Path("events.xml"), 2)
+    third = normalize(other, Path("events.xml"), 3)
+    assert first is not None and second is not None and third is not None
     assert first.log_service == "sysmon"
-    assert second.log_service == "event"
+    assert second.log_service == "system"
+    assert third.log_service == "event"
 
 
 def test_record_cannot_name_its_own_table() -> None:
