@@ -16,7 +16,7 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 - Alerts that one identity triggers on 3 or more days fold into one low `Recurring` alert, except occurrences from a public address that identity used on no other day.
 - Correlation of alerts that share a user, host, address, session, or token into a timeline mapped to MITRE ATT&CK tactics and techniques. A user is matched across sources: `CONTOSO\alex` in Windows logs and `alex@contoso.com` in Entra ID join one chain when `contoso.com` is one of the organization's mail domains (domains at least 5 accounts sign in with, plus any listed in the tuning file). Machine accounts, built-in accounts, and other domains are never joined by name. Accounts whose names differ are joined through `identities` in the tuning file.
 - A tuning file (`detect --tuning`) for one environment: allow known activity by analytic and user, address range, or host, with a reason and an optional expiry date; change an analytic's severity; change the count thresholds of the volume analytics; and list account aliases. See [Tuning](#tuning).
-- CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`.
+- CLI: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, and `demo`, which builds a sample case from invented logs.
 - A loopback web UI with the chain timeline, an entity list and graph, the alert table, and a read-only hunt box.
 - JSON and Markdown reports, and an ATT&CK Navigator layer (`report --format navigator`) of the techniques the case's alerts map to, scored by highest severity. The layer holds technique ids, analytic ids, counts, and severities only. Every alert can also be exported one per line as an Elastic Common Schema 8.17 document (`report --format ecs`) or an OCSF 1.5 Detection Finding (`report --format ocsf`), for loading into a SIEM. See [docs/export.md](docs/export.md). Secret-shaped values are redacted before storage and again on export. The case file does not keep a reversible copy. Redaction markers show the type and original character span, not the value. See [ADR 0005](docs/adr/0005-security-model.md).
 - An evaluation scorer for a documented label file. It runs without labels and scores when labels are supplied.
@@ -24,7 +24,6 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 ## Planned
 
 - Sigma aggregations and correlation rules. `timeframe` with `count()` is implemented. Other aggregations, and the `fieldref` and `expand` modifiers, are not.
-- OCSF export alongside the ECS-aligned store.
 - Conditional Access policies and resource-graph documents as inventory. Records that are not principals, roles, or applications are counted and not stored.
 - A published adapter for the AIR-DS-2026-001 v1.2.0 label layout once that file schema exists.
 
@@ -59,15 +58,31 @@ It is not tied to one tenant or one sample dataset. Point it at your own exports
 
 Python 3.12 or newer.
 
+Tracewright is not published on PyPI. Install it from a clone:
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install .            # to use it
+pip install -e ".[dev]"  # to work on it
 ```
 
-Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `dev` extra includes. Outside a development install, use `pip install -e ".[evtx]"`. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped.
+To install it on another machine, build a wheel with `pip install build` and `python -m build`, then copy `dist/tracewright-*.whl` there and `pip install` that file. The wheel carries the shipped rules and the web UI.
+
+Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `dev` extra includes. Otherwise use `pip install ".[evtx]"`. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped.
 
 ## Quick start
+
+To try it without logs of your own:
+
+```bash
+tracewright demo
+tracewright serve --case demo
+```
+
+`demo` writes four days of invented logs into `cases/demo/demo-logs`, ingests them into a case named `demo`, and runs the shipped detections. The logs hold routine sign-ins, a deploy pipeline and a coding agent run by its owner, plus three intrusions: a password spray against Entra ID that ends in a Global Administrator grant, a Word document that starts encoded PowerShell which then reads LSASS memory, and a leaked cloud key worked in agent-like turns from a new network. It raises 10 alerts and none on the routine activity. Every name, address and key is invented, from `example.com` and the documentation address ranges. It refuses to run over an existing case; `--case NAME` picks another name.
+
+With your own exports:
 
 ```bash
 tracewright ingest --case lab --input ./exports

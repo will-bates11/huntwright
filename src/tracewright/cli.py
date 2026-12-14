@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import shlex
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from tracewright import __version__
+from tracewright.demo import run_demo
 from tracewright.detect.run import packaged_rules_dir, run_detections
 from tracewright.evaluate import score_case
 from tracewright.export import iter_ecs, iter_ocsf, write_ndjson
@@ -106,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--labels", default="")
     evaluate.add_argument("--output", default="")
 
+    demo = sub.add_parser(
+        "demo", parents=[pre], allow_abbrev=False, help="build a sample case from invented logs and run detections"
+    )
+    demo.add_argument("--case", default="demo")
+
     args = parser.parse_args(remaining)
     args.case_dir = pre_args.case_dir
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -122,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
             return _serve(args)
         if args.command == "eval":
             return _eval(args)
+        if args.command == "demo":
+            return _demo(args)
     except (HuntError, PathRefusal, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -149,6 +159,23 @@ def _ingest(args: argparse.Namespace) -> int:
     with _open(args, create=True) as store:
         report = ingest_paths(store, inputs, text_zone=zone, workers=args.workers)
     print(report.to_json())
+    return 0
+
+
+def _demo(args: argparse.Namespace) -> int:
+    result = run_demo(Path(args.case_dir), args.case)
+    print(f"Wrote invented logs to {result.logs_dir}")
+    print(f"Stored {result.ingest.stored} events in {result.case_path}")
+    print(f"Raised {len(result.alerts)} alerts:")
+    for alert in sorted(result.alerts, key=lambda item: (item.event_time or datetime.min, item.analytic_id)):
+        when = f"{alert.event_time:%Y-%m-%d %H:%M}" if alert.event_time else "time unknown    "
+        print(f"  {when}  {alert.severity:<8}  {alert.title}")
+    where = "" if args.case_dir == "cases" else f" --case-dir {shlex.quote(args.case_dir)}"
+    case = shlex.quote(args.case)
+    print("Next:")
+    print(f"  tracewright report --case {case}{where} --output report.md")
+    print(f"  tracewright serve --case {case}{where}")
+    print(f"  tracewright report --case {case}{where} --format ocsf --output alerts.ocsf.ndjson")
     return 0
 
 
