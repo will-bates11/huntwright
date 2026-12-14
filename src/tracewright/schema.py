@@ -125,6 +125,7 @@ SIGMA_FIELD_MAP: dict[str, str] = {
     "TargetImage": "target_resource",
     "TargetObject": "target_resource",
     "TargetFilename": "file_path",
+    "FileName": "file_path",
     "ImageLoaded": "file_path",
     "EventID": "event_code",
     "Computer": "host_name",
@@ -369,6 +370,7 @@ WINDOWS_CHANNEL_SERVICES: dict[str, str] = {
     "microsoft-windows-shell-core/operational": "shell-core",
     "microsoft-windows-diagnosis-scripted/operational": "diagnosis-scripted",
     "microsoft-iis-configuration/operational": "iis-configuration",
+    "microsoft-windows-kernel-file/analytic": "kernel-file",
 }
 
 

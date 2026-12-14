@@ -283,8 +283,32 @@ def _from_elastic(record: dict[str, Any], path: Path) -> Event:
     )
     if event.http_status and event.event_category == "web" and event.event_outcome == "unknown":
         event.event_outcome = "success" if event.http_status < 400 else "failure"
+    _elastic_file_access(event, record)
     _apply_vendor_shapes(event, record)
     return event
+
+
+def _elastic_file_access(event: Event, record: dict[str, Any]) -> None:
+    """Give a shipped file access event the file and the full program path.
+
+    Sigma's file access rules leave out programs by folder (C:\\Program Files\\...),
+    which process.name alone, without its folder, can never match. Shippers do not
+    always copy the file into file.path, so the event's own field fills it.
+    """
+    kernel = event.log_service == "kernel-file"
+    if event.log_product != "windows" or not (
+        kernel or (event.log_service == "security" and event.event_code == "4663")
+    ):
+        return
+    data = _ecs(record, "winlog.event_data")
+    data = data if isinstance(data, dict) else {}
+    if kernel:
+        event.event_category = "file"
+    if not event.file_path:
+        event.file_path = _text(data.get("FileName" if kernel else "ObjectName"), 500)
+    program = _text(_ecs(record, "process.executable")) or _text(data.get("ProcessName") or data.get("Image"))
+    if program:
+        event.process_name = program
 
 
 def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
@@ -442,6 +466,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
             event.user_name = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
     _windows_security(event, view)
     _sysmon(event, view)
+    _kernel_file(event, view)
     _activity_operation(event, view)
     return event
 
@@ -555,6 +580,20 @@ def _sysmon(event: Event, view: _View) -> None:
     elif code in {"6", "7"}:
         # The driver or module that was loaded, which is what image load checks name.
         event.file_path = _text(view.get("ImageLoaded"), 500) or event.file_path
+
+
+def _kernel_file(event: Event, view: _View) -> None:
+    """Put the file a Kernel-File ETW event names in file_path, not process_name.
+
+    These events call the file FileName, which Defender uses for the process image, so
+    the shared mapping would read the file as the program. The provider names no
+    program; a collector that adds one writes Image or ProcessName.
+    """
+    if windows_service(view.get("Channel")) != "kernel-file":
+        return
+    event.event_category = "file"
+    event.file_path = _text(view.get("FileName"), 500) or event.file_path
+    event.process_name = _text(view.get("Image", "ProcessName"))
 
 
 def _activity_operation(event: Event, view: _View) -> None:

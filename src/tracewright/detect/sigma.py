@@ -122,6 +122,16 @@ _WINDOWS_CATEGORIES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "ps_module": (("powershell", ("4103",)),),
     "ps_classic_start": (("powershell", ("400",)),),
 }
+# Sigma's file_access category is written for the Microsoft-Windows-Kernel-File ETW
+# provider: 10 (NameCreate), 12 (Create, which is also an open) and 30 (CreateNewFile)
+# are the events that name the file. A Security 4663 on an object of type File records
+# the same thing where a SACL audits the folder, with the path in ObjectName and the
+# program in ProcessName, which ingest keeps in the same columns.
+_FILE_ACCESS_SQL = (
+    "((lower(log_service) = 'kernel-file' AND event_code IN ('10', '12', '30')) "
+    "OR (lower(log_service) = 'security' AND event_code = '4663' "
+    "AND json_extract_string(extra, '$.ObjectType') = 'File'))"
+)
 # Sysmon registry events tell a new key, a delete and a rename apart only by EventType.
 _REGISTRY_EVENT_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
     "registry_add": ("12", ("CreateKey",)),
@@ -761,6 +771,10 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
                 sources.append(f"(lower(log_service) = ? AND event_code IN ({marks}))")
                 params.extend([channel, *codes])
             clauses.append("(" + " OR ".join(sources) + ")")
+        elif category == "file_access":
+            if product not in {"", "windows"}:
+                raise RuleError(f"{title}: unsupported log source {product}/{category}")
+            clauses.append(_FILE_ACCESS_SQL)
         elif category in _REGISTRY_EVENT_TYPES:
             if product not in {"", "windows"}:
                 raise RuleError(f"{title}: unsupported log source {product}/{category}")
