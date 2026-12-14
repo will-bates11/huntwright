@@ -46,7 +46,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | http.request.method | http_method | HTTP method |
 | http.response.status_code | http_status | HTTP status |
 | process.name | process_name | Process |
-| process.command_line | process_command_line | Command line, with secret-shaped values redacted. Passwords given as arguments are kept as logged and masked only in evidence lines; see [export.md](export.md). |
+| process.command_line | process_command_line | Command line, with secret-shaped values and passwords given as arguments redacted; see [export.md](export.md). |
 | process.parent.name | parent_process_name | Parent process |
 | file.path | file_path | File or object path |
 | dns.question.name | dns_question | DNS question |

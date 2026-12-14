@@ -8,8 +8,9 @@ token the alert names. Those are shown as ``window`` so nobody reads them as the
 events a rule matched.
 
 Values are redacted at ingest. They are redacted again here, because these lines leave
-the case in reports and exports. Command lines also get password arguments masked
-(``-p X``, ``net use ... X /user:``), which ingest keeps so rules can still match them.
+the case in reports and exports. Command lines get password arguments (``-p X``,
+``net use ... X /user:``) masked again, which also covers cases built before ingest
+masked them.
 """
 
 from __future__ import annotations

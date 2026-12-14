@@ -59,6 +59,7 @@ def test_net_use_and_net_user_passwords_are_masked() -> None:
     assert kept.startswith("net use Z: \\\\fs01.example.com\\share [REDACTED:password@")
     assert kept.endswith("/user:CORP\\alex")
     _masked(f"net use \\\\fs01\\c$ /user:CORP\\alex {PW}")
+    _masked(f'"C:\\Windows\\system32\\net.exe" use y: https://d.example.com/dav /user:alex@example.com {PW}')
     added = _masked(f"cmd /c net user helper {PW} /add & whoami")
     assert "net user helper [REDACTED:password@" in added and added.endswith("/add & whoami")
 
@@ -76,3 +77,17 @@ def test_command_lines_without_passwords_are_unchanged() -> None:
         "powershell.exe -NoProfile -File C:\\Scripts\\inventory.ps1",
     ):
         assert redact_command_line(command).text == command
+
+
+def test_net_use_to_a_web_folder_keeps_the_address() -> None:
+    from tracewright.redact import redact_command_line
+
+    for command in (
+        "net use y: https://d.docs.live.net/abc /user:x",
+        "net use z: \\\\files01\\share",
+        "net use z: /delete",
+    ):
+        assert redact_command_line(command).text == command
+    assert _masked(f"net use https://dav.example.com/files {PW} /user:alex").startswith(
+        "net use https://dav.example.com/files [REDACTED:password@"
+    )

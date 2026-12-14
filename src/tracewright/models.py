@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from tracewright.redact import clip, fingerprint, redact_text, redact_url
+from tracewright.redact import clip, fingerprint, redact_command_line, redact_text, redact_url
 from tracewright.schema import COLUMN_NAMES
 
 _LIMITS = {
@@ -109,7 +110,9 @@ class Event:
             current = getattr(self, name)
             if not isinstance(current, str) or not current:
                 continue
-            red = redact_text(current)
+            # Messages often repeat the command line, so both get the command-line patterns
+            # that catch passwords given as arguments.
+            red = redact_command_line(current) if name in _COMMAND_FIELDS else redact_text(current)
             setattr(self, name, red.text)
             prints.extend(red.fingerprints)
         self.extra, extra_prints = _redact_extra(self.extra)
@@ -135,6 +138,10 @@ class Event:
         return tuple(values)
 
 
+_COMMAND_FIELDS = {"process_command_line", "message"}
+_COMMAND_KEY = re.compile(r"(?i)command|cmdline|cmd_line|script")
+
+
 def _redact_url_field(value: str | None) -> tuple[str | None, list[str]]:
     if not value:
         return value, []
@@ -151,15 +158,18 @@ def _redact_extra(raw: str) -> tuple[str, list[str]]:
         return clipped, list(red.fingerprints)
     prints: list[str] = []
 
-    def walk(value: object) -> object:
+    def walk(value: object, command: bool = False) -> object:
         if isinstance(value, str):
-            red = redact_text(value)
+            red = redact_command_line(value) if command else redact_text(value)
             prints.extend(red.fingerprints)
             return clip(red.text, 400)
         if isinstance(value, list):
-            return [walk(item) for item in value[:20]]
+            return [walk(item, command) for item in value[:20]]
         if isinstance(value, dict):
-            return {str(key)[:80]: walk(item) for key, item in list(value.items())[:40]}
+            return {
+                str(key)[:80]: walk(item, command or bool(_COMMAND_KEY.search(str(key))))
+                for key, item in list(value.items())[:40]
+            }
         return value
 
     cleaned = walk(obj)

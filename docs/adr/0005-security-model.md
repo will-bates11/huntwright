@@ -24,7 +24,7 @@ Exports contain passwords, tokens, cookies, and session material. An investigati
 
 ## Consequences
 
-An analyst cannot recover a token from Tracewright after ingest. Correlation of the same secret still works through the fingerprint. Unusual secret formats can pass through. Pattern redaction can also mask a harmless string. Passwords given as command arguments (`psexec -p`, `net use ... PASSWORD`) are one such format: the storage patterns do not catch them, so they are stored as logged. Report and export evidence lines mask them with a separate command-line pattern.
+An analyst cannot recover a token from Tracewright after ingest. Correlation of the same secret still works through the fingerprint. Unusual secret formats can pass through. Pattern redaction can also mask a harmless string. Passwords given as command arguments (`psexec -p`, `net use ... PASSWORD`) are caught by a separate command-line pattern, applied to command lines, messages, and raw fields whose names mention a command or script. A password passed another way, such as a positional argument to an unknown tool, is stored as logged.
 
 ## Confirmation
 

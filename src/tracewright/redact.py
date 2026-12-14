@@ -61,34 +61,33 @@ def redact_text(value: str) -> Redaction:
     """Replace secret-shaped substrings. Offsets refer to the input string."""
     if not value:
         return Redaction(value, ())
-    # Skip the scanner when nothing secret-shaped is present. This matters on large exports.
-    lowered = value.lower()
-    if not any(
-        token in value or token in lowered
-        for token in (
-            "eyJ",
-            "bearer",
-            "password",
-            "passwd",
-            "secret",
-            "cookie",
-            "sig=",
-            "signature=",
-            "AKIA",
-            "BEGIN ",
-            "token",
-            "api_key",
-            "accountkey",
-            "ESTSAUTH",
-        )
-    ):
-        return Redaction(value, ())
-
     return _render(value, _secret_spans(value))
+
+
+_SECRET_HINTS = (
+    "eyJ",
+    "bearer",
+    "password",
+    "passwd",
+    "secret",
+    "cookie",
+    "sig=",
+    "signature=",
+    "AKIA",
+    "BEGIN ",
+    "token",
+    "api_key",
+    "accountkey",
+    "ESTSAUTH",
+)
 
 
 def _secret_spans(value: str) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
+    # Skip the scanner when nothing secret-shaped is present. This matters on large exports.
+    lowered = value.lower()
+    if not any(token in value or token in lowered for token in _SECRET_HINTS):
+        return spans
 
     def add(kind: str, start: int, end: int) -> None:
         if end > start:
@@ -151,7 +150,7 @@ _NOT_A_PASSWORD = re.compile(r"""^["']?(?:\d+|[/\\.~$%-].*)["']?$""")
 _CMD_SECURE_STRING = re.compile(r"""(?i)\bConvertTo-SecureString\s+(?:-String\s+)?("[^"]*"|'[^']*'|[^\s"'|;]+)""")
 # MySQL clients take the password glued to the flag: mysql -u root -pSECRET.
 _CMD_MYSQL = re.compile(r"(?i)\bmysql(?:dump|admin)?(?:\.exe)?\b[^|&;]*?\s-p([^\s\"']+)")
-_CMD_NET = re.compile(r"(?i)\bnet1?(?:\.exe)?\s+(use|user)\b")
+_CMD_NET = re.compile(r"""(?i)\bnet1?(?:\.exe)?["']?\s+(use|user)\b""")
 _TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
 _DRIVE = re.compile(r"^(?:[A-Za-z]:|\*)$")
 
@@ -162,16 +161,22 @@ def redact_command_line(value: str) -> Redaction:
     if not value:
         return Redaction(value, ())
     spans = _secret_spans(value)
-    for match in _CMD_FLAG.finditer(value):
-        if match.group(1).lower() == "p" and _NOT_A_PASSWORD.match(match.group(2)):
-            continue
-        spans.append((match.start(2), match.end(2), "password"))
-    for match in _CMD_SECURE_STRING.finditer(value):
-        spans.append((match.start(1), match.end(1), "password"))
-    for match in _CMD_MYSQL.finditer(value):
-        spans.append((match.start(1), match.end(1), "password"))
-    for match in _CMD_NET.finditer(value):
-        spans.extend(_net_password(value, match.end(), match.group(1).lower()))
+    lowered = value.lower()
+    # Each pattern needs one of these substrings; checking first keeps ingest fast.
+    if "-" in value or "/" in value:
+        for match in _CMD_FLAG.finditer(value):
+            if match.group(1).lower() == "p" and _NOT_A_PASSWORD.match(match.group(2)):
+                continue
+            spans.append((match.start(2), match.end(2), "password"))
+        if "mysql" in lowered:
+            for match in _CMD_MYSQL.finditer(value):
+                spans.append((match.start(1), match.end(1), "password"))
+    if "securestring" in lowered:
+        for match in _CMD_SECURE_STRING.finditer(value):
+            spans.append((match.start(1), match.end(1), "password"))
+    if "net" in lowered:
+        for match in _CMD_NET.finditer(value):
+            spans.extend(_net_password(value, match.end(), match.group(1).lower()))
     return _render(value, spans)
 
 
@@ -196,13 +201,12 @@ def _net_password(value: str, offset: int, verb: str) -> list[tuple[int, int, st
         if len(positional) >= 2 and positional[1][2] != "*":
             return [(positional[1][0], positional[1][1], "password")]
         return []
-    for start, end, token in positional:
-        bare = token.strip("\"'")
-        if _DRIVE.match(bare) or bare.startswith("\\\\"):
-            continue
-        if bare == "*" or not bare:
-            return []
-        return [(start, end, "password")]
+    # net use [drive | *] [resource [password | *]]: the resource can be a UNC path or a
+    # WebDAV URL, so the password is whatever positional follows it.
+    if positional and _DRIVE.match(positional[0][2].strip("\"'")):
+        positional = positional[1:]
+    if len(positional) >= 2 and positional[1][2].strip("\"'") not in {"", "*"}:
+        return [(positional[1][0], positional[1][1], "password")]
     return []
 
 

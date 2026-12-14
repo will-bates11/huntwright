@@ -415,3 +415,28 @@ def test_powershell_script_checks_and_their_look_alikes(tmp_path: Path) -> None:
         assert len(hits) == 1, analytic
         # Only the attack script is evidence; its look-alike stays quiet.
         assert hits[0].evidence_count == 1, analytic
+
+
+def test_command_line_passwords_are_not_stored_and_still_flag(tmp_path: Path) -> None:
+    # Invented values, split so no full password sits in the source.
+    first, second = "Synth" + "Pw1x", "Synth" + "Pw2y"
+    psexec = "C:\\Tools\\PsExec64.exe"
+    net = "C:\\Windows\\System32\\net.exe"
+    rows = [
+        _start(DAY, psexec, f"PsExec64.exe \\\\FS02 -u CORP\\svc_backup -p {first} cmd"),
+        _start(DAY, net, f"net user toby {second} /add"),
+        _start(DAY, net, f"net use z: \\\\files01\\share {first} /user:CORP\\alee"),
+    ]
+    found = _ids(_detect(tmp_path, rows))
+    assert {"TW-LATERAL-001", "sigma:tw-account-created"} <= found
+    store = CaseStore(tmp_path / "case.duckdb")
+    try:
+        stored = store.execute("SELECT * FROM events").fetchall()
+    finally:
+        store.close()
+    text = json.dumps([[str(value) for value in row] for row in stored])
+    assert first not in text and second not in text
+    assert "[REDACTED:password@" in text
+    # The lateral check still sees that a password was written in the masked command.
+    _, _, password = remote_command("PsExec64.exe \\\\FS02 -u CORP\\svc_backup -p [REDACTED:password@40-48] cmd")
+    assert password
