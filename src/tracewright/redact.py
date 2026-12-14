@@ -219,6 +219,19 @@ _TARGET_CREDENTIAL = re.compile(
     r"""(?<![^\s"'=])(?!(?:mailto|sips?|tel|xmpp|im|pres):)(?:[\w.-]{1,256}/)?[\w.-][\w.$-]{0,255}:(?![/\\$%])"""
     r"""([^\s@'"]{1,256})['"]?@(?!sha\d{1,3}:)(?=[\w\[])"""
 )
+# redis-cli and its forks take the password as "-a PASSWORD" ("-a" means "all" in many
+# other tools, so the command is named first), or run AUTH as the command itself:
+# "AUTH PASSWORD", "AUTH USER PASSWORD" or "HELLO 3 AUTH USER PASSWORD".
+_CMD_REDIS = re.compile(r"""(?i)(?:^|(?<=[\s"'/\\&|;(]))(?:redis|valkey|keydb)-cli(?:\.exe)?["']?(?=\s)""")
+_REDIS_MAX_TOKENS = 64
+# A password handed to a command in an environment variable: PGPASSWORD=X psql,
+# MYSQL_PWD=X mysql, SSHPASS=X sshpass -e, REDISCLI_AUTH=X redis-cli, and the same set with
+# export or PowerShell's $env:. A value that names another variable ($PW) is kept.
+# PWD and OLDPWD are the shell's working directories, and BYPASS or COMPASS only end in PASS.
+_ENV_SECRET = re.compile(
+    r"""(?:^|(?<=[\s"';&|(:]))(?!(?:OLD)?PWD=|[A-Z0-9_]*(?:BYPASS|COMPASS)=)(?:[A-Z][A-Z0-9_]{0,62})?(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|REDISCLI_AUTH)="""
+    r"""(\"[^"]*"|"[^"]*"|'[^']*'|[^\s"';&|$][^\s"';&|]*)"""
+)
 _TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
 _DRIVE = re.compile(r"^(?:[A-Za-z]:|\*)$")
 
@@ -284,6 +297,14 @@ def _command_line_spans(value: str) -> list[tuple[int, int, str]]:
     if "-u" in lowered:
         for match in _CMD_SAMBA.finditer(value):
             spans.extend(_user_flag_passwords(value, match.end(), _SAMBA_USER_FLAGS, "%"))
+    if "-cli" in lowered:
+        for match in _CMD_REDIS.finditer(value):
+            spans.extend(_redis_passwords(value, match.end()))
+    if "=" in value:
+        for match in _ENV_SECRET.finditer(value):
+            start, end = _unquoted(value, match.start(1), match.end(1))
+            if end > start:
+                spans.append((start, end, "password"))
     if "@" in value and ":" in value:
         for match in _TARGET_CREDENTIAL.finditer(value):
             spans.append((match.start(1), match.end(1), "password"))
@@ -317,6 +338,57 @@ def _user_flag_passwords(value: str, offset: int, flags: tuple[str, ...], separa
                 spans.extend(_after_separator(value, start + len(flag), match.end(), separator))
                 break
     return spans
+
+
+def _unquoted(value: str, start: int, end: int) -> tuple[int, int]:
+    """The span of a token without its surrounding quotes."""
+    text = value[start:end]
+    if text.startswith(('\\"', "\\'")) and len(text) >= 4:
+        return start + 2, end - 2 if text.endswith(("\\" + text[1], text[1])) else end
+    if text[:1] in {'"', "'"} and len(text) >= 2 and text.endswith(text[0]):
+        return start + 1, end - 1
+    return start, end
+
+
+def _redis_passwords(value: str, offset: int) -> list[tuple[int, int, str]]:
+    """The password of one redis-cli command: the value of "-a", and the password that
+    an AUTH command carries. The user name before it is kept."""
+    tokens: list[tuple[int, int]] = []
+    for count, match in enumerate(_TOKEN.finditer(value, offset)):
+        if count >= _REDIS_MAX_TOKENS or match.group(0) in _SEPARATORS:
+            break
+        tokens.append((match.start(), match.end()))
+    spans: list[tuple[int, int, str]] = []
+    words = [value[start:end] for start, end in tokens]
+    for index, word in enumerate(words):
+        target: int | None = None
+        if word == "-a" and index + 1 < len(words):
+            target = index + 1
+        elif word.upper() == "AUTH" and index + 1 < len(words):
+            hello = index >= 2 and words[index - 2].upper() == "HELLO" and _redis_command_at(words, index - 2)
+            if not hello and not _redis_command_at(words, index):
+                # A key or value named "auth" ("GET auth"), not the AUTH command.
+                continue
+            after = words[index + 1 :]
+            # AUTH takes one password, or a user and its password; HELLO's AUTH always
+            # takes both, and more of HELLO's options can follow.
+            if hello or len(after) >= 2:
+                target = index + 2 if index + 2 < len(words) else None
+            else:
+                target = index + 1
+        if target is not None:
+            start, end = _unquoted(value, *tokens[target])
+            if end > start:
+                spans.append((start, end, "password"))
+    return spans
+
+
+def _redis_command_at(words: list[str], index: int) -> bool:
+    """Whether the word at index is where redis-cli's command starts: first, or right
+    after an option or an option's value."""
+    if index == 0 or words[index - 1].startswith("-"):
+        return True
+    return index >= 2 and words[index - 2].startswith("-")
 
 
 def _after_separator(value: str, start: int, end: int, separator: str) -> list[tuple[int, int, str]]:

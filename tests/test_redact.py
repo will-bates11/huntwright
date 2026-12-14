@@ -221,3 +221,67 @@ def test_user_and_password_in_separate_arguments() -> None:
     assert args[2].startswith("svc:[REDACTED:password@") and secret not in args[2]
     assert args[3] == "https://api.corp.example/x"
     assert prints == ()
+
+
+def test_redis_cli_passwords_are_masked() -> None:
+    secret = "Synth" + "Value9x"
+    cases = {
+        f"redis-cli -h 192.0.2.5 -a {secret} ping": ("redis-cli -h 192.0.2.5 -a ", " ping"),
+        f"redis-cli -a '{secret}' --no-auth-warning info": ("redis-cli -a '", "' --no-auth-warning info"),
+        f"valkey-cli -a {secret}": ("valkey-cli -a ", ""),
+        f"/usr/bin/redis-cli -h db AUTH {secret}": ("/usr/bin/redis-cli -h db AUTH ", ""),
+        f"redis-cli auth app {secret}": ("redis-cli auth app ", ""),
+        f"redis-cli -p 6380 HELLO 3 AUTH app {secret} SETNAME probe": (
+            "redis-cli -p 6380 HELLO 3 AUTH app ",
+            " SETNAME probe",
+        ),
+    }
+    for command, (before, after) in cases.items():
+        text = redact_command_line(command).text
+        assert secret not in text, command
+        assert text.startswith(before + "[REDACTED:password@") and text.endswith(after), text
+
+
+def test_redis_cli_keys_and_other_tools_flags_are_kept() -> None:
+    for command in (
+        "redis-cli GET auth",
+        "redis-cli -h db -n 2 SET auth token1",
+        "redis-cli -h auth-cache.corp.example ping",
+        "redis-cli -a",
+        "ls -a /tmp",
+        "tar -a -cf backup.tar.gz /srv",
+    ):
+        assert redact_command_line(command).text == command
+
+
+def test_password_environment_variables_are_masked() -> None:
+    secret = "Synth" + "Value9x"
+    for command in (
+        f"PGPASSWORD={secret} psql -h db.corp.example",
+        f"export MYSQL_PWD={secret}; mysql -u app",
+        f"env SSHPASS={secret} sshpass -e ssh admin@192.0.2.8",
+        f"REDISCLI_AUTH={secret} redis-cli ping",
+        f'$env:PGPASSWORD="{secret}"; psql',
+    ):
+        text = redact_command_line(command).text
+        assert secret not in text, command
+        assert "=[REDACTED:password@" in text or '="[REDACTED:password@' in text
+
+
+def test_environment_variables_that_hold_no_password_are_kept() -> None:
+    for command in (
+        "PGPASSWORD=$DB_PW psql",
+        "PATH=/usr/local/bin:$PATH make",
+        "TOKEN_FILE=/run/secrets/app ./start.sh",
+        "git log --author=pat",
+        "PWD=/home/pat OLDPWD=/tmp ls",
+        "BYPASS=1 make",
+    ):
+        assert redact_command_line(command).text == command
+
+
+def test_redis_cli_password_in_separate_arguments() -> None:
+    secret = "Synth" + "Value9x"
+    args, _ = redact_arguments(["redis-cli", "-a", secret, "ping"])
+    assert args[:2] == ["redis-cli", "-a"]
+    assert args[2].startswith("[REDACTED:password@") and args[3] == "ping"
