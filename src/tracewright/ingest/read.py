@@ -530,6 +530,19 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
     yield number, record
 
 
+def parse_event_xml(raw: bytes) -> dict[str, object] | None:
+    """The fields of one event XML element, or None when it cannot be read.
+
+    For event XML that arrives inside another record, such as Sysmon for Linux events
+    forwarded through syslog. The same limits apply as for an XML export.
+    """
+    for item in _parse_event_xml(1, raw):
+        if isinstance(item, ReadError):
+            return None
+        return item[1]
+    return None
+
+
 def _escape(value: str) -> str:
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 

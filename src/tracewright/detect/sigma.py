@@ -130,6 +130,13 @@ _WINDOWS_CATEGORIES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "ps_classic_start": (("powershell", ("400",)),),
     "ps_classic_provider_start": (("powershell", ("600",)),),
 }
+# Linux rules of these categories are written for Sysmon for Linux, which keeps the
+# Windows Sysmon event IDs for the events it has.
+_LINUX_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "process_creation": ("1",),
+    "network_connection": ("3",),
+    "file_event": ("11",),
+}
 # Sigma's file_access category is written for the Microsoft-Windows-Kernel-File ETW
 # provider: 10 (NameCreate), 12 (Create, which is also an open) and 30 (CreateNewFile)
 # are the events that name the file. A Security 4663 on an object of type File records
@@ -797,7 +804,12 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
         clauses.append("lower(log_service) = ?")
         params.append(service)
     if category:
-        if category in _WINDOWS_CATEGORIES:
+        if product == "linux" and category in _LINUX_CATEGORIES:
+            codes = _LINUX_CATEGORIES[category]
+            marks = ", ".join("?" for _ in codes)
+            clauses.append(f"(lower(log_service) = 'sysmon' AND event_code IN ({marks}))")
+            params.extend(codes)
+        elif category in _WINDOWS_CATEGORIES:
             if product not in {"", "windows"}:
                 raise RuleError(f"{title}: unsupported log source {product}/{category}")
             sources: list[str] = []

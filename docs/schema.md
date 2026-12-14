@@ -100,6 +100,7 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | windows | process | Defender DeviceProcessEvents |
 | linux | auth | auth logs |
 | linux | auditd | auditd |
+| linux | sysmon | Sysmon for Linux |
 | linux | syslog | Syslog |
 | k8s | audit | Kubernetes audit |
 | falco | events | Falco |

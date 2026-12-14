@@ -417,6 +417,9 @@ def windows_service(channel: object) -> str | None:
     if not isinstance(channel, str):
         return None
     low = channel.strip().lower()
+    if low.startswith("linux-"):
+        # Sysmon for Linux names its log Linux-Sysmon/Operational; it is not a Windows log.
+        return None
     service = WINDOWS_CHANNEL_SERVICES.get(low)
     if service is not None:
         return service

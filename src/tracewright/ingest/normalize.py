@@ -15,6 +15,7 @@ from tracewright.files import dataset_name
 from tracewright.ingest.fields import as_obj as _as_obj
 from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
+from tracewright.ingest.read import parse_event_xml
 from tracewright.ingest.saas import saas_event
 from tracewright.jsonutil import dumps
 from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
@@ -136,7 +137,7 @@ def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
     source = record.get("_source")
     if isinstance(source, dict) and ("_index" in record or "_id" in record):
         record = source
-    merged = _unwrap_diagnostic(_unwrap_audit(record))
+    merged = _unwrap_syslog_sysmon(_unwrap_diagnostic(_unwrap_audit(record)))
     event = saas_event(merged)
     if event is None:
         event = _from_elastic(merged, path) if _is_elastic(merged, path) else _from_microsoft(merged, path)
@@ -155,6 +156,41 @@ def _unwrap_audit(record: dict[str, Any]) -> dict[str, Any]:
             merged.setdefault(key, value)
         return merged
     return record
+
+
+_SYSLOG_COLLECTOR_KEYS = frozenset({"SyslogMessage", "ProcessName", "ProcessID"})
+
+
+def _unwrap_syslog_sysmon(record: dict[str, Any]) -> dict[str, Any]:
+    """Read the event inside a Sysmon for Linux syslog record.
+
+    Sysmon for Linux writes each event as event XML to syslog, so Sentinel's Syslog
+    table (and other syslog collectors) hold it as the message of a record from the
+    sysmon process. The XML's own fields replace the collector's. The message is dropped
+    once read, since the event's fields carry all of it, and so are the collector's
+    ProcessName and ProcessID, which name the sysmon daemon rather than the process the
+    event is about.
+    """
+    message = record.get("SyslogMessage")
+    if not isinstance(message, str) or str(record.get("ProcessName") or "").lower() != "sysmon":
+        return record
+    raw = message.strip()
+    if not raw.startswith("<Event") or "Linux-Sysmon" not in raw:
+        return record
+    event = parse_event_xml(raw.encode("utf-8", "replace"))
+    if event is None:
+        return record
+    merged = {key: value for key, value in record.items() if key not in _SYSLOG_COLLECTOR_KEYS}
+    for key, value in event.items():
+        if value not in (None, ""):
+            merged[key] = value
+    return merged
+
+
+def _is_linux_sysmon(view: _View) -> bool:
+    provider = str(view.get("Provider") or "").strip().lower()
+    channel = str(view.get("Channel") or "").strip().lower()
+    return provider == "linux-sysmon" or channel.startswith("linux-sysmon")
 
 
 # Azure Monitor diagnostic settings (storage account or Event Hub) wrap Entra and Graph
@@ -408,7 +444,8 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         user_agent=agent,
         session_id=session,
         service_name=app,
-        cloud_provider="azure",
+        # Records in this shape come from Microsoft's clouds, except Linux hosts' logs.
+        cloud_provider=None if product == "linux" else "azure",
         cloud_account_id=cloud_account,
         url_path=url,
         http_method=method.upper() if method and method.isalpha() else method,
@@ -658,6 +695,10 @@ class _View:
 def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
     key = "".join(ch for ch in dataset.lower() if ch.isalnum() or ch == "_")
     hint = _provider_hint(path)
+    if _is_linux_sysmon(view):
+        # Checked first: forwarded through Sentinel's Syslog table, these events would
+        # otherwise be stored as plain syslog, and their channel names Sysmon.
+        return ("linux", "linux", "sysmon", "process")
     if hint == "defender" or key in _DEFENDER:
         product, service, category = _DEFENDER.get(key, ("defender", "hunting", "host"))
         return ("defender", product, service, category)
@@ -747,6 +788,9 @@ def _elastic_kind(dataset: str, record: dict[str, Any]) -> tuple[str, str, str]:
     low = dataset.lower()
     if low.startswith("metrics") or ".metric" in low:
         return ("elastic", "metrics", "metric")
+    channel = str(_ecs(record, "winlog.channel") or "").lower()
+    if low.startswith("sysmon_linux") or channel.startswith("linux-sysmon"):
+        return ("linux", "sysmon", "process")
     service = windows_service(_ecs(record, "winlog.channel"))
     if service is not None:
         return ("windows", service, "process" if service in {"sysmon", "powershell"} else "host")

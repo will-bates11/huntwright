@@ -371,8 +371,10 @@ def test_a_field_tracewright_does_not_keep_never_decides_a_match(case: CaseStore
             _rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"product": "windows", "service": "example"}),
             "log source",
         ),
+        # A Windows category on a product with no source for it. Linux process_creation
+        # now runs on Sysmon for Linux, so macOS stands in for the unsupported case.
         (
-            _rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"product": "linux", "category": "process_creation"}),
+            _rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"product": "macos", "category": "process_creation"}),
             "log source",
         ),
         (_rule({"s": {"CommandLine": "x"}, "condition": "s"}, {"category": "proxy"}), "log source"),
