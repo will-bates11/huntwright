@@ -12,9 +12,11 @@ import json
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import PureWindowsPath
 from typing import Any
 
 from tracewright import __version__
+from tracewright.evidence import evidence_for_row
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
 
@@ -115,6 +117,9 @@ def ecs_document(alert: dict[str, Any]) -> dict[str, Any]:
     if related:
         document["related"] = related
     extra: dict[str, Any] = {"evidence_count": alert["evidence_count"]}
+    found = alert.get("evidence") or {}
+    if found.get("events"):
+        extra["evidence"] = found
     for kind in ("resource", "session", "token"):
         if entities.get(kind):
             extra[kind + "s"] = entities[kind]
@@ -199,6 +204,11 @@ def ocsf_finding(alert: dict[str, Any]) -> dict[str, Any]:
             unmapped[kind + "s"] = entities[kind]
     if entities.get("bad_ip"):
         unmapped["addresses"] = entities["bad_ip"]
+    found = alert.get("evidence") or {}
+    if found.get("events"):
+        finding["evidences"] = [_ocsf_evidence(line, str(found.get("kind"))) for line in found["events"]]
+        unmapped["evidence_kind"] = found.get("kind")
+        unmapped["evidence_total"] = found.get("total")
     if observables:
         finding["observables"] = observables
     if unmapped:
@@ -210,11 +220,12 @@ def _alerts(store: CaseStore) -> Iterator[dict[str, Any]]:
     rows = store.execute(
         """
         SELECT alert_id, analytic_id, title, severity, event_time, end_time, description,
-               tactics, techniques, entities, evidence_count, source
+               tactics, techniques, entities, evidence_count, source, evidence_ids
         FROM alerts
         ORDER BY event_time, alert_id
         """
     ).fetchall()
+    store.rebuild_deduped()
     for row in rows:
         yield {
             "alert_id": str(row[0]),
@@ -229,6 +240,16 @@ def _alerts(store: CaseStore) -> Iterator[dict[str, Any]]:
             "entities": _entities(row[9]),
             "evidence_count": int(row[10] or 0),
             "source": str(row[11] or ""),
+            "evidence": evidence_for_row(
+                store,
+                {
+                    "event_time": row[4],
+                    "end_time": row[5],
+                    "entities": row[9],
+                    "evidence_ids": row[12],
+                    "evidence_count": row[10],
+                },
+            ),
         }
 
 
@@ -316,6 +337,33 @@ def _ocsf_attacks(tactics: list[str], techniques: list[str]) -> list[dict[str, A
         for uid, name in known:
             attacks.append({"tactic": {"uid": uid, "name": name, "src_url": f"{_ATTACK_URL}/tactics/{uid}/"}})
     return attacks
+
+
+_EVIDENCE_NAMES = {"matched": "Matched event", "window": "Event in the alert window"}
+
+
+def _ocsf_evidence(line: dict[str, Any], kind: str) -> dict[str, Any]:
+    """One evidence line as an OCSF evidences entry. The whole line goes in data; the
+    fields OCSF names (actor, source address, device, process) are filled as well so a
+    SIEM can search them."""
+    entry: dict[str, Any] = {"name": _EVIDENCE_NAMES.get(kind, "Event"), "data": line}
+    if line.get("user"):
+        entry["actor"] = {"user": {"name": line["user"]}}
+    if line.get("source_ip"):
+        try:
+            entry["src_endpoint"] = {"ip": str(ipaddress.ip_address(str(line["source_ip"])))}
+        except ValueError:
+            pass
+    if line.get("host"):
+        entry["device"] = {"hostname": line["host"], "type_id": 0, "type": "Unknown"}
+    process: dict[str, Any] = {}
+    if line.get("command_line"):
+        process["cmd_line"] = line["command_line"]
+    if line.get("process"):
+        process["name"] = PureWindowsPath(str(line["process"])).name
+    if process:
+        entry["process"] = process
+    return entry
 
 
 def _techniques(values: list[str]) -> list[str]:

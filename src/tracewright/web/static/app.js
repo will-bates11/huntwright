@@ -17,8 +17,16 @@ async function getJson(url) {
   return response.json();
 }
 
+// Every value below comes from logs or rules, so it is escaped before it goes into markup.
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+}
+
+const SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
+
 function severity(value) {
-  return `<span class="sev ${value || "low"}">${value || ""}</span>`;
+  const level = SEVERITIES.has(value) ? value : "low";
+  return `<span class="sev ${level}">${esc(value)}</span>`;
 }
 
 function renderStats(summary) {
@@ -31,7 +39,7 @@ function renderStats(summary) {
     ["Chains", summary.chains],
   ];
   statsEl.innerHTML = cards
-    .map(([label, value]) => `<div class="stat"><span>${label}</span><strong>${value ?? 0}</strong></div>`)
+    .map(([label, value]) => `<div class="stat"><span>${esc(label)}</span><strong>${esc(value ?? 0)}</strong></div>`)
     .join("");
 }
 
@@ -39,9 +47,83 @@ function renderAlerts(alerts) {
   alertsEl.innerHTML = (alerts || [])
     .map(
       (alert) =>
-        `<tr><td>${alert.start || ""}</td><td>${severity(alert.severity)}</td><td>${alert.analytic_id}</td><td>${alert.title}</td></tr>`,
+        `<tr class="alert-row" data-id="${esc(alert.alert_id)}" tabindex="0" title="Show the events behind this alert">` +
+        `<td>${esc(alert.start)}</td><td>${severity(alert.severity)}</td><td>${esc(alert.analytic_id)}</td><td>${esc(alert.title)}</td></tr>`,
     )
     .join("");
+  alertsEl.querySelectorAll("tr.alert-row").forEach((row) => {
+    row.addEventListener("click", () => toggleEvidence(row));
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggleEvidence(row);
+      }
+    });
+  });
+}
+
+const EVIDENCE_HEADINGS = {
+  matched: "Matched events",
+  window: "Events in the alert window with the same entities",
+};
+
+function evidenceText(line) {
+  const parts = [line.time || ""];
+  for (const key of ["action", "outcome", "user", "target_user", "source_ip", "host", "target", "url_path", "http_status"]) {
+    if (line[key] !== undefined && line[key] !== "") parts.push(`${key}=${line[key]}`);
+  }
+  if (line.command_line) parts.push(`command=${line.command_line}`);
+  else if (line.process) parts.push(`process=${line.process}`);
+  if (line.file) parts.push(`from ${line.file}${line.line ? `:${line.line}` : ""}`);
+  return parts.join(" ");
+}
+
+function renderEvidence(cell, evidence) {
+  cell.replaceChildren();
+  const found = evidence || { kind: "none", total: 0, events: [] };
+  const heading = document.createElement("div");
+  heading.className = "muted";
+  if (!found.events || !found.events.length) {
+    heading.textContent = "No stored events match this alert.";
+    cell.append(heading);
+    return;
+  }
+  const shown = found.events.length;
+  const label = EVIDENCE_HEADINGS[found.kind] || "Events";
+  heading.textContent = shown < found.total ? `${label}, ${shown} of ${found.total}:` : `${label}:`;
+  const list = document.createElement("ul");
+  list.className = "evidence";
+  for (const line of found.events) {
+    const item = document.createElement("li");
+    const code = document.createElement("code");
+    code.textContent = evidenceText(line);
+    item.append(code);
+    list.append(item);
+  }
+  cell.append(heading, list);
+}
+
+async function toggleEvidence(row) {
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("evidence-row")) {
+    next.remove();
+    row.classList.remove("open");
+    return;
+  }
+  const detail = document.createElement("tr");
+  detail.className = "evidence-row";
+  const cell = document.createElement("td");
+  cell.colSpan = 4;
+  cell.textContent = "Loading events...";
+  detail.append(cell);
+  row.after(detail);
+  row.classList.add("open");
+  try {
+    const alert = await getJson(`/api/alerts/${encodeURIComponent(row.dataset.id)}`);
+    renderEvidence(cell, alert.evidence);
+  } catch {
+    cell.textContent = "Could not load the events for this alert.";
+  }
 }
 
 function renderTimeline(chain) {
@@ -50,7 +132,7 @@ function renderTimeline(chain) {
   timelineEl.innerHTML = (chain.timeline || [])
     .map(
       (item) =>
-        `<li><div>${item.time || ""} ${severity(item.severity)}</div><strong>${item.title || ""}</strong><div class="muted">${item.detail || ""}</div></li>`,
+        `<li><div>${esc(item.time)} ${severity(item.severity)}</div><strong>${esc(item.title)}</strong><div class="muted">${esc(item.detail)}</div></li>`,
     )
     .join("");
 }
@@ -97,7 +179,7 @@ function renderGraph(graph) {
   entityList.innerHTML = source
     .map((node) => {
       const marker = node.privileged ? " (privileged in snapshot)" : "";
-      return `<li>${node.type}: ${node.label}${marker}</li>`;
+      return `<li>${esc(node.type)}: ${esc(node.label)}${marker}</li>`;
     })
     .join("");
 }
@@ -118,7 +200,7 @@ function fillChains(chains) {
   chainsEl.innerHTML = chains
     .map(
       (chain) =>
-        `<li><button type="button" data-id="${chain.chain_id}">${chain.title}<div class="muted">${chain.start || ""}</div></button></li>`,
+        `<li><button type="button" data-id="${esc(chain.chain_id)}">${esc(chain.title)}<div class="muted">${esc(chain.start)}</div></button></li>`,
     )
     .join("");
   chainsEl.querySelectorAll("button").forEach((button) => {
@@ -204,9 +286,9 @@ document.querySelector("#hunt-form").addEventListener("submit", async (event) =>
     huntTable.innerHTML = "";
     return;
   }
-  const head = `<tr>${payload.columns.map((column) => `<th>${column}</th>`).join("")}</tr>`;
+  const head = `<tr>${payload.columns.map((column) => `<th>${esc(column)}</th>`).join("")}</tr>`;
   const body = payload.rows
-    .map((row) => `<tr>${row.map((cell) => `<td>${cell ?? ""}</td>`).join("")}</tr>`)
+    .map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`)
     .join("");
   huntTable.innerHTML = `<table>${head}${body}</table>`;
 });

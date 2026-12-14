@@ -31,3 +31,48 @@ def test_url_keeps_attack_syntax_and_drops_secret_param() -> None:
     assert "SuperSecretValue123" not in result.text
     assert "or" in result.text
     assert "password=" in result.text
+
+
+# Command-line passwords below are invented and are split so no full value sits in source.
+PW = "Synth" + "Value9x"
+
+
+def _masked(command: str) -> str:
+    from tracewright.redact import redact_command_line
+
+    text = redact_command_line(command).text
+    assert PW not in text, text
+    return text
+
+
+def test_command_line_flag_passwords_are_masked() -> None:
+    assert "[REDACTED:password@" in _masked(f"psexec \\\\host01 -u CORP\\alex -p {PW} cmd.exe")
+    assert "-Password [REDACTED:password@" in _masked(f'Invoke-Thing -User alex -Password "{PW}"')
+    assert _masked(f"sqlcmd -S db01 /P {PW}").startswith("sqlcmd -S db01 /P [REDACTED:")
+    assert "--password=[REDACTED" in _masked(f"tool --password={PW} --verbose")
+    assert "-p[REDACTED:password@" in _masked(f"mysql -u root -p{PW} -h db.example.com")
+    _masked(f'$s = ConvertTo-SecureString "{PW}" -AsPlainText -Force')
+
+
+def test_net_use_and_net_user_passwords_are_masked() -> None:
+    kept = _masked(f"net use Z: \\\\fs01.example.com\\share {PW} /user:CORP\\alex")
+    assert kept.startswith("net use Z: \\\\fs01.example.com\\share [REDACTED:password@")
+    assert kept.endswith("/user:CORP\\alex")
+    _masked(f"net use \\\\fs01\\c$ /user:CORP\\alex {PW}")
+    added = _masked(f"cmd /c net user helper {PW} /add & whoami")
+    assert "net user helper [REDACTED:password@" in added and added.endswith("/add & whoami")
+
+
+def test_command_lines_without_passwords_are_unchanged() -> None:
+    from tracewright.redact import redact_command_line
+
+    for command in (
+        "mkdir -p /tmp/build",
+        "ssh -p 2222 admin@host.example.com",
+        "net use",
+        "net user alex",
+        "net use \\\\fs01\\c$ * /user:CORP\\alex",
+        "runas /user:alex cmd.exe",
+        "powershell.exe -NoProfile -File C:\\Scripts\\inventory.ps1",
+    ):
+        assert redact_command_line(command).text == command

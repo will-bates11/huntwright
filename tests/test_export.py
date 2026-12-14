@@ -181,3 +181,45 @@ def test_report_cli_writes_one_alert_per_line(tmp_path: Path, fmt: str) -> None:
         assert [doc["event"]["id"] for doc in docs] == ["a1", "a2"]
     else:
         assert [doc["finding_info"]["uid"] for doc in docs] == ["a1", "a2"]
+
+
+def test_exports_carry_redacted_evidence(tmp_path: Path) -> None:
+    from tracewright.models import Event
+
+    password = "Synth" + "Value9x"
+    case = CaseStore(tmp_path / "case.duckdb")
+    case.insert_events(
+        [
+            Event(
+                event_time=datetime(2026, 1, 2, 3, 4, 5),
+                event_action="process_start",
+                event_provider="test",
+                user_name="alex",
+                host_name="ws01.example.test",
+                source_ip="not-an-ip",
+                process_name="C:\\Windows\\System32\\net.exe",
+                process_command_line=f"net use \\\\fs01.example.test\\c$ {password} /user:alex",
+            ).seal("synthetic.jsonl", 1)
+        ]
+    )
+    (event_id,) = case.execute("SELECT event_id FROM events").fetchone() or ("",)
+    _insert(case, evidence_ids=json.dumps([event_id]), evidence_count=1)
+    (doc,) = list(iter_ecs(case))
+    (finding,) = list(iter_ocsf(case))
+    assert password not in json.dumps(doc) and password not in json.dumps(finding)
+    (line,) = doc["tracewright"]["evidence"]["events"]
+    assert line["host"] == "ws01.example.test" and "[REDACTED:password@" in line["command_line"]
+    (entry,) = finding["evidences"]
+    assert entry["name"] == "Matched event"
+    assert entry["actor"] == {"user": {"name": "alex"}}
+    assert entry["process"]["name"] == "net.exe"
+    # A source value that is not an address stays in data and never reaches src_endpoint.ip.
+    assert "src_endpoint" not in entry and entry["data"]["source_ip"] == "not-an-ip"
+    assert finding["unmapped"]["evidence_kind"] == "matched"
+
+
+def test_alerts_without_events_export_no_evidence(store: CaseStore) -> None:
+    (doc,) = list(iter_ecs(store))
+    (finding,) = list(iter_ocsf(store))
+    assert "evidence" not in doc["tracewright"]
+    assert "evidences" not in finding

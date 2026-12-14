@@ -46,7 +46,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | http.request.method | http_method | HTTP method |
 | http.response.status_code | http_status | HTTP status |
 | process.name | process_name | Process |
-| process.command_line | process_command_line | Command line, redacted |
+| process.command_line | process_command_line | Command line, with secret-shaped values redacted. Passwords given as arguments are kept as logged and masked only in evidence lines; see [export.md](export.md). |
 | process.parent.name | parent_process_name | Parent process |
 | file.path | file_path | File or object path |
 | dns.question.name | dns_question | DNS question |
@@ -138,7 +138,7 @@ IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are stored as the IPv4 address in 
 
 ## Alerts and chains
 
-`alerts` stores one row per analytic group: id, title, severity, time span, description, comma-separated tactics and techniques, a JSON entity list, an evidence count, and up to one sample event id from Sigma.
+`alerts` stores one row per analytic group: id, title, severity, time span, description, comma-separated tactics and techniques, a JSON entity list, an evidence count, and a JSON list of up to 8 ids of the events a rule matched. Volume and sequence analytics store an empty list.
 
 `chains` stores the correlated timeline as JSON. Scores prefer critical alerts and technique coverage. A chain title is "Web foothold to cloud privilege escalation" when analytic `TW-FOOTHOLD-001` is a member.
 

@@ -84,6 +84,10 @@ def redact_text(value: str) -> Redaction:
     ):
         return Redaction(value, ())
 
+    return _render(value, _secret_spans(value))
+
+
+def _secret_spans(value: str) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
 
     def add(kind: str, start: int, end: int) -> None:
@@ -106,7 +110,10 @@ def redact_text(value: str) -> Redaction:
         add("cookie", match.start(3), match.end(3))
     for match in _COOKIE_PAIR.finditer(value):
         add("cookie", match.start(2), match.end(2))
+    return spans
 
+
+def _render(value: str, spans: list[tuple[int, int, str]]) -> Redaction:
     if not spans:
         return Redaction(value, ())
 
@@ -131,6 +138,72 @@ def redact_text(value: str) -> Redaction:
         last = end
     pieces.append(value[last:])
     return Redaction("".join(pieces), tuple(prints))
+
+
+# A password given to a command as a flag value: -p X, -Password "X", /pass:X, --secret=X.
+# A bare "-p" also means "parents" or "port" in common tools, so a path or a number after
+# it is kept; any other value after "-p" is masked, which can hide a harmless argument.
+_CMD_FLAG = re.compile(
+    r"""(?i)(?:^|(?<=\s))(?:--?|/)(p|pw|pwd|pass|passwd|password|secret|token|apikey|api-key)"""
+    r"""(?:\s+|[:=])("[^"]*"|'[^']*'|[^\s"']+)"""
+)
+_NOT_A_PASSWORD = re.compile(r"""^["']?(?:\d+|[/\\.~$%-].*)["']?$""")
+_CMD_SECURE_STRING = re.compile(r"""(?i)\bConvertTo-SecureString\s+(?:-String\s+)?("[^"]*"|'[^']*'|[^\s"'|;]+)""")
+# MySQL clients take the password glued to the flag: mysql -u root -pSECRET.
+_CMD_MYSQL = re.compile(r"(?i)\bmysql(?:dump|admin)?(?:\.exe)?\b[^|&;]*?\s-p([^\s\"']+)")
+_CMD_NET = re.compile(r"(?i)\bnet1?(?:\.exe)?\s+(use|user)\b")
+_TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
+_DRIVE = re.compile(r"^(?:[A-Za-z]:|\*)$")
+
+
+def redact_command_line(value: str) -> Redaction:
+    """Redact a process command line: every secret redact_text finds, plus passwords given
+    as command arguments, which carry no secret-shaped marker of their own."""
+    if not value:
+        return Redaction(value, ())
+    spans = _secret_spans(value)
+    for match in _CMD_FLAG.finditer(value):
+        if match.group(1).lower() == "p" and _NOT_A_PASSWORD.match(match.group(2)):
+            continue
+        spans.append((match.start(2), match.end(2), "password"))
+    for match in _CMD_SECURE_STRING.finditer(value):
+        spans.append((match.start(1), match.end(1), "password"))
+    for match in _CMD_MYSQL.finditer(value):
+        spans.append((match.start(1), match.end(1), "password"))
+    for match in _CMD_NET.finditer(value):
+        spans.extend(_net_password(value, match.end(), match.group(1).lower()))
+    return _render(value, spans)
+
+
+def _net_password(value: str, offset: int, verb: str) -> list[tuple[int, int, str]]:
+    r"""The password in "net use [drive] \\host\share PASSWORD /user:NAME" or
+    "net user NAME PASSWORD /add". A "*" asks for the password and is kept."""
+    positional: list[tuple[int, int, str]] = []
+    after_user = False
+    for match in _TOKEN.finditer(value, offset):
+        token = match.group(0)
+        if token in {"&", "&&", "|", "||", ";"}:
+            break
+        if token.startswith("/"):
+            after_user = token.lower().startswith("/user:")
+            continue
+        positional.append((match.start(), match.end(), token))
+        if after_user and verb == "use" and token != "*":
+            # "net use \\host /user:NAME PASSWORD" puts the password after the user.
+            return [(match.start(), match.end(), "password")]
+        after_user = False
+    if verb == "user":
+        if len(positional) >= 2 and positional[1][2] != "*":
+            return [(positional[1][0], positional[1][1], "password")]
+        return []
+    for start, end, token in positional:
+        bare = token.strip("\"'")
+        if _DRIVE.match(bare) or bare.startswith("\\\\"):
+            continue
+        if bare == "*" or not bare:
+            return []
+        return [(start, end, "password")]
+    return []
 
 
 def redact_url(value: str) -> Redaction:

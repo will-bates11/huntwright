@@ -141,3 +141,10 @@ canvas {
   .stats, main { grid-template-columns: 1fr; }
   header { flex-direction: column; align-items: flex-start; }
 }
+
+.alert-row { cursor: pointer; }
+.alert-row:hover, .alert-row.open { background: rgba(255, 255, 255, 0.04); }
+.evidence-row td { background: rgba(0, 0, 0, 0.18); }
+.evidence { margin: 6px 0 0; padding-left: 18px; }
+.evidence li { margin: 4px 0; }
+.evidence code { white-space: pre-wrap; word-break: break-all; font-size: 12px; }

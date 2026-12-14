@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import json
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.ingest.inventory import privileged_names
-from tracewright.report import case_counts, chain_by_id, list_alerts, list_chains, load_ingest
+from tracewright.report import (
+    alert_by_id,
+    case_counts,
+    chain_by_id,
+    list_alerts,
+    list_chains,
+    load_ingest,
+)
 from tracewright.store import CaseStore
 
 _CHAIN_PAGE = 50
@@ -52,6 +60,10 @@ def serve(store: CaseStore, case: str, host: str, port: int, *, allow_remote: bo
 
 
 def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler]:
+    # Requests run on their own threads but share one DuckDB connection, which is not
+    # safe to use from two threads at once.
+    store_lock = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -64,7 +76,10 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
             if parsed.path in _FILES:
                 self._static(parsed.path)
                 return
-            query = parse_qs(parsed.query)
+            with store_lock:
+                self._get_api(parsed, parse_qs(parsed.query))
+
+        def _get_api(self, parsed: ParseResult, query: dict[str, list[str]]) -> None:
             if parsed.path == "/api/summary":
                 self._json({"case": case, **_summary(store)})
                 return
@@ -86,6 +101,13 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
                 alerts, total = list_alerts(store, limit=limit, offset=offset)
                 self._json({"alerts": alerts, "total": total, "limit": limit, "offset": offset})
                 return
+            if parsed.path.startswith("/api/alerts/"):
+                alert = alert_by_id(store, unquote(parsed.path.removeprefix("/api/alerts/")))
+                if alert is None:
+                    self._error(404, "alert not found")
+                    return
+                self._json(alert)
+                return
             if parsed.path == "/api/graph":
                 chain_id = (query.get("chain") or [""])[0]
                 self._json(_graph(store, chain_id))
@@ -93,7 +115,13 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
             self._error(404, "not found")
 
         def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length") or "0")
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = -1
+            if length < 0:
+                self._error(400, "bad Content-Length")
+                return
             if length > 100_000:
                 self._error(400, "query is too large")
                 return
@@ -115,7 +143,8 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
             except (TypeError, ValueError):
                 limit = 100
             try:
-                result = run_hunt(store, sql, limit)
+                with store_lock:
+                    result = run_hunt(store, sql, limit)
             except HuntError as exc:
                 self._error(400, str(exc))
                 return

@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from typing import Any
 
+from tracewright.evidence import evidence_for_row, format_line
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
 
@@ -39,7 +40,7 @@ def build_report(
             alert_limit = DEFAULT_ALERT_LIMIT
     counts = case_counts(store)
     chains, chain_total = list_chains(store, limit=chain_limit, offset=0, include_timeline=True)
-    alerts, alert_total = list_alerts(store, limit=alert_limit, offset=0)
+    alerts, alert_total = list_alerts(store, limit=alert_limit, offset=0, evidence=True)
     truncated = chain_total > len(chains) or alert_total > len(alerts)
     report = {
         "generator": "tracewright",
@@ -147,45 +148,76 @@ def chain_by_id(store: CaseStore, chain_id: str) -> dict[str, Any] | None:
     return redacted
 
 
+_ALERT_COLUMNS = """
+    alert_id, analytic_id, title, severity, event_time, end_time, description,
+    tactics, techniques, entities, evidence_count, source, evidence_ids
+"""
+
+
 def list_alerts(
     store: CaseStore,
     *,
     limit: int | None,
     offset: int = 0,
+    evidence: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
+    """A page of alerts. ``evidence`` adds the events behind each one; see evidence.py."""
     total = _count(store, "alerts")
     limit, offset = _clamp_page(limit, offset)
-    sql = """
-        SELECT alert_id, analytic_id, title, severity, event_time, end_time, description,
-               tactics, techniques, entities, evidence_count, source
-        FROM alerts
-        ORDER BY event_time, severity, alert_id
-    """
+    sql = f"SELECT {_ALERT_COLUMNS} FROM alerts ORDER BY event_time, severity, alert_id"
     params: list[Any] = []
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params = [limit, offset]
-    alerts: list[dict[str, Any]] = []
-    for row in store.execute(sql, params).fetchall():
-        alerts.append(
-            {
-                "alert_id": row[0],
-                "analytic_id": row[1],
-                "title": row[2],
-                "severity": row[3],
-                "start": _iso(row[4]),
-                "end": _iso(row[5]),
-                "description": row[6],
-                "tactics": _split(row[7]),
-                "techniques": _split(row[8]),
-                "entities": _load(row[9]),
-                "evidence_count": row[10],
-                "source": row[11],
-            }
-        )
+    if evidence:
+        store.rebuild_deduped()
+    alerts = [_alert_item(store, row, evidence) for row in store.execute(sql, params).fetchall()]
     redacted = _redact(alerts)
     assert isinstance(redacted, list)
     return redacted, total
+
+
+def alert_by_id(store: CaseStore, alert_id: str, *, evidence: bool = True) -> dict[str, Any] | None:
+    """One alert by id, with the events behind it unless ``evidence`` is off."""
+    if not alert_id or len(alert_id) > 200:
+        return None
+    if evidence:
+        store.rebuild_deduped()
+    row = store.execute(f"SELECT {_ALERT_COLUMNS} FROM alerts WHERE alert_id = ?", [alert_id]).fetchone()
+    if row is None:
+        return None
+    redacted = _redact(_alert_item(store, row, evidence))
+    assert isinstance(redacted, dict)
+    return redacted
+
+
+def _alert_item(store: CaseStore, row: tuple[Any, ...], evidence: bool) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "alert_id": row[0],
+        "analytic_id": row[1],
+        "title": row[2],
+        "severity": row[3],
+        "start": _iso(row[4]),
+        "end": _iso(row[5]),
+        "description": row[6],
+        "tactics": _split(row[7]),
+        "techniques": _split(row[8]),
+        "entities": _load(row[9]),
+        "evidence_count": row[10],
+        "source": row[11],
+    }
+    if evidence:
+        item["evidence"] = evidence_for_row(
+            store,
+            {
+                "event_time": row[4],
+                "end_time": row[5],
+                "entities": row[9],
+                "evidence_ids": row[12],
+                "evidence_count": row[10],
+            },
+        )
+    return item
 
 
 _TECHNIQUE = re.compile(r"T\d{4}(\.\d{3})?")
@@ -347,6 +379,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         for alert in report["alert_list"]:
             title = str(alert["title"]).replace("|", "/")
             lines.append(f"| {alert['start']} | {alert['severity']} | {alert['analytic_id']} | {title} |")
+        lines.extend(_evidence_markdown(report["alert_list"]))
     lines.append("")
     lines.append("## Ingest")
     lines.append("")
@@ -370,6 +403,36 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("Secret-shaped values are replaced with type and position markers.")
     lines.append("")
     return "\n".join(lines)
+
+
+_EVIDENCE_HEADINGS = {
+    "matched": "Matched events",
+    "window": "Events in the alert window with the same entities",
+}
+
+
+def _evidence_markdown(alerts: list[dict[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    for alert in alerts:
+        found = alert.get("evidence")
+        if not isinstance(found, dict) or not found.get("events"):
+            continue
+        if not lines:
+            lines.extend(["", "## Alert evidence", ""])
+        title = " ".join(str(alert["title"]).split())
+        lines.append(f"### {alert['start']} {title}")
+        lines.append("")
+        shown = len(found["events"])
+        total = int(found.get("total") or shown)
+        heading = _EVIDENCE_HEADINGS.get(str(found.get("kind")), "Events")
+        lines.append(f"{heading}, {shown} of {total}:" if total > shown else f"{heading}:")
+        lines.append("")
+        for line in found["events"]:
+            # Event values are attacker controlled: keep each one inside a code span.
+            text = format_line(line).replace("`", "'")
+            lines.append(f"- `{text}`")
+        lines.append("")
+    return lines
 
 
 def _redact(value: Any) -> Any:
