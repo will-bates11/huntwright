@@ -277,6 +277,19 @@ def _okta_targets(record: dict[str, Any]) -> tuple[str | None, str | None]:
     return user, ", ".join(names[:5]) or None
 
 
+def _okta_target_names(record: dict[str, Any]) -> list[str]:
+    targets = record.get("target")
+    if not isinstance(targets, list):
+        return []
+    names: list[str] = []
+    for item in targets[:10]:
+        if isinstance(item, dict):
+            display = text(item.get("displayName"), 200)
+            if display and display != "unknown" and display not in names:
+                names.append(display)
+    return names
+
+
 # A path segment that looks like an opaque token or id: long, URL-safe, with a digit.
 _OPAQUE_SEGMENT = re.compile(r"^[A-Za-z0-9_.~-]{16,}$")
 
@@ -343,6 +356,10 @@ def _okta(record: dict[str, Any]) -> Event:
     request = text(debug.get("requestUri"), 2000)
     if request:
         extra["requestUri"] = _request_path(request)
+    # Every target's name, as a list, so a rule can match any one of them (see sigma.py).
+    names = _okta_target_names(record)
+    if names:
+        extra["targetDisplayNames"] = names
     # Okta's risk and behavior summary, a JSON text that rules search for words in.
     security_data = text(debug.get("logOnlySecurityData"), 2000)
     if security_data:

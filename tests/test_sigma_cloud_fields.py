@@ -46,6 +46,7 @@ def _sentinel_signin() -> dict:
         "RiskState": "atRisk",
         "Location": "US",
         "DeviceDetail": json.dumps({"deviceId": "", "trustType": "", "isCompliant": False}),
+        "NetworkLocationDetails": "[]",
     }
 
 
@@ -62,6 +63,7 @@ def _graph_signin() -> dict:
         "status": {"errorCode": 53003, "failureReason": "Blocked by Conditional Access"},
         "location": {"city": "Springfield", "countryOrRegion": "DE"},
         "deviceDetail": {"deviceId": "dev-1", "trustType": "Azure AD joined", "isCompliant": True},
+        "networkLocationDetails": [{"networkType": "trustedNamedLocation", "networkNames": ["HQ"]}],
     }
 
 
@@ -173,7 +175,15 @@ def _okta() -> dict:
                 "logOnlySecurityData": json.dumps({"risk": {"level": "HIGH"}}),
             }
         },
-        "target": [],
+        "target": [
+            {
+                "id": "0oa1",
+                "type": "AppInstance",
+                "alternateId": "Okta Admin Console",
+                "displayName": "Okta Admin Console",
+            },
+            {"id": "0pr1", "type": "Rule", "alternateId": "unknown", "displayName": "Default Rule"},
+        ],
     }
 
 
@@ -305,6 +315,63 @@ def test_okta_system_log_paths(store: CaseStore) -> None:
         "debugContext.debugData.logOnlySecurityData|contains": "HIGH",
     }
     assert _users(store, okta, {"selection": selection}) == ["jordan@corp.example"]
+
+
+def test_sign_in_network_and_unknown_device(store: CaseStore) -> None:
+    signins = {"product": "azure", "service": "signinlogs"}
+    unknown = {"NetworkLocationDetails": "[]", "DeviceDetail.deviceId": ""}
+    assert _users(store, signins, {"selection": unknown}) == ["jordan@corp.example"]
+    trusted = {"NetworkLocationDetails|contains": "trustedNamedLocation"}
+    assert _users(store, signins, {"selection": trusted}) == ["casey@corp.example"]
+
+
+@pytest.mark.parametrize(
+    ("selection", "matches"),
+    [
+        ({"target.displayName": "Okta Admin Console"}, True),
+        ({"target.displayName": "Default Rule"}, True),
+        ({"target.displayName|all": ["Okta Admin Console", "Default Rule"]}, True),
+        ({"target.displayName|all": ["Okta Admin Console", "Other App"]}, False),
+        ({"target.displayName": "Okta"}, False),
+        ({"target.displayName|contains": "admin con"}, True),
+        ({"target.displayName": ["Other App", "Default Rule"]}, True),
+    ],
+)
+def test_okta_target_list_matches_any_item(store: CaseStore, selection: dict, matches: bool) -> None:
+    okta = {"product": "okta", "service": "okta"}
+    expected = ["jordan@corp.example"] if matches else []
+    assert _users(store, okta, {"selection": {"eventType": "user.account.lock", **selection}}) == expected
+
+
+def test_okta_target_list_under_not(store: CaseStore) -> None:
+    raw = {
+        "title": "okta filter",
+        "logsource": {"product": "okta"},
+        "detection": {
+            "selection": {"eventType": "user.account.lock"},
+            "filter": {"target.displayName": "Other App"},
+            "busy": {"target.displayName": "Okta Admin Console"},
+            "condition": "selection and not filter",
+        },
+    }
+    rule = compile_rule(raw)
+    rows = store.execute(f"SELECT count(*) FROM events_deduped WHERE {rule.where_sql}", rule.params).fetchone()
+    assert rows is not None and rows[0] == 1
+    raw["detection"]["condition"] = "selection and not busy"  # type: ignore[index]
+    rule = compile_rule(raw)
+    rows = store.execute(f"SELECT count(*) FROM events_deduped WHERE {rule.where_sql}", rule.params).fetchone()
+    assert rows is not None and rows[0] == 0
+
+
+def test_okta_target_list_refuses_modifiers_it_cannot_apply() -> None:
+    for key, value in (("target.displayName|exists", True), ("target.displayName|cidr", "192.0.2.0/24")):
+        raw = {
+            "title": "okta list",
+            "logsource": {"product": "okta"},
+            "detection": {"selection": {key: value}, "condition": "selection"},
+        }
+        with pytest.raises(RuleError, match="holds a list"):
+            compile_rule(raw)
 
 
 def test_okta_request_query_is_not_stored(store: CaseStore) -> None:

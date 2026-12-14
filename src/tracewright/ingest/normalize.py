@@ -1440,8 +1440,17 @@ def _entra_nested(view: _View, extra: dict[str, object]) -> None:
             value = device.get(name)
             if isinstance(value, bool):
                 extra[key] = "true" if value else "false"
-            elif isinstance(value, str) and value:
+            elif isinstance(value, str) and (value or key == "DeviceId"):
+                # An empty device id is kept: it marks a device Entra does not know,
+                # which rules for sign-ins from unknown devices look for.
                 extra[key] = value[:200]
+    # The named networks (trusted locations) the sign-in came from, as Sentinel writes
+    # them: a JSON list, "[]" when none matched.
+    networks = view.get("NetworkLocationDetails", "networkLocationDetails")
+    if isinstance(networks, list):
+        extra["NetworkLocationDetails"] = dumps(networks)[:300]
+    elif isinstance(networks, str) and networks.strip():
+        extra["NetworkLocationDetails"] = networks.strip()[:300]
 
 
 def _windows_named_fields(view: _View) -> dict[str, object]:

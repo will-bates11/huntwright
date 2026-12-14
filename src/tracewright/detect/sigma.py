@@ -122,6 +122,7 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "DeviceDetail.trustType": _extra("DeviceTrustType"),
         "DeviceDetail.isCompliant": _extra("DeviceIsCompliant"),
         "DeviceDetail.deviceId": _extra("DeviceId"),
+        "NetworkLocationDetails": _extra("NetworkLocationDetails"),
         "properties.deviceDetail.deviceId": _extra("DeviceId"),
         "ClientApp": _extra("ClientAppUsed"),
         "Username": "user_name",
@@ -179,6 +180,14 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "debugContext.debugData.logOnlySecurityData": _extra("logOnlySecurityData"),
     },
 }
+# Fields that hold one value for each item of a list in the log, such as Okta's target
+# list, stored in extra as a JSON array under the key given here. A rule value matches
+# when any item matches, as Sigma reads a field inside a list.
+_LIST_FIELDS: dict[str, dict[str, str]] = {
+    "okta": {"target.displayName": "targetDisplayNames"},
+}
+# Inside the EXISTS that walks a list field, each item is this column.
+_LIST_ITEM = "tw_item.v"
 # Sigma's azure product covers Entra ID's logs, which ingest labels entra, as well as
 # the Azure resource logs it labels azure.
 _PRODUCTS = {"azure": ("azure", "entra")}
@@ -1061,7 +1070,10 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
         if not words:
             raise RuleError("keyword list has no values")
         return _keyword_modified_sql(words, modifiers)
-    column = _column(field_name, context)
+    listed = _LIST_FIELDS.get(context.product, {}).get(field_name)
+    if listed is not None and {"fieldref", "exists", "cidr"} & set(modifiers):
+        raise RuleError(f"field {field_name} holds a list; fieldref, exists and cidr are not supported on it")
+    column = _LIST_ITEM if listed is not None else _column(field_name, context)
     matches = [name for name in modifiers if name in _MATCH_MODIFIERS]
     if len(matches) > 1:
         raise RuleError(f"field {field_name} has more than one match modifier")
@@ -1116,7 +1128,14 @@ def _field_sql(key: str, value: object, context: _Context) -> _Fragment:
             sql, bound = _predicate(column, match, variant, modifiers)
             sqls.append(sql)
             params.extend(bound)
-        parts.append(sqls[0] if len(sqls) == 1 else "(" + " OR ".join(sqls) + ")")
+        part = sqls[0] if len(sqls) == 1 else "(" + " OR ".join(sqls) + ")"
+        if listed is not None:
+            # Each rule value matches when any item of the list does, so all still needs
+            # every value to match some item. The key comes from _LIST_FIELDS, never from
+            # rule text. A missing list has no items and matches no value.
+            items = f"coalesce(json_extract_string(extra, '$.\"{listed}\"[*]'), CAST([] AS VARCHAR[]))"
+            part = f"EXISTS (SELECT 1 FROM unnest({items}) AS tw_item(v) WHERE {part})"
+        parts.append(part)
     return _Fragment(joiner.join(f"({part})" for part in parts), params, _KNOWN)
 
 
