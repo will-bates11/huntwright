@@ -301,8 +301,10 @@ def test_okta_record_is_mapped() -> None:
     assert event.severity == "medium"
     extra = json.loads(event.extra)
     assert (extra["country"], extra["threatSuspected"]) == ("United States", "false")
-    # Debug hashes and request paths are not kept.
-    assert "dtHash" not in event.extra and "/api/v1/x" not in event.extra
+    # Debug hashes are not kept. The request path is, because community Okta rules match
+    # on it; its query string is dropped (see test_sigma_cloud_fields).
+    assert "dtHash" not in event.extra
+    assert extra["requestUri"] == "/api/v1/x"
 
 
 @pytest.mark.parametrize(

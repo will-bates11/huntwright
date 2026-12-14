@@ -1371,12 +1371,25 @@ def _extra_microsoft(view: _View) -> str:
         "ServiceName",
         "Status",
         "SubStatus",
+        # Entra ID sign-in and audit fields, and Azure activity fields, that community
+        # Sigma rules check.
+        "ResultDescription",
+        "AuthenticationRequirement",
+        "ResourceDisplayName",
+        "RiskState",
+        "HomeTenantId",
+        "ResourceTenantId",
+        "OperationName",
+        "ActivityDisplayName",
+        "LoggedByService",
+        "ResourceId",
     )
     extra: dict[str, object] = {}
     for key in keep:
         value = view.get(key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool):
             extra[key] = value if not isinstance(value, str) else value[:200]
+    _entra_nested(view, extra)
     if view.get("Channel", "EventLog"):
         # Windows event log records: the fields community Sigma rules check.
         named = _windows_named_fields(view)
@@ -1392,6 +1405,41 @@ def _extra_microsoft(view: _View) -> str:
     if changed:
         extra["ModifiedProperties"] = changed
     return dumps(extra)
+
+
+def _entra_nested(view: _View, extra: dict[str, object]) -> None:
+    """Entra ID sign-in fields that sit in nested objects, under the flat names Sentinel's
+    SigninLogs table uses. Graph and diagnostic exports keep the result in status and the
+    country in location; every export keeps the device in DeviceDetail."""
+    status = _as_obj(view.get("status", "Status"))
+    if isinstance(status, dict):
+        for key, name in (("ResultType", "errorCode"), ("ResultDescription", "failureReason")):
+            value = status.get(name)
+            if key not in extra and isinstance(value, (str, int)) and not isinstance(value, bool):
+                # Sentinel's SigninLogs table keeps the error code as text, so Graph's number
+                # is stored the same way and one rule value matches both exports.
+                extra[key] = str(value)[:200]
+    location = view.get("Location", "location")
+    if isinstance(location, str) and location.strip() and not location.lstrip().startswith("{"):
+        extra["Location"] = location.strip()[:200]
+    else:
+        place = _as_obj(location) or _as_obj(view.get("LocationDetails"))
+        if isinstance(place, dict):
+            country = place.get("countryOrRegion")
+            if isinstance(country, str) and country:
+                extra["Location"] = country[:200]
+    device = _as_obj(view.get("DeviceDetail", "deviceDetail"))
+    if isinstance(device, dict):
+        for key, name in (
+            ("DeviceId", "deviceId"),
+            ("DeviceTrustType", "trustType"),
+            ("DeviceIsCompliant", "isCompliant"),
+        ):
+            value = device.get(name)
+            if isinstance(value, bool):
+                extra[key] = "true" if value else "false"
+            elif isinstance(value, str) and value:
+                extra[key] = value[:200]
 
 
 def _windows_named_fields(view: _View) -> dict[str, object]:

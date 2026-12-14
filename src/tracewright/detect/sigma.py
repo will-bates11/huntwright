@@ -90,6 +90,80 @@ _KNOWN_MODIFIERS = {
     "fieldref",
     "expand",
 }
+
+
+def _extra(key: str) -> str:
+    return f"json_extract_string(extra, '$.\"{key}\"')"
+
+
+# Field names that community rules for one product use, and where ingest keeps each. They
+# are looked up only for that product's rules, because names such as category, location
+# and eventType mean other things in other logs. Keys and expressions are fixed here, never
+# taken from rule text.
+_OPERATION = f"coalesce({_extra('OperationNameValue')}, {_extra('OperationName')})"
+_ACTIVITY = f"coalesce({_extra('ActivityDisplayName')}, {_extra('OperationName')})"
+_SOURCE_FIELDS: dict[str, dict[str, str]] = {
+    # Entra ID sign-in and audit logs and Azure activity logs, under the names of Azure
+    # Monitor's diagnostic export and Sentinel's tables. An activity log's operationName
+    # is the resource provider path (MICROSOFT.NETWORK/.../WRITE), which Sentinel's
+    # AzureActivity table keeps as OperationNameValue.
+    "azure": {
+        "ResultType": _extra("ResultType"),
+        "resultType": _extra("ResultType"),
+        "ResultDescription": _extra("ResultDescription"),
+        "AuthenticationRequirement": _extra("AuthenticationRequirement"),
+        "properties.authenticationRequirement": _extra("AuthenticationRequirement"),
+        "ResourceDisplayName": _extra("ResourceDisplayName"),
+        "ConditionalAccessStatus": _extra("ConditionalAccessStatus"),
+        "conditionalAccessStatus": _extra("ConditionalAccessStatus"),
+        "RiskState": _extra("RiskState"),
+        "DeviceDetail.trusttype": _extra("DeviceTrustType"),
+        "DeviceDetail.trustType": _extra("DeviceTrustType"),
+        "DeviceDetail.isCompliant": _extra("DeviceIsCompliant"),
+        "DeviceDetail.deviceId": _extra("DeviceId"),
+        "properties.deviceDetail.deviceId": _extra("DeviceId"),
+        "ClientApp": _extra("ClientAppUsed"),
+        "Username": "user_name",
+        "Location": _extra("Location"),
+        "location": _extra("Location"),
+        "AppId": _extra("AppId"),
+        "appId": _extra("AppId"),
+        "properties.appId": _extra("AppId"),
+        "HomeTenantId": _extra("HomeTenantId"),
+        "homeTenantId": _extra("HomeTenantId"),
+        "ResourceTenantId": _extra("ResourceTenantId"),
+        "resourceTenantId": _extra("ResourceTenantId"),
+        "callerIpAddress": "source_ip",
+        "Category": _extra("Category"),
+        "category": _extra("Category"),
+        "OperationName": _OPERATION,
+        "operationName": _OPERATION,
+        "ActivityDisplayName": _ACTIVITY,
+        "properties.message": _ACTIVITY,
+        "LoggedByService": _extra("LoggedByService"),
+        "resourceId": _extra("ResourceId"),
+        # Who started an audited change; ingest names that account as the event's user.
+        "properties.initiatedBy": "user_name",
+        "Initiatedby": "user_name",
+    },
+    # Okta System Log, under its own JSON paths.
+    "okta": {
+        "eventType": "event_action",
+        "displayMessage": "message",
+        "actor.alternateId": "user_name",
+        "client.ipAddress": "source_ip",
+        "outcome.result": _extra("result"),
+        "outcome.reason": _extra("reason"),
+        "legacyEventType": _extra("legacyEventType"),
+        "securityContext.isProxy": _extra("isProxy"),
+        "debugContext.debugData.behaviors": _extra("behaviors"),
+        "debugContext.debugData.requestUri": _extra("requestUri"),
+        "debugContext.debugData.logOnlySecurityData": _extra("logOnlySecurityData"),
+    },
+}
+# Sigma's azure product covers Entra ID's logs, which ingest labels entra, as well as
+# the Azure resource logs it labels azure.
+_PRODUCTS = {"azure": ("azure", "entra")}
 # A placeholder in a value with expand, as %name%. Names are kept to a plain set so a
 # literal percent sign elsewhere in a value is not read as one.
 _PLACEHOLDER = re.compile(r"%([A-Za-z0-9_.-]{1,64})%")
@@ -328,6 +402,8 @@ class _Context:
     # placeholder with no values fails, as a placeholder left in would match nothing and
     # one read as a wildcard would match everything.
     placeholders: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # The rule's log source product, lowered, for names only one product's rules use.
+    product: str = ""
 
     def note(self, name: str) -> None:
         if name not in self.unknown:
@@ -449,7 +525,8 @@ def compile_rule(
     level = _level(raw.get("level"))
     logsource = raw.get("logsource") or {}
     source_sql, source_params = _logsource_sql(title, logsource)
-    context = _Context(auditd=_is_auditd_source(logsource), placeholders=placeholders or {})
+    product = str(logsource.get("product") or "").lower() if isinstance(logsource, dict) else ""
+    context = _Context(auditd=_is_auditd_source(logsource), placeholders=placeholders or {}, product=product)
     try:
         if count is not None and timeframe is not None:
             sel_name = count.group("sel")
@@ -827,7 +904,11 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
     product = str(logsource.get("product") or "").lower()
     service = str(logsource.get("service") or "").lower()
     category = str(logsource.get("category") or "").lower()
-    if product:
+    if product in _PRODUCTS:
+        names = _PRODUCTS[product]
+        clauses.append(f"lower(log_product) IN ({', '.join('?' for _ in names)})")
+        params.extend(names)
+    elif product:
         clauses.append("lower(log_product) = ?")
         params.append(product)
     if service:
@@ -936,7 +1017,11 @@ def _column(field_name: str, context: _Context) -> str | None:
         raise RuleError(f"unknown field {field_name[:60]!r}")
     if context.auditd and _AUDITD_FIELD.fullmatch(field_name):
         return f"json_extract_string(extra, '$.\"{field_name}\"')"
-    column = FIELD_MAP.get(field_name) or SIGMA_FIELD_MAP.get(field_name)
+    column = (
+        _SOURCE_FIELDS.get(context.product, {}).get(field_name)
+        or FIELD_MAP.get(field_name)
+        or SIGMA_FIELD_MAP.get(field_name)
+    )
     if column is None and field_name in _EXTRA_FIELDS:
         # The name comes from a fixed list, never from rule text, so it is safe in SQL.
         column = f"json_extract_string(extra, '$.\"{field_name}\"')"

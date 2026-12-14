@@ -263,6 +263,8 @@ SIGMA_EXTRA_FIELDS: tuple[str, ...] = (
     "SidList",
     "RequestedPolicy",
     "WorkstationName",
+    "ComputerName",
+    "PasswordLastSet",
     "TargetName",
     "ServerName",
     "ServerAddress",

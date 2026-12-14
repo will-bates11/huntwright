@@ -7,6 +7,7 @@ debug blobs can hold secrets or bulk data and are never stored whole.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import unquote
 
@@ -276,6 +277,26 @@ def _okta_targets(record: dict[str, Any]) -> tuple[str | None, str | None]:
     return user, ", ".join(names[:5]) or None
 
 
+# A path segment that looks like an opaque token or id: long, URL-safe, with a digit.
+_OPAQUE_SEGMENT = re.compile(r"^[A-Za-z0-9_.~-]{16,}$")
+
+
+def _request_path(request: str) -> str:
+    """An Okta request URI without the parts that can hold secrets.
+
+    The query string and fragment can carry authorization codes and tokens, and some
+    paths carry one too (password reset and activation links end in a recovery or
+    activation token), so the query is dropped and opaque segments are masked. Rules
+    match on the path's words (admin, authorize), which are kept.
+    """
+    path = request.split("?", 1)[0].split("#", 1)[0]
+    segments = [
+        "{token}" if _OPAQUE_SEGMENT.match(part) and any(ch.isdigit() for ch in part) else part
+        for part in path.split("/")
+    ]
+    return "/".join(segments)[:400]
+
+
 def _okta(record: dict[str, Any]) -> Event:
     actor = _obj(record.get("actor"))
     client = _obj(record.get("client"))
@@ -319,6 +340,13 @@ def _okta(record: dict[str, Any]) -> Event:
         kept = _scalar(value, 400)
         if kept is not None:
             extra[key] = kept
+    request = text(debug.get("requestUri"), 2000)
+    if request:
+        extra["requestUri"] = _request_path(request)
+    # Okta's risk and behavior summary, a JSON text that rules search for words in.
+    security_data = text(debug.get("logOnlySecurityData"), 2000)
+    if security_data:
+        extra["logOnlySecurityData"] = security_data
 
     alert = event_type.startswith("security.threat.")
     return Event(
