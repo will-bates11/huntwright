@@ -14,7 +14,7 @@ from pathlib import Path
 
 from tracewright.files import PathRefusal, iter_log_files
 from tracewright.ingest.inventory import load_inventory_files
-from tracewright.ingest.normalize import normalize
+from tracewright.ingest.normalize import normalize_events
 from tracewright.ingest.read import ReadError, iter_records
 from tracewright.store import CaseStore
 
@@ -74,9 +74,9 @@ _MAX_WORKERS = 8
 # Upper bound on an explicit request, to keep a typo from starting thousands of processes.
 MAX_WORKERS_ALLOWED = 64
 
-# A normalized record: ("ok", line, provider, row), ("skip", line, "", None) or
-# ("error", line, "", None).
-_Outcome = tuple[str, int, str, tuple[object, ...] | None]
+# A normalized record: ("ok", line, provider, rows), ("skip", line, "", []) or
+# ("error", line, "", []). A record can hold several events, one row each.
+_Outcome = tuple[str, int, str, list[tuple[object, ...]]]
 
 
 def default_workers(inputs_bytes: int) -> int:
@@ -178,14 +178,14 @@ def _normalize_batch(src: str, items: list[tuple[int, dict[str, object]]]) -> li
     out: list[_Outcome] = []
     for line_no, record in items:
         try:
-            event = normalize(record, path, line_no)
+            events = normalize_events(record, path, line_no)
         except Exception:
-            out.append(("error", line_no, "", None))
+            out.append(("error", line_no, "", []))
             continue
-        if event is None:
-            out.append(("skip", line_no, "", None))
+        if not events:
+            out.append(("skip", line_no, "", []))
             continue
-        out.append(("ok", line_no, event.event_provider, event.as_tuple()))
+        out.append(("ok", line_no, events[0].event_provider, [event.as_tuple() for event in events]))
     return out
 
 
@@ -223,12 +223,12 @@ def _load_file(
             if kind == "error":
                 malformed += 1
                 _remember_error(report, resolved, line_no, "normalize", limit_errors)
-            elif kind == "skip" or row is None:
+            elif kind == "skip" or not row:
                 skipped += 1
                 report.skip_reasons["no_timestamp_no_action"] = report.skip_reasons.get("no_timestamp_no_action", 0) + 1
             else:
-                providers[provider] = providers.get(provider, 0) + 1
-                rows.append(row)
+                providers[provider] = providers.get(provider, 0) + len(row)
+                rows.extend(row)
         if len(rows) >= _INSERT_ROWS:
             stored += store.insert_rows(rows)
             rows.clear()

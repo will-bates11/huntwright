@@ -13,6 +13,7 @@ from typing import Any
 
 from tracewright.files import dataset_name
 from tracewright.ingest.auditd import AUDITD_KEY, auditd_event
+from tracewright.ingest.elastic_auditd import audit_records, is_elastic_audit
 from tracewright.ingest.fields import as_obj as _as_obj
 from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
@@ -131,28 +132,58 @@ _TIME_KEYS = (
 
 
 def normalize(record: dict[str, Any], path: Path, line_no: int) -> Event | None:
+    events = normalize_events(record, path, line_no)
+    return events[0] if events else None
+
+
+def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[Event]:
+    """The events in one record. Most records hold one; an Elastic audit document holds
+    one for each audit record in it."""
     if not isinstance(record, dict):
-        return None
+        return []
     audit = record.get(AUDITD_KEY)
     if isinstance(audit, dict):
         event = auditd_event(audit)
         if event is None or event.event_time is None:
-            return None
-        return event.seal(str(path), line_no)
+            return []
+        return [event.seal(str(path), line_no)]
     # Elasticsearch search hits wrap the ECS document. A field named _source without
     # hit metadata is left alone.
     source = record.get("_source")
     if isinstance(source, dict) and ("_index" in record or "_id" in record):
         record = source
     merged = _unwrap_syslog_sysmon(_unwrap_diagnostic(_unwrap_audit(record)))
+    if _is_elastic(merged, path) and is_elastic_audit(merged):
+        audits = _elastic_audit_events(merged, path)
+        if audits:
+            return [event.seal(str(path), line_no) for event in audits]
     event = saas_event(merged)
     if event is None:
         event = _from_elastic(merged, path) if _is_elastic(merged, path) else _from_microsoft(merged, path)
     if event is None:
-        return None
+        return []
     if event.event_time is None and not event.event_action:
-        return None
-    return event.seal(str(path), line_no)
+        return []
+    return [event.seal(str(path), line_no)]
+
+
+def _elastic_audit_events(record: dict[str, Any], path: Path) -> list[Event]:
+    """An Elastic audit document's records as the audit log reader stores them, so the
+    auditd rules read the same field names from either source."""
+    dataset = str(_ecs(record, "event.dataset") or _ecs(record, "data_stream.dataset") or dataset_name(path))
+    host = _text(_ecs(record, "host.name")) or _text(_ecs(record, "host.hostname"))
+    host_id = _text(_ecs(record, "host.id"))
+    events: list[Event] = []
+    for audit in audit_records(record):
+        event = auditd_event(audit)
+        if event is None or event.event_time is None:
+            continue
+        event.event_dataset = dataset
+        event.event_provider = "elastic"
+        event.host_name = event.host_name or host
+        event.host_id = event.host_id or host_id
+        events.append(event)
+    return events
 
 
 def _unwrap_audit(record: dict[str, Any]) -> dict[str, Any]:
