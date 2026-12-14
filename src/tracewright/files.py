@@ -47,6 +47,14 @@ LOG_SUFFIXES = (
     ".evtx",
 )
 
+# Syslog text files keep the names the system gave them, with no log suffix: auth.log,
+# secure, syslog and messages, and their rotations (auth.log.1, secure-20261214,
+# syslog.2.gz).
+_SYSLOG_NAME = re.compile(
+    r"(?:auth\.log|syslog|messages|secure|kern\.log|daemon\.log|user\.log|cron|maillog|mail\.log)"
+    r"(?:[.-]\d{1,8})?(?:\.gz)?"
+)
+
 _CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
@@ -73,7 +81,11 @@ def is_log_file(path: Path) -> bool:
     name = path.name.casefold()
     if name in SKIP_FILE_NAMES or name.startswith("."):
         return False
-    return any(name.endswith(suffix) for suffix in LOG_SUFFIXES)
+    return any(name.endswith(suffix) for suffix in LOG_SUFFIXES) or is_syslog_name(path)
+
+
+def is_syslog_name(path: Path) -> bool:
+    return _SYSLOG_NAME.fullmatch(path.name.casefold()) is not None
 
 
 def dataset_name(path: Path) -> str:

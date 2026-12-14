@@ -1,6 +1,6 @@
 """Streaming readers for JSONL, NDJSON, JSON documents, TSV, Windows event XML, Windows
-event log files (.evtx), Splunk's text rendering of Windows event logs, and Linux audit
-logs (audit.log and ausearch output).
+event log files (.evtx), Splunk's text rendering of Windows event logs, Linux audit
+logs (audit.log and ausearch output), and Linux syslog text files.
 
 Malformed records are counted and skipped. A single bad line never aborts the file.
 Line and element buffers are capped so one huge record cannot exhaust memory.
@@ -19,7 +19,8 @@ from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from tracewright.ingest import auditd
+from tracewright.files import is_syslog_name
+from tracewright.ingest import auditd, syslog
 from tracewright.jsonutil import loads
 
 MAX_RECORD_BYTES = 8 * 1024 * 1024
@@ -60,6 +61,9 @@ def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, 
             return
         mode = _sniff(path, header)
         stream = _chain(header, handle)
+        if mode == "syslog":
+            yield from _iter_syslog(stream, text_zone, _written(path))
+            return
         if mode == "lines":
             yield from _iter_lines(stream)
         elif mode == "xml":
@@ -94,6 +98,11 @@ def _sniff(path: Path, header: bytes) -> str:
         return "winevent_text"
     if _is_auditd(sample):
         return "auditd"
+    if _is_syslog(sample):
+        return "syslog"
+    if is_syslog_name(path):
+        # A file named like a system log that holds something else is not read as JSON.
+        return "unknown"
     if b"\n" in sample:
         # Split the stripped sample so leading blank lines do not hide line-delimited JSON.
         first, rest = sample.split(b"\n", 1)
@@ -117,6 +126,38 @@ def _is_auditd(sample: bytes) -> bool:
             continue
         return auditd.is_audit_line(line)
     return False
+
+
+def _is_syslog(sample: bytes) -> bool:
+    lines = [line for line in (raw.decode("utf-8", "replace").strip() for raw in sample.split(b"\n")[:12]) if line]
+    lines = [line for line in lines if not syslog.skippable(line)][:8]
+    if not lines or not syslog.is_syslog_line(lines[0]):
+        return False
+    # The first line has a program tag; daemons that write none ("syslogd 1.4.1: restart.")
+    # still carry the time and host. The last line of the sample may be cut, so most
+    # lines, not all, must read.
+    return sum(syslog.has_syslog_header(line) for line in lines) * 4 >= len(lines) * 3
+
+
+def _written(path: Path) -> datetime:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    except (OSError, OverflowError, ValueError):
+        return datetime.now(UTC)
+
+
+def _iter_syslog(
+    chunks: Iterator[bytes], zone: tzinfo, reference: datetime
+) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    for number, raw in enumerate(_text_lines(chunks), start=1):
+        line = raw.decode("utf-8", "replace").strip()
+        if not line or syslog.skippable(line):
+            continue
+        record = syslog.parse_line(line, zone, reference)
+        if record is None:
+            yield ReadError(number, "syslog")
+            continue
+        yield number, {syslog.SYSLOG_KEY: record}
 
 
 def _iter_auditd(chunks: Iterator[bytes], zone: tzinfo) -> Iterator[tuple[int, dict[str, object]] | ReadError]:

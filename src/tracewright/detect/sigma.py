@@ -160,6 +160,19 @@ _WINDOWS_SERVICES = {service: service for service in WINDOWS_CHANNEL_SERVICES.va
 _WINDOWS_SERVICES["powershell-classic"] = "powershell"
 # SigmaHQ still names the Service Bus client log by its provider in some rules.
 _WINDOWS_SERVICES["microsoft-servicebus-client"] = "servicebus-client"
+
+# Linux services that Sigma names by the daemon that writes them. Syslog keeps no
+# separate stream per daemon, so each one is the lines its programs wrote to auth or
+# syslog files.
+_LINUX_PROGRAMS = {
+    "sshd": ("sshd", "sshd-session"),
+    "cron": ("cron", "crond"),
+    "sudo": ("sudo",),
+    "vsftpd": ("vsftpd",),
+    "clamav": ("clamd", "freshclam", "clamscan", "clamonacc"),
+    "guacamole": ("guacd",),
+}
+
 # event.category values ingest writes, which Tracewright's own rules may name.
 _OWN_CATEGORIES = {
     "authentication",
@@ -805,8 +818,17 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             if service not in _WINDOWS_SERVICES:
                 raise RuleError(f"{title}: unsupported log source windows/{service}")
             service = _WINDOWS_SERVICES[service]
-        clauses.append("lower(log_service) = ?")
-        params.append(service)
+        if product == "linux" and service in _LINUX_PROGRAMS:
+            programs = _LINUX_PROGRAMS[service]
+            marks = ", ".join("?" for _ in programs)
+            clauses.append(f"(lower(log_service) IN ('auth', 'syslog') AND lower(process_name) IN ({marks}))")
+            params.extend(programs)
+        elif product == "linux" and service == "syslog":
+            # Sigma's syslog is every message a syslog daemon took in, auth lines included.
+            clauses.append("lower(log_service) IN ('auth', 'syslog')")
+        else:
+            clauses.append("lower(log_service) = ?")
+            params.append(service)
     if category:
         if product == "linux" and category in _LINUX_CATEGORIES:
             codes = _LINUX_CATEGORIES[category]

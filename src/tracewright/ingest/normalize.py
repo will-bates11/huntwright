@@ -19,6 +19,7 @@ from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
 from tracewright.ingest.read import parse_event_xml
 from tracewright.ingest.saas import saas_event
+from tracewright.ingest.syslog import SYSLOG_KEY, syslog_event
 from tracewright.jsonutil import dumps
 from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
 from tracewright.schema import SIGMA_EXTRA_FIELDS, windows_service
@@ -147,6 +148,10 @@ def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[E
         if event is None or event.event_time is None:
             return []
         return [event.seal(str(path), line_no)]
+    line = record.get(SYSLOG_KEY)
+    if isinstance(line, dict):
+        message = syslog_event(line)
+        return [message.seal(str(path), line_no)] if message is not None else []
     # Elasticsearch search hits wrap the ECS document. A field named _source without
     # hit metadata is left alone.
     source = record.get("_source")
