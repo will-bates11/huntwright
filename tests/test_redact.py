@@ -16,6 +16,10 @@ def test_redacts_password_assignment_but_keeps_key() -> None:
     assert "SuperSecretValue123" not in result.text
     assert "password" in result.text
     assert "password@" in result.text
+    # A password keeps no fingerprint; a client secret beside it keeps one.
+    assert result.fingerprints == ()
+    both = redact_text("password=SuperSecretValue123 client_secret=AnotherValue456")
+    assert len(both.fingerprints) == 1
 
 
 def test_redacts_cookie_and_sas() -> None:
@@ -31,6 +35,8 @@ def test_url_keeps_attack_syntax_and_drops_secret_param() -> None:
     assert "SuperSecretValue123" not in result.text
     assert "or" in result.text
     assert "password=" in result.text
+    assert result.fingerprints == ()
+    assert redact_url("/cb?code=abcdef123456&state=x").fingerprints
 
 
 # Command-line passwords below are invented and are split so no full value sits in source.

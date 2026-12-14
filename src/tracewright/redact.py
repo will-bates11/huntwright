@@ -1,7 +1,8 @@
 """Redact secrets before they are stored or exported.
 
 Replacements keep the secret type and the original character span, never the value.
-A short SHA-256 prefix is returned so the same secret can still be correlated.
+A short SHA-256 prefix is returned so the same token, key, or cookie can still be correlated.
+Passwords get none; see _UNPRINTED_KINDS.
 """
 
 from __future__ import annotations
@@ -112,9 +113,14 @@ def _secret_spans(value: str) -> list[tuple[int, int, str]]:
     return spans
 
 
-def _render(
-    value: str, spans: list[tuple[int, int, str]], unprinted: frozenset[tuple[int, int]] = frozenset()
-) -> Redaction:
+# Passwords get no fingerprint. A short unsalted hash of a password a person chose can be
+# guessed offline, and as an event's token hash it would link unrelated events that reuse
+# one password as if they shared a session. Tokens, keys and cookies keep theirs, so the
+# same stolen token can still be followed across events.
+_UNPRINTED_KINDS = frozenset({"password", "passwd", "pwd"})
+
+
+def _render(value: str, spans: list[tuple[int, int, str]]) -> Redaction:
     if not spans:
         return Redaction(value, ())
 
@@ -133,7 +139,7 @@ def _render(
     for start, end, kind in chosen:
         pieces.append(value[last:start])
         secret = value[start:end]
-        if len(secret) >= 6 and (start, end) not in unprinted:
+        if len(secret) >= 6 and kind not in _UNPRINTED_KINDS:
             prints.append(fingerprint(secret))
         pieces.append(_marker(kind, start, end))
         last = end
@@ -180,11 +186,7 @@ def redact_command_line(value: str) -> Redaction:
     if "net" in lowered:
         for match in _CMD_NET.finditer(value):
             spans.extend(_net_password(value, match.end(), match.group(1).lower()))
-    # No fingerprint for these: a short unsalted hash of a typed password can be guessed
-    # offline, and it would otherwise become the event's token hash and link unrelated
-    # commands that reuse one password as if they shared a session.
-    unprinted = frozenset((start, end) for start, end, _ in spans)
-    return _render(value, found + spans, unprinted=unprinted)
+    return _render(value, found + spans)
 
 
 def _net_password(value: str, offset: int, verb: str) -> list[tuple[int, int, str]]:
@@ -234,7 +236,8 @@ def redact_url(value: str) -> Redaction:
     new_pairs: list[str] = []
     for key, item in pairs:
         if key.lower() in _SENSITIVE_PARAMS:
-            prints.append(fingerprint(item) if item else fingerprint(key))
+            if key.lower() not in _UNPRINTED_KINDS:
+                prints.append(fingerprint(item) if item else fingerprint(key))
             new_pairs.append(f"{key}={_marker('param', 0, len(item))}")
             continue
         red = redact_text(item)
