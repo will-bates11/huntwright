@@ -270,6 +270,22 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "DeliveryAction": _extra("DeliveryAction"),
         "Payload": _extra("Payload"),
     },
+    # Kubernetes API server audit events (audit.k8s.io), raw or from Elastic's integration.
+    # The object reference is kept in extra; some community rules name its apiGroup bare.
+    # responseStatus.code is the HTTP status: the authorization decision is stored apart.
+    "kubernetes": {
+        "verb": "event_action",
+        "objectRef.resource": _extra("k8sResource"),
+        "objectRef.subresource": _extra("k8sSubresource"),
+        "objectRef.namespace": _extra("k8sNamespace"),
+        "objectRef.apiGroup": _extra("k8sApiGroup"),
+        "apiGroup": _extra("k8sApiGroup"),
+        "requestURI": "url_path",
+        "userAgent": "user_agent",
+        "responseStatus.code": "CAST(http_status AS VARCHAR)",
+        "user.username": "user_name",
+        "sourceIPs": "source_ip",
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",
@@ -294,6 +310,8 @@ _LIST_FIELDS: dict[str, dict[str, str]] = {
         "data.protoPayload.authorizationInfo.permission": "permissions",
         "protoPayload.authorizationInfo.permission": "permissions",
     },
+    # Pod specs in a request: every hostPath volume and every added capability.
+    "kubernetes": {"hostPath": "hostPaths", "capabilities": "capabilities"},
 }
 # Log sources no export Tracewright reads can carry. SigmaHQ's pim rules check
 # riskEventType on Privileged Identity Management alerts, which Microsoft's exports and
@@ -303,8 +321,8 @@ _UNSUPPORTED_SERVICES = {("azure", "pim")}
 # Inside the EXISTS that walks a list field, each item is this column.
 _LIST_ITEM = "tw_item.v"
 # Sigma's azure product covers Entra ID's logs, which ingest labels entra, as well as
-# the Azure resource logs it labels azure.
-_PRODUCTS = {"azure": ("azure", "entra"), "gcp": ("gcp", "google_workspace")}
+# the Azure resource logs it labels azure. Ingest labels Kubernetes audit events k8s.
+_PRODUCTS = {"azure": ("azure", "entra"), "gcp": ("gcp", "google_workspace"), "kubernetes": ("k8s",)}
 # Sigma's gcp services. Workspace audit logs come straight from the Reports API, stored
 # as google_workspace with the application as service, or, for the admin and login logs
 # that Workspace shares to Cloud Logging, as gcp audit entries from the application's
@@ -1120,7 +1138,11 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             clauses.append("lower(log_service) = ?")
             params.append(service)
     if category:
-        if product == "linux" and category in _LINUX_CATEGORIES:
+        if product == "kubernetes" and category == "application":
+            # SigmaHQ adds this category to some audit rules; product and service already
+            # name the log, so it narrows nothing.
+            pass
+        elif product == "linux" and category in _LINUX_CATEGORIES:
             codes = _LINUX_CATEGORIES[category]
             marks = ", ".join("?" for _ in codes)
             clauses.append(f"(lower(log_service) = 'sysmon' AND event_code IN ({marks}))")

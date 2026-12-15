@@ -19,9 +19,9 @@ from tracewright.ingest.fields import as_obj as _as_obj
 from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
 from tracewright.ingest.read import parse_event_xml
-from tracewright.ingest.saas import saas_event
+from tracewright.ingest.saas import k8s_audit_extra, k8s_target, saas_event
 from tracewright.ingest.syslog import MESSAGE_CHARS, SYSLOG_KEY, split_tag, syslog_event
-from tracewright.jsonutil import dumps
+from tracewright.jsonutil import dumps, loads
 from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
 from tracewright.schema import SIGMA_EXTRA_FIELDS, windows_service
 from tracewright.timeutil import parse_time
@@ -1743,7 +1743,9 @@ def _ecs(record: dict[str, Any], dotted: str) -> Any:
 
 def _apply_vendor_shapes(event: Event, record: dict[str, Any]) -> None:
     """Fill columns from vendor objects that are not already ECS."""
-    audit = _nested_dict(record, "k8s", "audit")
+    # Elastic's Kubernetes integration writes the audit event under kubernetes.audit;
+    # older pipelines used k8s.audit.
+    audit = _nested_dict(record, "kubernetes", "audit") or _nested_dict(record, "k8s", "audit")
     if audit is not None:
         event.log_product = "k8s"
         event.log_service = "audit"
@@ -1763,21 +1765,23 @@ def _apply_vendor_shapes(event: Event, record: dict[str, Any]) -> None:
         uri = _text(audit.get("requestURI"), 1500)
         if uri:
             event.url_path = uri
-        ref = audit.get("objectRef")
-        if isinstance(ref, dict):
-            parts = [
-                _text(ref.get("namespace")) or "",
-                _text(ref.get("resource")) or "",
-                _text(ref.get("name")) or "",
-            ]
-            target = "/".join(part for part in parts if part)
-            if target:
-                event.target_resource = target
+        target = k8s_target(audit)
+        if target:
+            event.target_resource = target
         status = audit.get("responseStatus")
         if isinstance(status, dict):
             code = _port(status.get("code"))
             if code is not None:
                 event.http_status = code
+        agent = _text(audit.get("userAgent"), 800)
+        if agent and not event.user_agent:
+            event.user_agent = agent
+        found = k8s_audit_extra(audit)
+        if found:
+            current = loads(event.extra or "{}")
+            merged = current if isinstance(current, dict) else {}
+            merged.update(found)
+            event.extra = dumps(merged)
     graph = _nested_dict(record, "azure", "graphactivitylogs")
     if graph is not None:
         event.log_product = "azure"

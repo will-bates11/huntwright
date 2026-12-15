@@ -1,4 +1,4 @@
-"""Map AWS CloudTrail, Okta System Log, Google Workspace and Google Cloud audit records onto events.
+"""Map AWS CloudTrail, Okta System Log, Google Workspace, Google Cloud and Kubernetes audit records onto events.
 
 Each source is recognised by keys its own exports always carry, so a file needs no
 particular name. Only named fields are copied: request bodies, policy documents and
@@ -32,6 +32,8 @@ def saas_event(record: dict[str, Any]) -> Event | None:
         return _workspace(record)
     if _is_gcp_audit(record):
         return _gcp_audit(record)
+    if _is_k8s_audit(record):
+        return _k8s_audit(record)
     return None
 
 
@@ -837,5 +839,128 @@ def _gcp_audit(record: dict[str, Any]) -> Event:
         cloud_account_id=text(labels.get("project_id"), 100),
         cloud_region=text(labels.get("location") or labels.get("region") or labels.get("zone"), 60),
         cloud_service=service or None,
+        extra=dumps(extra),
+    )
+
+
+# Kubernetes API server audit -----------------------------------------------------------
+
+
+def _is_k8s_audit(record: dict[str, Any]) -> bool:
+    api = record.get("apiVersion")
+    return isinstance(api, str) and api.startswith("audit.k8s.io/") and record.get("kind") == "Event"
+
+
+# Object references are Kubernetes names: DNS labels and subdomains, and API group names.
+_K8S_NAME = re.compile(r"[A-Za-z0-9._-]{1,253}")
+_K8S_DECISION = re.compile(r"[a-z]{1,20}")
+_K8S_CAPABILITY = re.compile(r"[A-Za-z_]{1,40}")
+_K8S_HOST_PATH = re.compile(r"/[A-Za-z0-9._/@:+-]{0,250}")
+_K8S_LIST_MAX = 20
+_K8S_READ_VERBS = {"get", "list", "watch"}
+_K8S_REF_KEYS = (
+    ("resource", "k8sResource"),
+    ("subresource", "k8sSubresource"),
+    ("namespace", "k8sNamespace"),
+    ("apiGroup", "k8sApiGroup"),
+)
+
+
+def _k8s_pod_specs(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The pod specs in a request: a pod's own, or the template of a workload that makes pods."""
+    spec = _obj(request.get("spec"))
+    specs = [spec]
+    template = _obj(_obj(spec.get("template")).get("spec"))
+    if template:
+        specs.append(template)
+    # A CronJob nests its pod template one level further down, inside its job template.
+    job = _obj(_obj(_obj(spec.get("jobTemplate")).get("spec")).get("template")).get("spec")
+    if isinstance(job, dict):
+        specs.append(job)
+    return specs
+
+
+def _k8s_request_values(request: object) -> dict[str, list[str]]:
+    """Host paths mounted and capabilities added by the pods a request creates.
+
+    Only these are read from the request body. Container environments, commands and
+    config data can hold secrets and are never stored.
+    """
+    found: dict[str, list[str]] = {"hostPaths": [], "capabilities": []}
+    if not isinstance(request, dict):
+        return found
+    for spec in _k8s_pod_specs(request):
+        volumes = spec.get("volumes")
+        for volume in volumes[:_K8S_LIST_MAX] if isinstance(volumes, list) else []:
+            path = _obj(_obj(volume).get("hostPath")).get("path")
+            if isinstance(path, str) and _K8S_HOST_PATH.fullmatch(path):
+                found["hostPaths"].append(path)
+        for key in ("containers", "initContainers", "ephemeralContainers"):
+            containers = spec.get(key)
+            for container in containers[:_K8S_LIST_MAX] if isinstance(containers, list) else []:
+                added = _obj(_obj(_obj(container).get("securityContext")).get("capabilities")).get("add")
+                for name in added[:_K8S_LIST_MAX] if isinstance(added, list) else []:
+                    if isinstance(name, str) and _K8S_CAPABILITY.fullmatch(name):
+                        found["capabilities"].append(name)
+    return {key: list(dict.fromkeys(values))[:_K8S_LIST_MAX] for key, values in found.items()}
+
+
+def k8s_audit_extra(audit: dict[str, Any]) -> dict[str, object]:
+    """Fields of a Kubernetes audit event that community Sigma rules check, from the API
+    server's own JSON or Elastic's kubernetes.audit object."""
+    extra: dict[str, object] = {}
+    ref = _obj(audit.get("objectRef"))
+    for key, name in _K8S_REF_KEYS:
+        value = ref.get(key)
+        if isinstance(value, str) and _K8S_NAME.fullmatch(value):
+            extra[name] = value
+    annotations = _obj(audit.get("annotations"))
+    # Elastic writes the dots of annotation keys as underscores.
+    decision = annotations.get("authorization.k8s.io/decision", annotations.get("authorization_k8s_io/decision"))
+    if isinstance(decision, str) and _K8S_DECISION.fullmatch(decision):
+        extra["decision"] = decision
+    for key, values in _k8s_request_values(audit.get("requestObject")).items():
+        if values:
+            extra[key] = values
+    return extra
+
+
+def k8s_target(audit: dict[str, Any]) -> str | None:
+    ref = _obj(audit.get("objectRef"))
+    parts = [text(ref.get(key), 253) or "" for key in ("namespace", "resource", "name")]
+    return "/".join(part for part in parts if part) or None
+
+
+def _k8s_audit(record: dict[str, Any]) -> Event:
+    verb = text(record.get("verb"), 40)
+    user = _obj(record.get("user"))
+    sources = record.get("sourceIPs")
+    status = _obj(record.get("responseStatus")).get("code")
+    # Only an HTTP status fits the column; anything else in the field is dropped.
+    code = status if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 999 else None
+    extra = k8s_audit_extra(record)
+    outcome = "unknown"
+    if code is not None:
+        outcome = "success" if code < 400 else "failure"
+    if extra.get("decision") == "forbid":
+        outcome = "failure"
+    return Event(
+        event_time=parse_time(record.get("stageTimestamp") or record.get("requestReceivedTimestamp")),
+        event_kind="event",
+        event_category="iam",
+        event_type="access" if verb in _K8S_READ_VERBS else "change",
+        event_action=verb,
+        event_outcome=outcome,
+        event_dataset="k8s.audit",
+        event_provider="kubernetes",
+        log_product="k8s",
+        log_service="audit",
+        user_name=text(user.get("username"), 200),
+        source_ip=ip(sources[0]) if isinstance(sources, list) and sources else None,
+        user_agent=text(record.get("userAgent"), 800),
+        url_path=text(record.get("requestURI"), 1500),
+        http_status=code,
+        target_resource=k8s_target(record),
+        session_id=text(record.get("auditID"), 100),
         extra=dumps(extra),
     )
