@@ -1,5 +1,5 @@
 """Map AWS CloudTrail, Okta System Log, Google Workspace, Google Cloud, Kubernetes, GitHub and
-Atlassian Data Center audit records onto events.
+Atlassian Data Center audit records, and OpenCanary honeypot events, onto events.
 
 Each source is recognised by keys its own exports always carry, so a file needs no
 particular name. Only named fields are copied: request bodies, policy documents and
@@ -39,6 +39,8 @@ def saas_event(record: dict[str, Any]) -> Event | None:
         return _github_audit(record)
     if _is_atlassian_audit(record):
         return _atlassian_audit(record)
+    if _is_opencanary(record):
+        return _opencanary(record)
     return None
 
 
@@ -1106,5 +1108,102 @@ def _atlassian_audit(record: dict[str, Any]) -> Event:
         user_name=text(author.get("name"), 200),
         source_ip=ip(record.get("source")),
         target_resource=names[0].split(":", 1)[1] if names else None,
+        extra=dumps(extra),
+    )
+
+
+# OpenCanary honeypot ------------------------------------------------------------------
+
+
+# OpenCanary's log types, as its logger numbers them. Unknown types keep their number.
+_OPENCANARY_TYPES = {
+    1000: "canary started",
+    1001: "canary message",
+    2000: "ftp login attempt",
+    3000: "http get",
+    3001: "http post login attempt",
+    4000: "ssh new connection",
+    4001: "ssh remote version sent",
+    4002: "ssh login attempt",
+    5000: "smb file open",
+    5001: "port syn scan",
+    5002: "nmap os scan",
+    5003: "nmap null scan",
+    5004: "nmap xmas scan",
+    5005: "nmap fin scan",
+    6001: "telnet login attempt",
+    7001: "http proxy login attempt",
+    8001: "mysql login attempt",
+    9001: "mssql login sql auth",
+    9002: "mssql login windows auth",
+    10001: "tftp request",
+    11001: "ntp monlist request",
+    12001: "vnc connection attempt",
+    13001: "snmp command",
+    14001: "rdp connection attempt",
+    15001: "sip request",
+    16001: "git clone request",
+    17001: "redis command",
+}
+_OPENCANARY_NODE = re.compile(r"[A-Za-z0-9._-]{1,100}")
+
+
+def _is_opencanary(record: dict[str, Any]) -> bool:
+    logtype = record.get("logtype")
+    return (
+        isinstance(logtype, int)
+        and not isinstance(logtype, bool)
+        and "src_host" in record
+        and "node_id" in record
+        and ("utc_time" in record or "local_time" in record)
+    )
+
+
+def _port_number(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 65535:
+        return value
+    return None
+
+
+def opencanary_code(value: object) -> str | None:
+    """The log type as text, when it is a plausible OpenCanary log type."""
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 6:
+        value = int(value)
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 1_000_000:
+        return str(value)
+    return None
+
+
+def _opencanary(record: dict[str, Any]) -> Event:
+    logtype = record.get("logtype")
+    code = opencanary_code(logtype)
+    action = _OPENCANARY_TYPES.get(logtype) if isinstance(logtype, int) else None
+    node = record.get("node_id")
+    extra: dict[str, object] = {}
+    logdata = _obj(record.get("logdata"))
+    # Attackers type passwords into the honeypot; PASSWORD and every other logdata value
+    # except the user name are not kept. honeycred marks a planted credential being used.
+    user = text(logdata.get("USERNAME"), 100)
+    if user:
+        extra["username"] = user
+    if isinstance(record.get("honeycred"), bool):
+        extra["honeycred"] = record["honeycred"]
+    return Event(
+        event_time=parse_time(record.get("utc_time") or record.get("local_time")),
+        event_kind="alert",
+        event_category="network",
+        event_type="connection",
+        event_action=action or (f"logtype {code}" if code else None),
+        event_outcome="unknown",
+        event_code=code,
+        event_dataset="opencanary.events",
+        event_provider="opencanary",
+        log_product="opencanary",
+        log_service="events",
+        source_ip=ip(record.get("src_host")),
+        source_port=_port_number(record.get("src_port")),
+        destination_ip=ip(record.get("dst_host")),
+        destination_port=_port_number(record.get("dst_port")),
+        host_name=node if isinstance(node, str) and _OPENCANARY_NODE.fullmatch(node) else None,
         extra=dumps(extra),
     )

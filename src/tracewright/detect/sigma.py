@@ -312,6 +312,15 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "source": "source_ip",
         "method": _extra("method"),
     },
+    # OpenCanary honeypot events, raw or from Elastic. The log type is the event code.
+    "opencanary": {
+        "logtype": "event_code",
+        "src_host": "source_ip",
+        "src_port": "source_port",
+        "dst_host": "destination_ip",
+        "dst_port": "destination_port",
+        "node_id": "host_name",
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",
@@ -1171,9 +1180,9 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             clauses.append("lower(log_service) = ?")
             params.append(service)
     if category:
-        if product == "kubernetes" and category == "application":
-            # SigmaHQ adds this category to some audit rules; product and service already
-            # name the log, so it narrows nothing.
+        if product in {"kubernetes", "opencanary"} and category == "application":
+            # SigmaHQ adds this category to some Kubernetes audit rules and to its OpenCanary
+            # rules; the product already names the log, so it narrows nothing.
             pass
         elif product == "linux" and category in _LINUX_CATEGORIES:
             codes = _LINUX_CATEGORIES[category]
