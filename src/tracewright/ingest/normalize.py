@@ -454,6 +454,11 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
     dataset = table if table in _DIAGNOSTIC_TABLE_NAMES else dataset_name(path)
     provider, product, service, category = _microsoft_kind(dataset, path, view)
     when = parse_time(view.get(*_TIME_KEYS))
+    if when is None and view.get("Channel", "EventLog") is not None:
+        # NXLog writes the event's time only as EventTime, by default in the agent's local
+        # time with no offset. Such a time is read as UTC, which is right for agents set to
+        # UTC; a record that also has an @timestamp (added by a Logstash hop) keeps that.
+        when = parse_time(view.get("EventTime"))
     action = _action(view)
     code = _text(
         view.get("EventID", "EventId", "ResultType", "ErrorNumber", "RecordType", "statusCode", "ResponseStatusCode")

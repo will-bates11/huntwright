@@ -291,6 +291,20 @@ def test_quiet_commands_raise_nothing_new(tmp_path: Path) -> None:
     }
 
 
+def test_nxlog_event_time_is_read_when_nothing_else_gives_one(tmp_path: Path) -> None:
+    record = _flat(4624, DAY, channel="Security", TargetUserName="alee", LogonType=3, IpAddress="192.0.2.15")
+    # NXLog's own output, with no collector hop: EventTime is the only time on the record.
+    del record["@timestamp"]
+    del record["host"]
+    event = normalize(record, tmp_path / "nxlog.json", 1)
+    assert event is not None
+    assert event.event_time == DAY
+    # With a collector's @timestamp beside it, the @timestamp is kept as before.
+    stamped = _flat(4624, DAY, channel="Security", TargetUserName="alee", LogonType=3, IpAddress="192.0.2.15")
+    later = normalize(stamped, tmp_path / "nxlog.json", 1)
+    assert later is not None and later.event_time == DAY + timedelta(minutes=7)
+
+
 def test_remote_command_parsing() -> None:
     targets, account, password = remote_command("PsExec64.exe \\\\FS02 -u CORP\\svc_backup -p Secret1 cmd /c whoami")
     assert targets == ["FS02"]
