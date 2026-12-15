@@ -84,6 +84,7 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | Product | Service | Typical input |
 | --- | --- | --- |
 | entra | signinlogs | SigninLogs, AAD sign-in tables, Entra sign-in exports, Defender identity logons, Unified Audit Log `UserLoggedIn` and `UserLoginFailed` records from Entra ID |
+| entra | riskdetection | Entra ID Protection risk detections: Graph riskDetections, Sentinel AADUserRiskEvents, UserRiskEvents diagnostic exports |
 | entra | auditlogs | AuditLogs, directoryAudits, Unified Audit Log directory records (RecordType 8) |
 | azure | graph | MicrosoftGraphActivityLogs, GraphAPIAuditEvents |
 | azure | activitylogs | AzureActivity, Activity Log files |

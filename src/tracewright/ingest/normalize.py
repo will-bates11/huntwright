@@ -36,7 +36,8 @@ _SENTINEL: dict[str, Kind] = {
     "auditlogs": ("sentinel", "entra", "auditlogs", "iam"),
     "aadprovisioninglogs": ("sentinel", "entra", "auditlogs", "iam"),
     "aadriskyusers": ("sentinel", "entra", "signinlogs", "iam"),
-    "aaduserriskevents": ("sentinel", "entra", "signinlogs", "iam"),
+    # Identity Protection risk detections, under Sigma's service name for them.
+    "aaduserriskevents": ("sentinel", "entra", "riskdetection", "iam"),
     "microsoftgraphactivitylogs": ("sentinel", "azure", "graph", "cloud"),
     "azureactivity": ("sentinel", "azure", "activitylogs", "cloud"),
     "operation": ("sentinel", "azure", "activitylogs", "cloud"),
@@ -803,6 +804,9 @@ def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
         elif hint == "azure_activity":
             provider = "azure_activity"
         return (provider, product, service, category)
+    if "riskeventtype" in view.keys_lower() and {"detecteddatetime", "activitydatetime"} & view.keys_lower():
+        # A riskDetection from Microsoft Graph's Identity Protection API.
+        return ("entra", "entra", "riskdetection", "iam")
     if hint == "entra" or "createddatetime" in view.keys_lower():
         if "activitydisplayname" in view.keys_lower():
             return ("entra", "entra", "auditlogs", "iam")
@@ -1384,6 +1388,12 @@ def _extra_microsoft(view: _View) -> str:
         "LoggedByService",
         "ResourceId",
         "ResultReason",
+        # Identity Protection risk detections.
+        "RiskEventType",
+        "RiskLevel",
+        "RiskDetail",
+        "DetectionTimingType",
+        "TokenIssuerType",
     )
     extra: dict[str, object] = {}
     for key in keep:

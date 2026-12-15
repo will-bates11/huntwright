@@ -123,6 +123,16 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "DeviceDetail.isCompliant": _extra("DeviceIsCompliant"),
         "DeviceDetail.deviceId": _extra("DeviceId"),
         "NetworkLocationDetails": _extra("NetworkLocationDetails"),
+        # Identity Protection risk detections.
+        "riskEventType": _extra("RiskEventType"),
+        "RiskEventType": _extra("RiskEventType"),
+        "riskLevel": _extra("RiskLevel"),
+        "RiskLevel": _extra("RiskLevel"),
+        "riskState": _extra("RiskState"),
+        "riskDetail": _extra("RiskDetail"),
+        "RiskDetail": _extra("RiskDetail"),
+        "detectionTimingType": _extra("DetectionTimingType"),
+        "tokenIssuerType": _extra("TokenIssuerType"),
         "properties.deviceDetail.deviceId": _extra("DeviceId"),
         "ClientApp": _extra("ClientAppUsed"),
         "Username": "user_name",
@@ -186,6 +196,11 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
 _LIST_FIELDS: dict[str, dict[str, str]] = {
     "okta": {"target.displayName": "targetDisplayNames"},
 }
+# Log sources no export Tracewright reads can carry. SigmaHQ's pim rules check
+# riskEventType on Privileged Identity Management alerts, which Microsoft's exports and
+# APIs name by alert definition instead, so they are refused rather than left to match
+# nothing.
+_UNSUPPORTED_SERVICES = {("azure", "pim")}
 # Inside the EXISTS that walks a list field, each item is this column.
 _LIST_ITEM = "tw_item.v"
 # Sigma's azure product covers Entra ID's logs, which ingest labels entra, as well as
@@ -939,6 +954,8 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
         clauses.append("lower(log_product) = ?")
         params.append(product)
     if service:
+        if (product, service) in _UNSUPPORTED_SERVICES:
+            raise RuleError(f"{title}: unsupported log source {product}/{service}")
         if product == "windows":
             if service not in _WINDOWS_SERVICES:
                 raise RuleError(f"{title}: unsupported log source windows/{service}")

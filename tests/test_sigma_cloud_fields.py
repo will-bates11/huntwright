@@ -187,6 +187,53 @@ def _okta() -> dict:
     }
 
 
+def _risk_graph() -> dict:
+    """A riskDetection resource as Microsoft Graph's Identity Protection API returns it."""
+    return {
+        "id": "risk-1",
+        "riskEventType": "unlikelyTravel",
+        "riskState": "atRisk",
+        "riskLevel": "medium",
+        "riskDetail": "none",
+        "source": "IdentityProtection",
+        "detectionTimingType": "offline",
+        "activity": "signin",
+        "tokenIssuerType": "AzureAD",
+        "ipAddress": "203.0.113.9",
+        "activityDateTime": _iso(T0 - timedelta(minutes=6)),
+        "detectedDateTime": _iso(T0),
+        "userPrincipalName": "jordan@corp.example",
+        "location": {"city": "Springfield", "countryOrRegion": "US"},
+    }
+
+
+def _risk_sentinel() -> dict:
+    """An AADUserRiskEvents row as Sentinel exports it."""
+    return {
+        "TimeGenerated": _iso(T0),
+        "Type": "AADUserRiskEvents",
+        "RiskEventType": "leakedCredentials",
+        "RiskLevel": "high",
+        "RiskState": "atRisk",
+        "RiskDetail": "none",
+        "DetectionTimingType": "offline",
+        "Activity": "user",
+        "UserPrincipalName": "casey@corp.example",
+        "DetectedDateTime": _iso(T0),
+        "ActivityDateTime": _iso(T0 - timedelta(minutes=16)),
+    }
+
+
+def _risk_diagnostic() -> dict:
+    """A UserRiskEvents record from an Azure Monitor diagnostic export."""
+    return {
+        "time": _iso(T0 + timedelta(minutes=1)),
+        "category": "UserRiskEvents",
+        "operationName": "User Risk Detection",
+        "properties": {**_risk_graph(), "riskEventType": "passwordSpray", "userPrincipalName": "dee@corp.example"},
+    }
+
+
 @pytest.fixture(scope="module")
 def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
     root = tmp_path_factory.mktemp("cloud")
@@ -196,6 +243,9 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
     _write(logs / "AuditLogs.json", [_audit(), *_more_audits()])
     _write(logs / "AzureActivity.json", [_activity()])
     _write(logs / "okta-system-log.json", [_okta()])
+    _write(logs / "graph-risk-detections.json", [_risk_graph()])
+    _write(logs / "AADUserRiskEvents.json", [_risk_sentinel()])
+    _write(logs / "insights-logs-userriskevents.json", [_risk_diagnostic()])
     case = CaseStore(root / "case.duckdb")
     ingest_paths(case, [logs])
     case.rebuild_deduped(force=True)
@@ -300,7 +350,46 @@ def test_azure_product_covers_entra_and_azure_logs(store: CaseStore) -> None:
         f"SELECT DISTINCT log_product, log_service FROM events_deduped WHERE {rule.where_sql} ORDER BY 1, 2",
         rule.params,
     ).fetchall()
-    assert rows == [("azure", "activitylogs"), ("entra", "auditlogs"), ("entra", "signinlogs")]
+    assert rows == [
+        ("azure", "activitylogs"),
+        ("entra", "auditlogs"),
+        ("entra", "riskdetection"),
+        ("entra", "signinlogs"),
+    ]
+
+
+def test_risk_detections_from_every_export(store: CaseStore) -> None:
+    risk = {"product": "azure", "service": "riskdetection"}
+    expected = {
+        "unlikelyTravel": ["jordan@corp.example"],
+        "leakedCredentials": ["casey@corp.example"],
+        "passwordSpray": ["dee@corp.example"],
+    }
+    for kind, users in expected.items():
+        assert _users(store, risk, {"selection": {"riskEventType": kind}}) == users
+    detail = {"riskLevel": "medium", "detectionTimingType": "offline", "tokenIssuerType": "AzureAD"}
+    assert _users(store, risk, {"selection": detail}) == ["dee@corp.example", "jordan@corp.example"]
+
+
+def test_risk_detections_are_not_sign_ins(store: CaseStore) -> None:
+    # A risk detection names a user and often an address, but it is not a logon, so it must
+    # not reach rules or analytics that read sign-in logs.
+    signins = {"product": "azure", "service": "signinlogs"}
+    assert "dee@corp.example" not in _users(store, signins, {"selection": {"Username|endswith": "@corp.example"}})
+    count = store.execute(
+        "SELECT count(*) FROM events_deduped WHERE log_service = 'riskdetection' AND log_product = 'entra'"
+    ).fetchone()
+    assert count == (3,)
+
+
+def test_pim_alert_rules_are_refused() -> None:
+    raw = {
+        "title": "pim",
+        "logsource": {"product": "azure", "service": "pim"},
+        "detection": {"selection": {"riskEventType": "staleSignInAlertIncident"}, "condition": "selection"},
+    }
+    with pytest.raises(RuleError, match="unsupported log source"):
+        compile_rule(raw)
 
 
 def test_okta_system_log_paths(store: CaseStore) -> None:
