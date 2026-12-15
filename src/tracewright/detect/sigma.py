@@ -103,6 +103,14 @@ def _extra(key: str) -> str:
 _OPERATION = f"coalesce({_extra('OperationNameValue')}, {_extra('OperationName')})"
 _ACTIVITY = f"coalesce({_extra('ActivityDisplayName')}, {_extra('OperationName')})"
 _CHANGED = f"concat_ws('; ', {_extra('ModifiedProperties')}, {_extra('ModifiedValues')})"
+_GCP_SERVICE = (
+    "CASE WHEN lower(log_product) = 'google_workspace' "
+    "THEN lower(log_service) || '.googleapis.com' ELSE cloud_service END"
+)
+# Only the audit log kind of logName is stored (activity, data_access and so on); the
+# project or organization part before it is dropped.
+_GCP_LOG_NAME = f"'cloudaudit.googleapis.com/' || {_extra('logKind')}"
+_GWS_EVENT = f"coalesce({_extra('eventName')}, event_action)"
 _SOURCE_FIELDS: dict[str, dict[str, str]] = {
     # Entra ID sign-in and audit logs and Azure activity logs, under the names of Azure
     # Monitor's diagnostic export and Sentinel's tables. An activity log's operationName
@@ -175,6 +183,29 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "properties.initiatedBy": "user_name",
         "Initiatedby": "user_name",
     },
+    # Google Cloud audit logs and Google Workspace audit logs, under the names of Cloud
+    # Logging's export, Elastic's gcp.audit fields and the Reports API. A Reports API
+    # record names its application (admin, login) where Cloud Logging names the service
+    # (admin.googleapis.com), so both read as the service name.
+    "gcp": {
+        "gcp.audit.method_name": "event_action",
+        "protoPayload.methodName": "event_action",
+        "data.protoPayload.methodName": "event_action",
+        "protoPayload.serviceName": _GCP_SERVICE,
+        "data.protoPayload.serviceName": _GCP_SERVICE,
+        "eventService": _GCP_SERVICE,
+        "protoPayload.resource.type": _extra("resourceType"),
+        "data.protoPayload.resource.type": _extra("resourceType"),
+        "protoPayload.logName": _GCP_LOG_NAME,
+        "data.protoPayload.logName": _GCP_LOG_NAME,
+        "data.protoPayload.authorizationInfo.granted": _extra("permissionsGranted"),
+        "protoPayload.authorizationInfo.granted": _extra("permissionsGranted"),
+        "eventName": _GWS_EVENT,
+        "data.protoPayload.metadata.event.eventName": _GWS_EVENT,
+        "protoPayload.metadata.event.eventName": _GWS_EVENT,
+        "setting_name": _extra("SETTING_NAME"),
+        "new_value": _extra("NEW_VALUE"),
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",
@@ -195,6 +226,10 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
 # when any item matches, as Sigma reads a field inside a list.
 _LIST_FIELDS: dict[str, dict[str, str]] = {
     "okta": {"target.displayName": "targetDisplayNames"},
+    "gcp": {
+        "data.protoPayload.authorizationInfo.permission": "permissions",
+        "protoPayload.authorizationInfo.permission": "permissions",
+    },
 }
 # Log sources no export Tracewright reads can carry. SigmaHQ's pim rules check
 # riskEventType on Privileged Identity Management alerts, which Microsoft's exports and
@@ -205,7 +240,20 @@ _UNSUPPORTED_SERVICES = {("azure", "pim")}
 _LIST_ITEM = "tw_item.v"
 # Sigma's azure product covers Entra ID's logs, which ingest labels entra, as well as
 # the Azure resource logs it labels azure.
-_PRODUCTS = {"azure": ("azure", "entra")}
+_PRODUCTS = {"azure": ("azure", "entra"), "gcp": ("gcp", "google_workspace")}
+# Sigma's gcp services. Workspace audit logs come straight from the Reports API, stored
+# as google_workspace with the application as service, or, for the admin and login logs
+# that Workspace shares to Cloud Logging, as gcp audit entries from the application's
+# service. Other Google APIs (drive.googleapis.com) log their own calls under the same
+# host names, so only those two are read from Cloud Logging.
+_GCP_AUDIT_SQL = "(lower(log_product) = 'gcp' AND lower(log_service) = 'audit')"
+_GWS_REPORTS_SQL = "(lower(log_product) = 'google_workspace' AND lower(log_service) = ?)"
+_GWS_SHARED_SQL = (
+    "((lower(log_product) = 'google_workspace' AND lower(log_service) = ?) "
+    "OR (lower(log_product) = 'gcp' AND lower(cloud_service) = ?))"
+)
+_GWS_SHARED_APPLICATIONS = {"admin", "login"}
+_GWS_PREFIX = "google_workspace."
 # A placeholder in a value with expand, as %name%. Names are kept to a plain set so a
 # literal percent sign elsewhere in a value is not read as one.
 _PLACEHOLDER = re.compile(r"%([A-Za-z0-9_.-]{1,64})%")
@@ -960,7 +1008,20 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             if service not in _WINDOWS_SERVICES:
                 raise RuleError(f"{title}: unsupported log source windows/{service}")
             service = _WINDOWS_SERVICES[service]
-        if product == "linux" and service in _LINUX_PROGRAMS:
+        if product == "gcp":
+            if service == "gcp.audit":
+                clauses.append(_GCP_AUDIT_SQL)
+            elif service.startswith(_GWS_PREFIX) and re.fullmatch(r"[a-z_]{1,40}", service[len(_GWS_PREFIX) :]):
+                application = service[len(_GWS_PREFIX) :]
+                if application in _GWS_SHARED_APPLICATIONS:
+                    clauses.append(_GWS_SHARED_SQL)
+                    params.extend([application, f"{application}.googleapis.com"])
+                else:
+                    clauses.append(_GWS_REPORTS_SQL)
+                    params.append(application)
+            else:
+                raise RuleError(f"{title}: unsupported log source gcp/{service}")
+        elif product == "linux" and service in _LINUX_PROGRAMS:
             programs = _LINUX_PROGRAMS[service]
             marks = ", ".join("?" for _ in programs)
             clauses.append(f"(lower(log_service) IN ('auth', 'syslog') AND lower(process_name) IN ({marks}))")

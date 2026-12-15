@@ -419,9 +419,10 @@ _GWS_RESOURCE = (
     "DOMAIN_NAME",
     "client_id",
 )
-# Parameters copied to extra. Values of other parameters (scopes, message bodies, old and
-# new setting values) are left out.
+# Parameters copied to extra. Values of other parameters (scopes, message bodies, old
+# setting values, and new ones other than true or false) are left out.
 _GWS_EXTRA = (
+    "SETTING_NAME",
     "login_type",
     "login_challenge_method",
     "login_challenge_status",
@@ -457,6 +458,19 @@ def _gws_parameters(events: list[dict[str, Any]]) -> dict[str, object]:
                         params[name] = kept
                     break
     return params
+
+
+def _gws_switch(value: object) -> str | None:
+    """A setting's new value, kept only when it turns the setting on or off.
+
+    Other new values can be keys, certificates or addresses, so they are not stored; an
+    on or off value is enough to see a protection such as 2-step verification turned off.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower()
+    return None
 
 
 def _gws_category(application: str, name: str) -> str:
@@ -518,6 +532,9 @@ def _workspace(record: dict[str, Any]) -> Event:
     for key in _GWS_EXTRA:
         if key in params:
             extra[key] = params[key]
+    switch = _gws_switch(params.get("NEW_VALUE"))
+    if switch is not None:
+        extra["NEW_VALUE"] = switch
     category = _gws_category(application, name)
     return Event(
         event_time=parse_time(ident.get("time")),
@@ -601,6 +618,62 @@ def _gcp_added_roles(payload: dict[str, Any]) -> list[str]:
     return roles
 
 
+_GCP_PERMISSIONS_MAX = 20
+# Workspace's own audit logs, when routed to Cloud Logging, arrive as audit log entries
+# from these services, with the Reports API event inside protoPayload.metadata.
+_GCP_WORKSPACE_SERVICES = frozenset({"admin.googleapis.com", "login.googleapis.com"})
+
+
+def _gcp_permissions(payload: dict[str, Any], extra: dict[str, object]) -> None:
+    """The permissions IAM checked for the call, and whether all were granted."""
+    checks = payload.get("authorizationInfo")
+    if not isinstance(checks, list):
+        return
+    permissions: list[str] = []
+    granted = True
+    for check in checks[:200]:
+        if not isinstance(check, dict):
+            continue
+        permission = text(check.get("permission"), 200)
+        if not permission:
+            continue
+        if permission not in permissions and len(permissions) < _GCP_PERMISSIONS_MAX:
+            permissions.append(permission)
+        granted = granted and check.get("granted") is True
+    if permissions:
+        extra["permissions"] = permissions
+        extra["permissionsGranted"] = "true" if granted else "false"
+
+
+def _gcp_workspace_event(payload: dict[str, Any], extra: dict[str, object]) -> None:
+    """The Workspace event name and setting from a Workspace audit entry in Cloud Logging."""
+    events = _obj(payload.get("metadata")).get("event")
+    if not isinstance(events, list):
+        return
+    first = next((item for item in events[:20] if isinstance(item, dict)), None)
+    if first is None:
+        return
+    name = text(first.get("eventName"), 200)
+    if name:
+        extra["eventName"] = name
+    parameters = first.get("parameter")
+    if not isinstance(parameters, list):
+        return
+    for param in parameters[:200]:
+        if not isinstance(param, dict):
+            continue
+        key = param.get("name")
+        value = param.get("value", param.get("boolValue"))
+        if key == "SETTING_NAME" and "SETTING_NAME" not in extra:
+            setting = text(value, 400)
+            if setting:
+                extra["SETTING_NAME"] = setting
+        elif key == "NEW_VALUE" and "NEW_VALUE" not in extra:
+            switch = _gws_switch(value)
+            if switch is not None:
+                extra["NEW_VALUE"] = switch
+
+
 def _gcp_category(service: str, method: str) -> str:
     if service in {"iam.googleapis.com", "iamcredentials.googleapis.com", "cloudresourcemanager.googleapis.com"}:
         return "iam"
@@ -640,6 +713,9 @@ def _gcp_audit(record: dict[str, Any]) -> Event:
     if roles:
         extra["addedRoles"] = ",".join(roles)
         extra["privilegedRoleAdded"] = any(role in _GCP_PRIVILEGED_ROLES for role in roles)
+    _gcp_permissions(payload, extra)
+    if service in _GCP_WORKSPACE_SERVICES:
+        _gcp_workspace_event(payload, extra)
     delegation = auth.get("serviceAccountDelegationInfo")
     if isinstance(delegation, list) and delegation:
         extra["delegated"] = True
