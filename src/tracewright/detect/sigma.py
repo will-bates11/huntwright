@@ -8,10 +8,13 @@ all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset, the utf16
 encodings, fieldref, which compares a field with another field of the same record, and
 expand, which fills %name% placeholders with values the analyst lists for their site.
 It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma engine. A
-timeframe in a detection is accepted only as a count() over one selection. Sigma
-correlation rules (event_count, value_count, value_sum, value_avg, temporal and
-temporal_ordered, chained or not) are linked here and evaluated in sigma_correlation.
-Any other aggregation, and any modifier not listed here, is rejected with a rule error.
+`selection | count() > N` inside a timeframe runs as a count per time bucket. The older
+Sigma aggregations, `<condition> | count|sum|avg|min|max(field) [by field] <op> N`, with
+or without a timeframe, are turned into the matching correlation over a hidden rule
+built from the condition. Sigma correlation rules (event_count, value_count, value_sum,
+value_avg, value_percentile, temporal and temporal_ordered, chained or not) are linked
+here and evaluated in sigma_correlation. Any other aggregation, and any modifier not
+listed here, is rejected with a rule error.
 
 Community rules name fields the way Sysmon, Windows Security and CloudTrail do
 (CommandLine, Image, eventName). Those that Tracewright keeps map through
@@ -49,6 +52,14 @@ _COUNT = re.compile(
     r"^(?P<sel>[A-Za-z_][A-Za-z0-9_]*)\s*\|\s*count\(\s*\)\s*(?P<op>>=|<=|>|<)\s*(?P<n>\d+)\s*$",
     re.IGNORECASE,
 )
+# The older aggregation form. The condition before the pipe is parsed like any other.
+_AGGREGATION = re.compile(
+    r"^(?P<expr>.+?)\s*\|\s*(?P<fn>count|sum|avg|min|max)\(\s*(?P<field>[A-Za-z_@][A-Za-z0-9_.@-]{0,127})?\s*\)"
+    r"(?:\s+by\s+(?P<by>[A-Za-z_@][A-Za-z0-9_.@-]{0,127}))?"
+    r"\s*(?P<op>>=|<=|==|=|>|<)\s*(?P<n>\d{1,9}(?:\.\d{1,6})?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_AGGREGATION_OPS = {">": "gt", ">=": "gte", "<": "lt", "<=": "lte", "=": "eq", "==": "eq"}
 _TIMEFRAME = re.compile(r"^(?P<n>\d+)\s*(?P<unit>[smhd])$", re.IGNORECASE)
 _COUNT_OPS = {">": ">", ">=": ">=", "<": "<", "<=": "<="}
 _TIMEFRAME_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -69,8 +80,19 @@ MAX_GROUP_BY = 8
 MAX_TIMESPAN_SECONDS = 30 * 86400
 # A correlation may count over another; deeper chains are refused.
 MAX_CHAIN_DEPTH = 4
-CORRELATION_TYPES = ("event_count", "value_count", "value_sum", "value_avg", "temporal", "temporal_ordered")
-_VALUE_CORRELATIONS = {"value_count", "value_sum", "value_avg"}
+CORRELATION_TYPES = (
+    "event_count",
+    "value_count",
+    "value_sum",
+    "value_avg",
+    "value_percentile",
+    "temporal",
+    "temporal_ordered",
+)
+# min() and max() exist only in the older aggregation form, so a correlation rule file
+# cannot name them.
+_AGGREGATION_KINDS = ("value_min", "value_max")
+_VALUE_CORRELATIONS = {"value_count", "value_sum", "value_avg", "value_percentile", "value_min", "value_max"}
 _CONDITION_OPS = ("gt", "gte", "lt", "lte", "eq", "neq")
 
 _MATCH_MODIFIERS = ("contains", "startswith", "endswith", "re", "cidr", "gt", "gte", "lt", "lte")
@@ -767,6 +789,9 @@ def compile_rule(
         raise RuleError(f"{title}: condition must be one expression")
     condition = detection["condition"].strip()
     count = _COUNT.fullmatch(condition)
+    aggregation = _AGGREGATION.fullmatch(condition) if "|" in condition else None
+    if aggregation is not None and not (count is not None and "timeframe" in detection):
+        return _compile_aggregation(raw, title, source, placeholders, aggregation)
     timeframe = _timeframe_interval(title, detection.get("timeframe")) if "timeframe" in detection else None
     if timeframe is not None and count is None:
         raise RuleError(f"{title}: timeframe requires one selection and count()")
@@ -818,6 +843,61 @@ def compile_rule(
         rule.timeframe = timeframe
         rule.count_op = _COUNT_OPS[count.group("op")]
         rule.count_value = count_value
+    return rule
+
+
+def _compile_aggregation(
+    raw: dict[str, Any],
+    title: str,
+    source: str,
+    placeholders: Mapping[str, tuple[str, ...]] | None,
+    aggregation: re.Match[str],
+) -> CompiledRule:
+    """Run an older Sigma aggregation as the correlation it describes.
+
+    The condition before the pipe becomes a hidden rule that raises no alerts of its own,
+    and the aggregation becomes a correlation over it: count() is event_count, count(F)
+    counts distinct values of F, and sum, avg, min and max read F as a number. Without a
+    timeframe Sigma means the whole search, so the window is the longest one allowed.
+    """
+    fn = aggregation.group("fn").lower()
+    value_field = aggregation.group("field")
+    if fn != "count" and value_field is None:
+        raise RuleError(f"{title}: {fn}() needs a field")
+    kind = {
+        "count": "value_count" if value_field else "event_count",
+        "sum": "value_sum",
+        "avg": "value_avg",
+        "min": "value_min",
+        "max": "value_max",
+    }[fn]
+    detection = dict(raw["detection"])
+    timespan = detection.pop("timeframe", None)
+    detection["condition"] = aggregation.group("expr").strip()
+    if "|" in detection["condition"]:
+        raise RuleError(f"{title}: a condition takes one aggregation")
+    rule_id = str(raw.get("id") or title)
+    base = compile_rule({**raw, "id": f"{rule_id}:events", "name": None, "detection": detection}, source, placeholders)
+    base.standalone = False
+    threshold = float(aggregation.group("n"))
+    condition: dict[str, Any] = {_AGGREGATION_OPS[aggregation.group("op")]: threshold}
+    if value_field:
+        condition["field"] = value_field
+    by = aggregation.group("by")
+    body: dict[str, Any] = {
+        "type": kind,
+        "rules": [base.rule_id],
+        "group-by": [by] if by else [],
+        "timespan": timespan if timespan is not None else f"{MAX_TIMESPAN_SECONDS // 86400}d",
+        "condition": condition,
+    }
+    synthetic = {key: raw.get(key) for key in ("id", "title", "level", "description", "tags", "name")}
+    synthetic["correlation"] = body
+    try:
+        rule = _compile_correlation(synthetic, title, source, lambda _ref: base, aggregation_kinds=True)
+    except RuleError as exc:
+        raise RuleError(f"{title}: {exc}") from exc
+    rule.unknown_fields = list(base.unknown_fields)
     return rule
 
 
@@ -912,15 +992,17 @@ def compile_correlation(raw: dict[str, Any], source: str, resolve: Callable[[str
 
 
 def _compile_correlation(
-    raw: dict[str, Any], title: str, source: str, resolve: Callable[[str], CompiledRule]
+    raw: dict[str, Any],
+    title: str,
+    source: str,
+    resolve: Callable[[str], CompiledRule],
+    aggregation_kinds: bool = False,
 ) -> CompiledRule:
     body = raw.get("correlation")
     if not isinstance(body, dict):
         raise RuleError("correlation must be a mapping")
     kind = body.get("type")
-    if kind == "value_percentile":
-        raise RuleError("value_percentile correlations are not supported")
-    if kind not in CORRELATION_TYPES:
+    if not (kind in CORRELATION_TYPES or (aggregation_kinds and kind in _AGGREGATION_KINDS)):
         raise RuleError(f"correlation type must be one of {', '.join(CORRELATION_TYPES)}")
     refs = body.get("rules")
     if isinstance(refs, str):

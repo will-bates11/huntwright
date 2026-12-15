@@ -328,7 +328,9 @@ def _body(**changes: Any) -> dict[str, Any]:
     ("body", "message"),
     [
         (_body(rules=["no_such_rule"]), "unknown rule"),
-        (_body(type="value_percentile"), "value_percentile correlations are not supported"),
+        # value_percentile is supported now; it needs a field like the other value types.
+        (_body(type="value_percentile"), "value_percentile needs condition.field"),
+        (_body(type="value_min", condition={"field": "IpAddress", "gte": 1}), "correlation type must be one of"),
         (_body(type="sliding"), "correlation type must be one of"),
         (_body(timespan=None), "timespan is required"),
         (_body(timespan="5 minutes"), "timespan must be a duration"),

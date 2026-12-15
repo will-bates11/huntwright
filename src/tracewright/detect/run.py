@@ -465,6 +465,9 @@ _CORRELATION_WORDS = {
     "value_count": "distinct values",
     "value_sum": "total",
     "value_avg": "average",
+    "value_min": "minimum",
+    "value_max": "maximum",
+    "value_percentile": "percent of events had this value",
     "temporal": "of the rules matched",
     "temporal_ordered": "rules matched in order",
 }

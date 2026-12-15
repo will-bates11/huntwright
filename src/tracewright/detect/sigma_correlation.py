@@ -80,6 +80,9 @@ class _GroupState:
     values: Counter[str] = field(default_factory=Counter)
     total: float = 0.0
     numbers: int = 0
+    # For value_min and value_max: (seq, number) pairs whose numbers only rise (min) or
+    # only fall (max) from front to back, so the front is the window's extreme.
+    extremes: deque[tuple[int, float]] = field(default_factory=deque)
     # For temporal_ordered: the latest-starting chain that has reached each rule.
     chains: dict[int, _Chain] = field(default_factory=dict)
     open: Firing | None = None
@@ -182,9 +185,12 @@ def _step(correlation: Correlation, state: _GroupState, hit: _Hit, span: timedel
         _count_out(correlation.kind, state, state.window.popleft())
     if correlation.kind == "temporal_ordered":
         return _ordered_step(correlation, state, entry, span, hit.group)
-    metric = _metric(correlation.kind, state)
+    metric = _metric(correlation.kind, state, entry)
     if metric is None or not all(_holds(op, metric, threshold) for op, threshold in correlation.condition):
         return None
+    if correlation.kind == "value_percentile":
+        # The finding is the rare event itself, not the window it was measured against.
+        return Firing(hit.group, entry.time, entry.time, entry.seq, entry.seq, metric, list(entry.ids))
     first = state.window[0]
     ids: list[str] = []
     for item in state.window:
@@ -227,22 +233,31 @@ def _ordered_step(
 
 def _count_in(kind: str, state: _GroupState, entry: _Entry) -> None:
     state.members[entry.member] += 1
-    if kind == "value_count" and entry.value not in (None, ""):
+    if kind in {"value_count", "value_percentile"} and entry.value not in (None, ""):
         state.values[str(entry.value)] += 1
+        state.numbers += 1
     elif kind in {"value_sum", "value_avg"}:
         number = _as_number(entry.value)
         if number is not None:
             state.total += number
             state.numbers += 1
+    elif kind in {"value_min", "value_max"}:
+        number = _as_number(entry.value)
+        if number is not None:
+            smaller = kind == "value_min"
+            while state.extremes and (state.extremes[-1][1] >= number if smaller else state.extremes[-1][1] <= number):
+                state.extremes.pop()
+            state.extremes.append((entry.seq, number))
 
 
 def _count_out(kind: str, state: _GroupState, entry: _Entry) -> None:
     state.members[entry.member] -= 1
     if state.members[entry.member] <= 0:
         del state.members[entry.member]
-    if kind == "value_count" and entry.value not in (None, ""):
+    if kind in {"value_count", "value_percentile"} and entry.value not in (None, ""):
         key = str(entry.value)
         state.values[key] -= 1
+        state.numbers -= 1
         if state.values[key] <= 0:
             del state.values[key]
     elif kind in {"value_sum", "value_avg"}:
@@ -250,9 +265,12 @@ def _count_out(kind: str, state: _GroupState, entry: _Entry) -> None:
         if number is not None:
             state.total -= number
             state.numbers -= 1
+    elif kind in {"value_min", "value_max"}:
+        if state.extremes and state.extremes[0][0] == entry.seq:
+            state.extremes.popleft()
 
 
-def _metric(kind: str, state: _GroupState) -> float | None:
+def _metric(kind: str, state: _GroupState, entry: _Entry) -> float | None:
     if kind == "event_count":
         return float(len(state.window))
     if kind == "value_count":
@@ -261,6 +279,13 @@ def _metric(kind: str, state: _GroupState) -> float | None:
         return state.total if state.numbers else None
     if kind == "value_avg":
         return state.total / state.numbers if state.numbers else None
+    if kind in {"value_min", "value_max"}:
+        return state.extremes[0][1] if state.extremes else None
+    if kind == "value_percentile":
+        # The share, in percent, of the window's values that equal this event's value.
+        if entry.value in (None, "") or not state.numbers:
+            return None
+        return 100.0 * state.values[str(entry.value)] / state.numbers
     if kind == "temporal":
         return float(len(state.members))
     raise CorrelationError(f"unknown correlation type {kind}")

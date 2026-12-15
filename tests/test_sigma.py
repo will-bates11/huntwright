@@ -172,7 +172,8 @@ level: low
 
 def test_timeframe_and_cidr_are_rejected_when_malformed() -> None:
     for detection, needle in (
-        ({"selection": {"event.action": "login"}, "condition": "selection | count() > 5"}, "requires a timeframe"),
+        # count() without a timeframe now runs over the whole case, so a missing field stands in.
+        ({"selection": {"event.action": "login"}, "condition": "selection | avg() > 5"}, "needs a field"),
         (
             {"selection": {"event.action": "login"}, "timeframe": "5 months", "condition": "selection | count() > 5"},
             "duration",
