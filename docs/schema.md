@@ -117,9 +117,9 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | network | flow | VNet flow analytics |
 | azure | metrics | AzureMetrics, Usage |
 | azure | heartbeat | Heartbeat |
-| aws | cloudtrail | CloudTrail records and EventBridge CloudTrail events |
-| okta | okta | Okta System Log events |
-| google_workspace | login, admin, token, saml, drive, and other application names | Google Workspace Reports API activities |
+| aws | cloudtrail | CloudTrail records, EventBridge CloudTrail events and Sentinel's AWSCloudTrail table |
+| okta | okta | Okta System Log events and Sentinel's OktaSystemLogs and Okta_CL tables |
+| google_workspace | login, admin, token, saml, drive, and other application names | Google Workspace Reports API activities and Sentinel's GoogleWorkspaceReports and GWorkspace_ReportsAPI_*_CL tables |
 | gcp | audit | Google Cloud audit log entries (`protoPayload` of type `AuditLog`) |
 
 Azure Monitor diagnostic exports (one JSON object per record with `time`, `category`, and `properties`) are classified by `category`, so a file of sign-ins is read as SigninLogs whatever it is called. Fields in `properties` win over the envelope, except that `TimeGenerated` is taken from the envelope `time`: Entra writes one record per MFA attempt with the same request id and creation time, and only the envelope time tells them apart. The envelope `identity` is a display name and is not used as the account.

@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from tracewright.ingest.fields import ip, text
+from tracewright.ingest.sentinel_saas import sentinel_native
 from tracewright.jsonutil import dumps, loads
 from tracewright.models import Event
 from tracewright.redact import fingerprint, redact_command_line
@@ -21,6 +22,9 @@ from tracewright.timeutil import parse_time
 
 def saas_event(record: dict[str, Any]) -> Event | None:
     """Return an event when the record is from one of these sources, otherwise None."""
+    native = sentinel_native(record)
+    if native is not None:
+        record = native
     detail = record.get("detail")
     # EventBridge delivers CloudTrail records inside "detail".
     if isinstance(detail, dict) and _is_cloudtrail(detail):
