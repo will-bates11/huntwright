@@ -1225,6 +1225,54 @@ _HIDING_FOLDERS = {
 }
 
 
+# Parameters that send mail to other recipients: inbox rules, Set-Mailbox and transport
+# rules. Of their values only the domains of the addresses are kept, so an alert can say
+# where mail goes without the case holding the addresses themselves.
+_FORWARDING_PARAMETERS = frozenset(
+    {
+        "ForwardTo",
+        "ForwardAsAttachmentTo",
+        "RedirectTo",
+        "ForwardingSmtpAddress",
+        "ForwardingAddress",
+        "BlindCopyTo",
+        "CopyTo",
+        "RedirectMessageTo",
+        "AddToRecipients",
+    }
+)
+_FORWARDING_VALUE_MAX = 4000
+_FORWARDING_DOMAINS_MAX = 5
+_MAIL_DOMAIN = re.compile(
+    r"[A-Za-z0-9._%+'-]{1,64}@((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}[A-Za-z]{2,63})\b"
+)
+_EXCHANGE_PARAMETER_NAME = re.compile(r"""['"]Name['"]\s*:\s*['"]([A-Za-z][A-Za-z0-9]{0,63})['"]""")
+
+
+def _mail_domains(value: object) -> list[str]:
+    # An inbox rule writes recipients as "Name" [SMTP:a@b] or a@b, several split by ';'.
+    # Internal recipients written as Exchange legacy names hold no address and add nothing.
+    text = str(value)[:_FORWARDING_VALUE_MAX]
+    found = (match.group(1).lower() for match in _MAIL_DOMAIN.finditer(text))
+    return list(dict.fromkeys(found))[:_FORWARDING_DOMAINS_MAX]
+
+
+def _forwarding_values(text: str) -> list[tuple[str, str]]:
+    """Each forwarding parameter and the text of its value, from parameters written as text.
+
+    The value runs to the next parameter's name, so quotes inside it (a display name) do
+    not end it early.
+    """
+    names = list(_EXCHANGE_PARAMETER_NAME.finditer(text))
+    pairs: list[tuple[str, str]] = []
+    for index, match in enumerate(names):
+        if match.group(1) not in _FORWARDING_PARAMETERS:
+            continue
+        end = names[index + 1].start() if index + 1 < len(names) else len(text)
+        pairs.append((match.group(1), text[match.end() : min(end, match.end() + _FORWARDING_VALUE_MAX)]))
+    return pairs
+
+
 def _hiding_folder(value: object) -> str | None:
     # Exchange writes the folder as a name or a path such as ":\\RSS Subscriptions".
     text = str(value or "")[:200].replace("/", "\\").rstrip("\\")
@@ -1236,7 +1284,9 @@ def _exchange_parameter_names(view: _View) -> str | None:
 
     Values are left out: they hold addresses and rule text. The names are enough to tell
     a forwarding change (ForwardingSmtpAddress, BlindCopyTo) from a routine one, and an
-    empty value (forwarding turned off) is not counted.
+    empty value (forwarding turned off) is not counted. A forwarding parameter also adds
+    the domains its addresses go to, as ForwardTo:example.org, so an alert says where mail
+    is sent.
     """
     # The Management API calls the column Workload; Sentinel's OfficeActivity table calls
     # it OfficeWorkload.
@@ -1245,6 +1295,7 @@ def _exchange_parameter_names(view: _View) -> str | None:
     raw = view.get("Parameters")
     names: list[str] = []
     folder: str | None = None
+    destinations: list[str] = []
     if isinstance(raw, list):
         for item in raw[:50]:
             if isinstance(item, dict):
@@ -1254,6 +1305,8 @@ def _exchange_parameter_names(view: _View) -> str | None:
                     names.append(name[:64])
                     if name == "MoveToFolder":
                         folder = _hiding_folder(value)
+                    elif name in _FORWARDING_PARAMETERS:
+                        destinations.extend(f"{name}:{domain}" for domain in _mail_domains(value))
     elif isinstance(raw, str):
         text = raw[:_EXCHANGE_PARAMETERS_MAX]
         for match in _EXCHANGE_PARAMETER.finditer(text):
@@ -1266,8 +1319,11 @@ def _exchange_parameter_names(view: _View) -> str | None:
         found = _EXCHANGE_FOLDER.search(text)
         if found:
             folder = _hiding_folder(found.group(1))
+        for name, value in _forwarding_values(text):
+            destinations.extend(f"{name}:{domain}" for domain in _mail_domains(value))
+    # First, so the 300 character cap never cuts them off.
+    names[:0] = destinations[:_FORWARDING_DOMAINS_MAX]
     if folder:
-        # First, so the 300 character cap never cuts it off.
         names.insert(0, f"MoveToFolder:{folder}")
     return ", ".join(dict.fromkeys(names))[:300] if names else None
 

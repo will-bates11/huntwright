@@ -312,11 +312,12 @@ def test_exchange_parameters_keep_names_with_values() -> None:
     off = normalize(_exchange(DAY, "Set-Mailbox", "admin@example.com", turned_off), Path("a.json"), 2)
     rule = normalize(_exchange(DAY, "New-TransportRule", "admin@example.com", listed), Path("a.json"), 3)
     assert on is not None and off is not None and rule is not None
-    assert on.target_resource == "ForwardingSmtpAddress, Identity"
+    # A forwarding parameter adds the domain mail goes to, listed first.
+    assert on.target_resource == "ForwardingSmtpAddress:example.net, ForwardingSmtpAddress, Identity"
     assert off.target_resource == "Identity"
-    assert rule.target_resource == "BlindCopyTo"
+    assert rule.target_resource == "BlindCopyTo:example.net, BlindCopyTo"
     # Values (addresses, rule text) are not kept.
-    assert "out@example.net" not in (on.target_resource or "") + (rule.target_resource or "")
+    assert "out@" not in (on.target_resource or "") + (rule.target_resource or "")
 
 
 def test_mailbox_owner_is_the_target_user() -> None:
