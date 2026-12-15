@@ -215,7 +215,7 @@ A network (an IPv4 /24, or the first four groups of an IPv6 address as written) 
 
 Privileged cloud changes include directory role assignment, Azure `roleAssignments/write`, VM run command, Global Administrator and the other privileged directory roles listed in the Entra rule, and Graph directory-role URLs.
 
-TW-SPRAY-001 to 004 read the `events` table. The other analytics, cadence included, read `events_deduped`; cadence counts distinct timestamps, so copies of one request from two exports count once either way.
+The analytics read `events_deduped`, where two exports of the same table (Sentinel and Elastic, say) count once; cadence also counts distinct timestamps. The spray analytics (TW-SPRAY-001 to 005) also drop a Unified Audit Log copy of an Entra sign-in when SigninLogs holds the same account, address and outcome logged from 5 minutes before to 15 minutes after it, since the audit log keeps the sign-in's time and SigninLogs the time it was logged, and they compare account names without case.
 
 ## Tuning
 

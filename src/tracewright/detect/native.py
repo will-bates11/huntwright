@@ -152,6 +152,31 @@ def _vouched_ctes() -> str:
     )"""
 
 
+# Sign-ins as the spray analytics count them, each once. events_deduped already folds two
+# exports of one table (Sentinel and Elastic, say). The Unified Audit Log keeps its own copy
+# of each Entra sign-in under the sign-in's time, where SigninLogs has the time it was
+# logged, so that copy is dropped when SigninLogs holds the same account, address and
+# outcome logged from 5 minutes before to 15 minutes after it. Accounts are compared
+# without case, because the two logs write the same name in different case.
+_SPRAY_EVENTS = """(
+    SELECT d.* REPLACE (lower(d.user_name) AS user_name)
+    FROM events_deduped d
+    WHERE NOT (
+        d.log_service = 'signinlogs'
+        AND coalesce(d.event_dataset, '') = 'ual'
+        AND EXISTS (
+            SELECT 1 FROM events_deduped s
+            WHERE s.log_service = 'signinlogs'
+              AND coalesce(s.event_dataset, '') <> 'ual'
+              AND s.event_outcome = d.event_outcome
+              AND s.source_ip = d.source_ip
+              AND lower(s.user_name) = lower(d.user_name)
+              AND s.event_time BETWEEN d.event_time - INTERVAL 5 MINUTE AND d.event_time + INTERVAL 15 MINUTE
+        )
+    )
+) AS spray_events"""
+
+
 def _sessions(
     *, entity: str, where: str, gap_minutes: int, select: str, having: str, table: str = "events", extra: str = ""
 ) -> str:
@@ -244,6 +269,7 @@ def cadence_sql(minimum: int = THRESHOLD_DEFAULTS["TW-CADENCE-001"]) -> str:
 def web_spray_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-001"]) -> str:
     return _sessions(
         entity="source_ip",
+        table=_SPRAY_EVENTS,
         where="""event_category = 'web'
           AND source_ip IS NOT NULL AND source_ip <> ''
           AND (
@@ -262,6 +288,7 @@ def auth_spray_spread_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-003"]) -> 
     """Failures from one address across several accounts, even when no 15 minute burst hits 20."""
     return _sessions(
         entity="source_ip",
+        table=_SPRAY_EVENTS,
         where=f"""event_category = 'authentication'
           AND event_outcome = 'failure'
           AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
@@ -311,6 +338,7 @@ def storage_read_sql(minimum: int = THRESHOLD_DEFAULTS["TW-STORAGE-001"]) -> str
 def auth_spray_sql(minimum: int = THRESHOLD_DEFAULTS["TW-SPRAY-002"]) -> str:
     return _sessions(
         entity="source_ip",
+        table=_SPRAY_EVENTS,
         where=f"""event_category = 'authentication'
           AND event_outcome = 'failure'
           AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
@@ -1079,6 +1107,7 @@ def slow_spray_sql() -> str:
     s AS ({
         _sessions(
             entity="source_ip",
+            table=_SPRAY_EVENTS,
             where=f"""event_category = 'authentication'
           AND event_outcome = 'failure'
           AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
@@ -1188,7 +1217,7 @@ def distributed_spray_sql() -> str:
     ),
     f AS (
         SELECT event_time, user_name, source_ip
-        FROM events_deduped
+        FROM {_SPRAY_EVENTS}
         WHERE event_category = 'authentication'
           AND event_outcome = 'failure'
           AND coalesce(event_code, '') NOT IN {_INTERRUPTS}
