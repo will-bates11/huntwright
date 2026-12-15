@@ -1415,6 +1415,37 @@ _PS_ENV_INDEX = re.compile(r"\$(?:env:comspec|pshome|shellid|verbosepreference)\
 _PS_NESTED = re.compile(r"frombase64string['\"]?\)?\s*\(\s*['\"]([A-Za-z0-9+/=]{16,})['\"]", re.IGNORECASE)
 _PS_URL_HOST = re.compile(r"\b(https?)://([a-z0-9.-]+)", re.IGNORECASE)
 _PS_AMSI = re.compile(r"amsiutils|amsiinitfailed|amsiscanbuffer", re.IGNORECASE)
+# A quoted string literal, with the quote it opened with. Bounded so a long script cannot
+# make a pattern scan far past one literal.
+_PS_LITERAL = r"""(?:'[^'\r\n]{0,200}'|"[^"\r\n]{0,200}")"""
+# "{2}{0}{1}" -f 'pression','Ex','Invoke-': a word cut into pieces and put back in order
+# by the format operator. Only a format string made of nothing but placeholders, with
+# literal arguments, is rebuilt; "{0} of {1}" -f $done, $total is ordinary output.
+_PS_FORMAT = re.compile(
+    r"""(['"])((?:\{\d{1,2}\}){2,40})\1\s*-f\s*(""" + _PS_LITERAL + r"(?:\s*,\s*" + _PS_LITERAL + r"){1,39})",
+    re.IGNORECASE,
+)
+_PS_FORMAT_ARGUMENT = re.compile(r"'([^'\r\n]*)'|" + r'"([^"\r\n]*)"')
+# 'noisserpxE-ekovnI'[-1..-17] -join '', the same string read back to front by
+# [regex]::Matches(..., 'RightToLeft'), or turned into characters for [array]::Reverse.
+_PS_REVERSED = re.compile(
+    r"""(['"])([^'"\r\n]{4,2000})\1\s*\)?\s*(?:\[\s*-1\s*\.\.|\.tochararray\(\)|,\s*['"]\.['"]\s*,\s*['"]righttoleft)""",
+    re.IGNORECASE,
+)
+# 'IqqEX' -replace 'qq','' and 'IqqEX'.Replace('qq',''): a word padded with filler that
+# is taken out again when the script runs.
+_PS_REPLACE_ARGUMENTS = (
+    r"""(?:'([^'\r\n]{1,100})'|"([^"\r\n]{1,100})")\s*,\s*(?:'([^'\r\n]{0,100})'|"([^"\r\n]{0,100})")"""
+)
+_PS_REPLACE_OPERATOR = re.compile(
+    r"""(['"])([^'"\r\n]{1,2000})\1(\s*\)?\s*)(-c?replace)\s*""" + _PS_REPLACE_ARGUMENTS, re.IGNORECASE
+)
+_PS_REPLACE_METHOD = re.compile(
+    r"""(['"])([^'"\r\n]{1,2000})\1(\s*\)?\s*)(\.replace)\(\s*""" + _PS_REPLACE_ARGUMENTS + r"\s*\)",
+    re.IGNORECASE,
+)
+_PS_REGEX_SPECIAL = frozenset("\\.^$|?*+()[]{}")
+_PS_MAX_REPLACE_PASSES = 8
 _PS_MAX_SCRIPT = 200_000
 _PS_MAX_NESTED = 4
 _PS_MAX_UNPACKED = 1_000_000
@@ -1448,15 +1479,57 @@ def _from_codes(codes: list[str]) -> str:
     return "".join(chars)
 
 
+def _format_arguments(listing: str) -> list[str]:
+    return [single if single else double for single, double in _PS_FORMAT_ARGUMENT.findall(listing)]
+
+
+def _rebuild_format(match: re.Match[str]) -> str:
+    arguments = _format_arguments(match.group(3))
+    indexes = [int(found) for found in re.findall(r"\{(\d{1,2})\}", match.group(2))]
+    if any(index >= len(arguments) for index in indexes):
+        return match.group(0)
+    return match.group(1) + "".join(arguments[index] for index in indexes) + match.group(1)
+
+
+def _apply_replace(match: re.Match[str]) -> str:
+    quote, text, between, operator = match.group(1), match.group(2), match.group(3), match.group(4).lower()
+    old = match.group(5) if match.group(5) is not None else match.group(6)
+    new = match.group(7) if match.group(7) is not None else (match.group(8) or "")
+    if operator != ".replace" and (set(old) & _PS_REGEX_SPECIAL or "$" in new):
+        # -replace takes a regular expression. Only a plain pattern is applied, where the
+        # regular expression and the literal text mean the same; running the script's own
+        # expression here could take unbounded time.
+        return match.group(0)
+    if operator == "-replace":
+        result = re.sub(re.escape(old), lambda _: new, text, flags=re.IGNORECASE)
+    else:
+        result = text.replace(old, new)
+    if len(result) > 4 * len(text) + 200:
+        return match.group(0)
+    return quote + result + quote + between.rstrip()
+
+
 def deobfuscate_powershell(script: str) -> str:
     """Undo the common token tricks so keyword checks see what PowerShell will run.
 
-    Ticks are dropped, joined string pieces are glued back, and runs of character codes
-    are turned back into text. The result is for matching only; it is not valid script.
+    Ticks are dropped, joined string pieces are glued back, pieces put in order by the
+    format operator are rebuilt, filler taken out by -replace or .Replace() is removed,
+    and runs of character codes and strings read back to front are turned back into
+    text. The result is for matching only; it is not valid script.
     """
     text = script[:_PS_MAX_SCRIPT].replace("`", "")
     text = _PS_JOIN.sub("", text)
     text = _PS_CHAR_ARRAY.sub(lambda m: _from_codes(re.split(r"\s*,\s*", m.group(1).strip())), text)
+    text = _PS_FORMAT.sub(_rebuild_format, text)
+    for _ in range(_PS_MAX_REPLACE_PASSES):
+        # A chain of -replace calls is undone one step per pass.
+        changed = _PS_REPLACE_METHOD.sub(_apply_replace, _PS_REPLACE_OPERATOR.sub(_apply_replace, text))
+        if changed == text:
+            break
+        text = changed[:_PS_MAX_SCRIPT]
+    reversed_words = [m.group(2)[::-1] for m in _PS_REVERSED.finditer(text)][:20]
+    if reversed_words:
+        text = text + "\n" + "\n".join(reversed_words)
     casts = [m.group(1) for m in _PS_CHAR_CAST.finditer(text)]
     if len(casts) >= 3:
         text = text + "\n" + _from_codes(casts)
@@ -1539,6 +1612,14 @@ def _obfuscation(script: str) -> list[str]:
         signs.append("a command spelled from an environment string")
     if "-bxor" in script.lower():
         signs.append("XOR decoding")
+    plain = script.replace("`", "")
+    for match in _PS_FORMAT.finditer(plain):
+        indexes = [int(found) for found in re.findall(r"\{(\d{1,2})\}", match.group(2))]
+        if len(indexes) >= 3 and indexes != sorted(indexes):
+            signs.append("a word rebuilt from reordered pieces")
+            break
+    if _PS_REVERSED.search(plain):
+        signs.append("a string read back to front")
     lowered = script.lower()
     if "frombase64string" in lowered.replace("'", "").replace('"', "").replace("+", "") and (
         "compression" in lowered or "deflate" in lowered or "gzip" in lowered

@@ -151,6 +151,8 @@ def run_detections(
     native = _native_hits(store, tuning)
     # Remote commands are judged against the alerts already found on their source host.
     native.extend(_remote_commands(store, alerts + native))
+    # Remote sign-ins are judged against everything found so far, the remote commands included.
+    native.extend(_remote_sign_ins(store, alerts + native))
     report.native_alerts = len(native)
     alerts.extend(native)
     resolver = resolver_for(tuning, _organization_domains(store))
@@ -276,6 +278,210 @@ def _remote_commands(store: CaseStore, found: list[StoredAlert]) -> list[StoredA
                 evidence_ids=group.ids,
                 source="native",
                 entity_key=f"{host}>{target}",
+            )
+        )
+    return alerts
+
+
+_REMOTE_INSTALL_WINDOW = timedelta(minutes=2)
+# Accounts a remote sign-in by itself says nothing about: the machine's own account and the
+# null session Windows uses for anonymous share listing.
+_QUIET_LOGON_USERS = {"anonymous logon", "system", "local service", "network service"}
+
+
+def _remote_sign_in_rows_sql() -> str:
+    """Remote desktop sign-ins (logon type 10), and network sign-ins (type 3) that are
+    followed within two minutes by a new service on the same machine, the way PsExec and
+    similar tools start their payload."""
+    window = int(_REMOTE_INSTALL_WINDOW.total_seconds())
+    return f"""
+        WITH logons AS (
+            SELECT
+                event_id,
+                event_time,
+                host_name,
+                user_name,
+                source_ip,
+                json_extract_string(extra, '$.LogonType') AS logon_type,
+                json_extract_string(extra, '$.WorkstationName') AS workstation
+            FROM events_deduped
+            WHERE log_product = 'windows'
+              AND event_code = '4624'
+              AND event_time IS NOT NULL
+              AND host_name IS NOT NULL
+              AND json_extract_string(extra, '$.LogonType') IN ('3', '10')
+        ),
+        installs AS (
+            SELECT
+                event_id,
+                event_time,
+                lower(host_name) AS host,
+                coalesce(service_name, json_extract_string(extra, '$.ServiceName')) AS service
+            FROM events_deduped
+            WHERE log_product = 'windows'
+              AND event_code IN ('7045', '4697')
+              AND event_time IS NOT NULL
+              AND host_name IS NOT NULL
+        )
+        SELECT
+            l.event_id,
+            l.event_time,
+            l.host_name,
+            l.user_name,
+            l.source_ip,
+            l.workstation,
+            l.logon_type,
+            i.event_id AS install_id,
+            i.service
+        FROM logons AS l
+        LEFT JOIN installs AS i
+          ON l.logon_type = '3'
+         AND lower(l.host_name) = i.host
+         AND i.event_time BETWEEN l.event_time AND l.event_time + INTERVAL {window} SECOND
+        WHERE l.logon_type = '10' OR i.event_id IS NOT NULL
+        ORDER BY l.event_time, l.event_id, i.event_time, i.event_id
+        LIMIT {SIGMA_ROW_LIMIT}
+    """
+
+
+@dataclass
+class _SignInGroup:
+    first: datetime
+    last: datetime
+    ids: list[str] = field(default_factory=list)
+    users: list[str] = field(default_factory=list)
+    services: list[str] = field(default_factory=list)
+    source_hosts: list[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+
+
+def _short_host(name: str) -> str:
+    return name.strip().lower().split(".")[0]
+
+
+def _usable_address(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return False
+    return not (address.is_loopback or address.is_unspecified)
+
+
+def _remote_sign_ins(store: CaseStore, found: list[StoredAlert]) -> list[StoredAlert]:
+    """Remote desktop sign-ins and remote service starts, from a source that already has an
+    alert.
+
+    Both are how an intruder moves on once a machine is theirs, and both are routine for
+    administrators, so the sign-in is reported only when the address it came from, or the
+    machine behind that address, has a high or critical alert within eight hours. The
+    alert names the machine signed in to, so the chain can follow the intruder there.
+    """
+    alerted_hosts: dict[str, list[datetime]] = defaultdict(list)
+    alerted_addresses: dict[str, list[datetime]] = defaultdict(list)
+    for alert in found:
+        if alert.severity not in {"high", "critical"} or alert.event_time is None:
+            continue
+        for entity in alert.entities:
+            if entity.type == "host":
+                alerted_hosts[_short_host(entity.value)].append(alert.event_time)
+            elif entity.type == "ip":
+                alerted_addresses[entity.value.strip().lower()].append(alert.event_time)
+    if not alerted_hosts and not alerted_addresses:
+        return []
+    # Sysmon network connections a machine started itself show which address it had.
+    address_hosts: dict[str, set[str]] = defaultdict(set)
+    for address, host in store.execute(
+        """
+        SELECT DISTINCT source_ip, host_name FROM events_deduped
+        WHERE log_product = 'windows' AND event_code = '3'
+          AND source_ip IS NOT NULL AND host_name IS NOT NULL
+          AND lower(coalesce(json_extract_string(extra, '$.Initiated'), '')) = 'true'
+        LIMIT 100000
+        """
+    ).fetchall():
+        address_hosts[str(address).strip().lower()].add(str(host))
+
+    def near(times: list[datetime], moment: datetime) -> bool:
+        return any(moment - _REMOTE_WINDOW <= seen <= moment + _REMOTE_WINDOW for seen in times)
+
+    groups: dict[tuple[str, str, str], _SignInGroup] = {}
+    for row in store.execute(_remote_sign_in_rows_sql()).fetchall():
+        event_id, when, host, user, address, workstation, logon_type, install_id, service = row
+        moment = _as_dt(when)
+        if moment is None:
+            continue
+        account = str(user or "").strip()
+        if not account or account.endswith("$") or account.lower() in _QUIET_LOGON_USERS:
+            continue
+        target = str(host)
+        address_text = str(address or "").strip()
+        sources: list[str] = []
+        if workstation and str(workstation).strip() not in {"", "-"}:
+            sources.append(str(workstation).strip())
+        if _usable_address(address_text):
+            sources.extend(sorted(address_hosts.get(address_text.lower(), set())))
+        sources = [name for name in sources if _short_host(name) != _short_host(target)]
+        reasons: list[str] = []
+        if _usable_address(address_text) and near(alerted_addresses.get(address_text.lower(), []), moment):
+            reasons.append(f"{address_text} has alerts")
+        for name in sources:
+            if near(alerted_hosts.get(_short_host(name), []), moment):
+                reasons.append(f"{name} has alerts")
+                break
+        if not reasons:
+            continue
+        source = address_text if _usable_address(address_text) else sources[0]
+        kind = "rdp" if logon_type == "10" else "service"
+        group = groups.setdefault((source, target, kind), _SignInGroup(moment, moment))
+        group.first = min(group.first, moment)
+        group.last = max(group.last, moment)
+        for value in (event_id, install_id):
+            if value is not None and str(value) not in group.ids:
+                group.ids.append(str(value))
+        if account not in group.users:
+            group.users.append(account)
+        if service and str(service)[:80] not in group.services:
+            group.services.append(str(service)[:80])
+        for name in sources:
+            if name not in group.source_hosts:
+                group.source_hosts.append(name)
+        for reason in reasons:
+            if reason not in group.reasons:
+                group.reasons.append(reason)
+    alerts: list[StoredAlert] = []
+    for (source, target, kind), group in groups.items():
+        entities = entities_for(user=group.users[0], host=target)
+        if _usable_address(source):
+            entities.append(Entity("ip", source))
+        for name in group.source_hosts[:2]:
+            entities.append(Entity("host", name))
+        users = ", ".join(group.users[:3])
+        if kind == "rdp":
+            title = "Remote desktop sign-in from a suspect source"
+            what = f"{users} signed in to {target} by remote desktop from {source}"
+            techniques = ["T1021.001"]
+        else:
+            title = "Remote service started from a suspect source"
+            services = ", ".join(group.services[:3])
+            what = (
+                f"{users} signed in to {target} over the network from {source} and the service {services} was created"
+            )
+            techniques = ["T1021.002", "T1569.002"]
+        alerts.append(
+            _alert(
+                analytic_id="TW-LATERAL-002",
+                title=title,
+                severity="high",
+                start=group.first,
+                end=group.last,
+                description=f"{what}; " + " and ".join(group.reasons[:3]) + ".",
+                tactics=["lateral-movement"],
+                techniques=techniques,
+                entities=entities,
+                evidence_count=len(group.ids),
+                evidence_ids=group.ids,
+                source="native",
+                entity_key=f"{source}>{target}:{kind}",
             )
         )
     return alerts
