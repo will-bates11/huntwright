@@ -761,3 +761,28 @@ def test_cases_from_an_earlier_dedupe_rule_rebuild(tmp_path: Path) -> None:
     rows = store.execute("SELECT count(*) FROM events_deduped").fetchone()
     assert rows is not None and rows[0] == 1
     store.close()
+
+
+def test_only_cloud_records_are_tagged_as_azure() -> None:
+    # A Windows host's Security event may come from any machine, so it names no cloud.
+    # A sign-in from Entra ID is an Azure record wherever the user sits.
+    logon = {
+        "TimeGenerated": "2026-12-06T18:46:01Z",
+        "EventID": 4624,
+        "Channel": "Security",
+        "Computer": "ws1.corp.example",
+        "TargetUserName": "ada",
+        "IpAddress": "192.0.2.5",
+    }
+    sign_in = {
+        "TimeGenerated": "2026-12-06T18:46:01Z",
+        "UserPrincipalName": "ada@example.com",
+        "IPAddress": "198.51.100.7",
+        "ResultType": "0",
+        "AppDisplayName": "Office 365",
+    }
+    host_event = normalize(logon, Path("SecurityEvent.jsonl"), 1)
+    cloud_event = normalize(sign_in, Path("SigninLogs.jsonl"), 1)
+    assert host_event is not None and cloud_event is not None
+    assert (host_event.log_product, host_event.cloud_provider) == ("windows", None)
+    assert (cloud_event.log_product, cloud_event.cloud_provider) == ("entra", "azure")

@@ -35,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="tracewright",
         allow_abbrev=False,
         description=(
-            "Investigate Azure, Entra ID, and Microsoft 365 intrusions. "
+            "Detect and investigate intrusions in Windows, Linux, cloud, identity, SaaS audit "
+            "and application logs. "
             "--case-dir may appear before or after the command."
         ),
     )
@@ -49,8 +50,8 @@ def main(argv: list[str] | None = None) -> int:
         "--text-time-zone",
         default="UTC",
         help=(
-            "IANA zone (such as America/Chicago) of Splunk text event logs and ausearch -i output, "
-            "which carry no offset"
+            "IANA zone (such as America/Chicago) of text logs that carry no offset: Splunk text "
+            "event logs, ausearch -i output, classic syslog lines and application text logs"
         ),
     )
     ingest.add_argument(

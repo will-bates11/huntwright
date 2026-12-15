@@ -1,6 +1,6 @@
 # Architecture
 
-Tracewright is a single-process pipeline. A case is a directory with one DuckDB file.
+Tracewright is a local pipeline. A case is a directory with one DuckDB file. Ingest can normalize records in worker processes when the input is large (see the README); the other steps run in one process.
 
 ```
 exports -> reader -> normalizer -> events table
@@ -21,13 +21,13 @@ exports -> reader -> normalizer -> events table
 
 ## Ingest
 
-Readers stream JSONL, NDJSON, gzip, JSON arrays, `{records: [...]}` / `{value: [...]}` wrappers, and TSV. Exchange message-trace objects (`Received`, `SenderAddress`, `RecipientAddress`, `FromIP`) and Unified Audit Log TSV columns (`CreationDate`, `UserId`, `Operation`, `ClientIP`) become events. A TSV row that is missing most of its header columns counts as malformed and does not stop the file. A file that stores nothing is listed on the ingest report with a reason. Each record is normalized independently. Failures increment a counter and store the path, line, and error class. The original line is not stored.
+Readers stream JSONL, NDJSON, gzip, JSON arrays, `{records: [...]}` / `{value: [...]}` wrappers, TSV, Windows events as XML or `.evtx` (with the optional `evtx` package), and text logs: Splunk's rendering of Windows event logs, Linux audit logs, syslog files and application error logs. A `.log` file is read only when its first lines match one of these formats, and anything else is reported as unrecognized. Exchange message-trace objects (`Received`, `SenderAddress`, `RecipientAddress`, `FromIP`) and Unified Audit Log TSV columns (`CreationDate`, `UserId`, `Operation`, `ClientIP`) become events. A TSV row that is missing most of its header columns counts as malformed and does not stop the file. A file that stores nothing is listed on the ingest report with a reason. Each record is normalized independently. Failures increment a counter and store the path, line, and error class. The original line is not stored.
 
 Paths under memory-dump, disk-image, triage, or packet-capture directory names are refused before a file is opened.
 
 ## Normalize
 
-Records are classified from file name and fields into a provider (`sentinel`, `defender`, `entra`, `ual`, `azure_activity`, `elastic`, `aws`, `okta`, `google`) and a Sigma log source (`log_product`, `log_service`). Vendor-specific objects such as Entra `initiatedBy`, Activity Log `operationName`, Kubernetes `objectRef`, and nested ECS documents are flattened into the common columns.
+Records are classified from file name and fields into a provider (`sentinel`, `defender`, `entra`, `ual`, `azure_activity`, `windows`, `elastic`, `auditd`, `syslog`, `aws`, `gcp`, `okta`, `google`, `kubernetes`, `github`, `atlassian`, `opencanary`, `applog`) and a Sigma log source (`log_product`, `log_service`). Each source with its own record shape (CloudTrail, Okta, Google Workspace and Cloud, Kubernetes, GitHub, Atlassian, OpenCanary, JSON application logs) is recognized by its fields before the Elastic and Microsoft readers, so a file of any name is read correctly. Vendor-specific objects such as Entra `initiatedBy`, Activity Log `operationName`, Kubernetes `objectRef`, and nested ECS documents are flattened into the common columns. The full catalog is in [schema.md](schema.md#log-source-catalog).
 
 ## Store
 
@@ -39,7 +39,7 @@ Directory snapshots (folders named `entra-state` or `azure-state`, optionally wi
 
 ## Detect
 
-Sigma rules compile to parameterized SQL. The engine is the in-house subset, and the shipped rules are original. SigmaHQ packs are not part of the tree. Native analytics are SQL plus a small amount of Python for sequence checks. Alerts carry MITRE tactic and technique tags. See [docs/detections.md](detections.md) and [ADR 0003](adr/0003-sigma-engine.md). Secret values are removed before insert ([ADR 0005](adr/0005-security-model.md)).
+Sigma rules compile to parameterized SQL. The engine is the in-house subset, and the shipped rules are original. Community rule field names and log sources are mapped onto the normalized columns for each supported source, and correlation rules run over the matches of the rules they name. SigmaHQ packs are not part of the tree. Native analytics are SQL plus a small amount of Python for sequence checks. Alerts carry MITRE tactic and technique tags. See [docs/detections.md](detections.md) and [ADR 0003](adr/0003-sigma-engine.md). Secret values are removed before insert ([ADR 0005](adr/0005-security-model.md)).
 
 ## Correlate
 

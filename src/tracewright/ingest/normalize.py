@@ -543,8 +543,9 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         user_agent=agent,
         session_id=session,
         service_name=app,
-        # Records in this shape come from Microsoft's clouds, except Linux hosts' logs.
-        cloud_provider=None if product == "linux" else "azure",
+        # Records in this shape come from Microsoft's clouds, except host event logs: a
+        # Windows or Linux event says nothing about where the host runs.
+        cloud_provider=None if product in ("linux", "windows") else "azure",
         cloud_account_id=cloud_account,
         url_path=url,
         http_method=method.upper() if method and method.isalpha() else method,

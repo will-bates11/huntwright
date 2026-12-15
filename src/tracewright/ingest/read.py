@@ -1,6 +1,7 @@
 """Streaming readers for JSONL, NDJSON, JSON documents, TSV, Windows event XML, Windows
 event log files (.evtx), Splunk's text rendering of Windows event logs, Linux audit
-logs (audit.log and ausearch output), and Linux syslog text files.
+logs (audit.log and ausearch output), Linux syslog text files, and application error
+logs written as text.
 
 Malformed records are counted and skipped. A single bad line never aborts the file.
 Line and element buffers are capped so one huge record cannot exhaust memory.

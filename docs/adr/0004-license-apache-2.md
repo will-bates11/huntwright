@@ -24,3 +24,7 @@ Copyleft detection engines are out of bounds unless the licence changes. The AIR
 ## Confirmation
 
 The owner confirmed option 1 on 2026-12-09. The project licence is Apache-2.0. MIT and the GPL family were not selected.
+
+## Update, 2026-12-15
+
+orjson is no longer a dependency: JSON is parsed with the standard library (see [SECURITY.md](../../SECURITY.md)). The runtime dependencies are DuckDB and PyYAML, both MIT. The optional `evtx` reader is MIT or Apache-2.0. The licence decision is unchanged.

@@ -117,7 +117,7 @@ The highest scoring chain was "Web foothold to cloud privilege escalation" (scor
 | BUG-9 | Alert ids truncated to the second, so 31,574 reported alerts stored 31,570. | `4cf6238de94aebbe7bc5d4cf12cc745fe394ab47`. Ids include microseconds. |
 | BUG-10 | Kubernetes audit, Graph activity, and Entra audit fields on Elastic documents were unmapped, so the secret-read rule saw 139 raw secret operations and raised 0 alerts. | `103cbd71069e41ff7f8d2092abf7723977c618b6`. |
 | BUG-11 | Links were transitive with no span cap, and almost every alert was its own chain. | `4cf6238de94aebbe7bc5d4cf12cc745fe394ab47`. Span is capped at 12 hours. Singleton chains are not listed. |
-| BUG-12 | Summary, chain list, alert table, and Markdown report do not page, and graph labels overlap. | Not fixed. Recorded for a follow-up issue. |
+| BUG-12 | Summary, chain list, alert table, and Markdown report do not page, and graph labels overlap. | Fixed later: the UI and the default report show a page, `report --full` writes everything, and graph labels are stacked. |
 
 The same detection commit adds TW-SPRAY-003 (failed sign-ins from one address across several accounts within six hours), TW-VAULT-001 (Key Vault secret list or get), TW-STORAGE-001 (storage list and blob reads), and a Sigma rule for `GetUserDelegationKey`. Those cover stages 4, 5, and 6 only on a future run. This evaluation did not re-execute them against the corpus. The corpus is no longer on disk.
 
@@ -125,20 +125,19 @@ Synthetic regressions for these defects are in `tests/test_regressions.py` (`5c0
 
 ## Still open
 
-- No native detection for endpoint credential-dump indicators or Active Directory certificate abuse (stages 8 and 11).
-- No analytic for service-principal sign-ins from a new address (stage 7), or for the last sign-in at 00:05:03 by itself (stage 16).
+- No analytic for the last sign-in at 00:05:03 by itself (stage 16).
 - Untitled medium vendor rows now roll up to one info summary per dataset per day. High and critical rows, and any row with a rule name, are still imported individually.
 - Cadence is still a threshold, so busy addresses outside the foothold produce many alerts. It is now tagged T1595 rather than T1078.
-- Message trace JSON and the Unified Audit Log TSV are not first-class shapes.
-- The UI and the full report are not paged (BUG-12).
+
+Added since this evaluation, and not run against the corpus, which is no longer on disk: LSASS access and credential dumping rules and a certificate request check, `TW-ADCS-001` (stages 8 and 11); `TW-SPN-001` and `TW-APP-002` for service principal and application sign-ins from a new address (stage 7); Exchange message trace JSON and Unified Audit Log TSV as event shapes; and paging, with `report --full` for every chain and alert (BUG-12).
 
 ## How to repeat
 
 Do not commit dataset files or case databases. Pass only the Azure Logs and ELK Logs trees to ingest.
 
+The download script used for this run has since been removed from the repository. Fetch the `Azure Logs` and `ELK Logs` folders from the dataset's Hugging Face page yourself, under its CC BY-NC 4.0 terms, into a folder outside the repository, then:
+
 ```bash
-export HF_TOKEN=...
-python scripts/download_artex.py --dest /tmp/artex-data --i-accept-cc-by-nc
 tracewright ingest --case artex --case-dir /tmp/tracewright-cases --input "/tmp/artex-data/Azure Logs" --input "/tmp/artex-data/ELK Logs"
 tracewright detect --case artex --case-dir /tmp/tracewright-cases
 tracewright eval --case artex --case-dir /tmp/tracewright-cases

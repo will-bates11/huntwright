@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tracewright"
 version = "0.1.0"
-description = "Detect and investigate intrusions across Windows, Microsoft cloud, AWS, Google Cloud, Okta and Google Workspace logs, including agent-driven attacks."
+description = "Detect and investigate intrusions across Windows, Linux, Microsoft cloud, AWS, Google Cloud, Okta, Google Workspace, Kubernetes, SaaS audit and application logs, including agent-driven attacks."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"

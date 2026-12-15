@@ -13,12 +13,12 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | @timestamp | event_time | Event time |
 | | ingested_at | When Tracewright stored the row |
 | event.kind | event_kind | `event` or `alert` |
-| event.category | event_category | authentication, iam, network, process, file, web, cloud, configuration, session, email, metric, alert, other |
+| event.category | event_category | authentication, iam, network, process, file, web, cloud, configuration, session, email, metric, application, alert, other |
 | event.type | event_type | info, start, access, change, or the ECS type when present |
 | event.action | event_action | Operation, verb, or action |
 | event.outcome | event_outcome | success, failure, unknown |
 | event.dataset | event_dataset | Source table or Elastic dataset |
-| event.provider | event_provider | sentinel, defender, entra, ual, azure_activity, elastic, aws, gcp, okta, google |
+| event.provider | event_provider | sentinel, defender, entra, ual, azure_activity, windows (event XML, `.evtx`, flat JSON and Splunk text), elastic, auditd, syslog, aws, gcp, okta, google, kubernetes, github, atlassian, opencanary, applog |
 | log.product | log_product | Sigma product |
 | log.service | log_service | Sigma service |
 | event.code | event_code | Event id or result code |
@@ -38,7 +38,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | session.id | session_id | Correlation or session id, redacted if it is secret-shaped |
 | session.token_hash | token_hash | 16 hex chars of SHA-256 of a redacted secret, when one was found |
 | service.name | service_name | Application or workload |
-| cloud.provider | cloud_provider | azure, aws, gcp, okta, or google |
+| cloud.provider | cloud_provider | azure (Microsoft cloud records, not Windows or Linux host events), aws, gcp, or google; empty for other sources |
 | cloud.account.id | cloud_account_id | Tenant or subscription id |
 | cloud.region | cloud_region | Region |
 | cloud.service.name | cloud_service | Cloud service |
@@ -103,7 +103,7 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | linux | auditd | auditd: `audit.log` records, `ausearch -i` output and Elastic's auditd documents |
 | linux | sysmon | Sysmon for Linux |
 | linux | syslog | Syslog: Elastic's `system.syslog` documents and syslog lines from every other program |
-| application | java, python, ruby, nodejs, text | Application error logs as text, one event per entry (a line that starts with a time and a level, with the stack trace lines under it), from Logback, Log4j, Spring Boot, Tomcat, ZooKeeper, Spark, Hadoop, Python logging, Django, Flask, Gunicorn, Ruby Logger, Rails and winston, and JSON entries from pino, bunyan, winston, Logback's logstash encoder, Log4j 2's JsonLayout, python-json-logger and structlog (with the error's type, message and stack trace in `message`; times without an offset are taken as UTC); the service is the language read from the log's stack frames, or `text` when it could not be told; `event_action` is the first exception named, or the level; `extra` keeps `level` and the Ruby process id; text before a log's first entry is reported, not stored |
+| application | java, python, ruby, nodejs, text | Application error logs as text, one event per entry (a line that starts with a time and a level, with the stack trace lines under it), from Logback, Log4j, Spring Boot, Tomcat, ZooKeeper, Spark, Hadoop, Python logging, Django, Flask, Gunicorn, Ruby Logger, Rails and winston, and JSON entries from pino, bunyan, winston, Logback's logstash encoder, Log4j 2's JsonLayout, python-json-logger and structlog (with the error's type, message and stack trace in `message`). A text entry's time without an offset is read in the zone given to `ingest --text-time-zone`; a JSON entry's is taken as UTC; the service is the language read from the log's stack frames, or `text` when it could not be told; `event_action` is the first exception named, or the level; `extra` keeps `level` and the process id when the log gives one (Ruby's text format, and a JSON entry's numeric `pid` or `process`, as pino, bunyan and python-json-logger write it); text before a log's first entry is reported, not stored |
 | atlassian | audit | Atlassian Data Center audit log events (Bitbucket, Jira, Confluence), from the audit log file or REST API (`event_action` is the audit action; `extra` keeps `category`, `action`, `area`, `level`, `method`, `authorType` and `affectedObjects` as type:name pairs; changed values and extra attributes are not kept) |
 | opencanary | events | OpenCanary honeypot events, raw or from Elastic (`event_code` is the log type and `event_action` its name; `extra` keeps the attempted `username` and `honeycred`; passwords and other `logdata` values are not kept) |
 | windows | rpcfw | RPC Firewall's event log; its call events (3) are stored as `rpc call` with the client, server and principal, and `extra` keeps `InterfaceUuid`, `OpNum`, `Function`, `Protocol`, `Endpoint`, `ClientPrincipal` and the authentication level and service, named by the firewall's documented order when the event leaves them unnamed |
@@ -168,12 +168,12 @@ IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are stored as the IPv4 address in 
 
 `event.category` is set from the same classification, or from ECS `event.category` when the document already has one.
 
+Google Cloud audit entries keep the full `methodName` as `event.action` and the API host as `cloud_service`. The caller's mail address is the user, `requestMetadata.callerIp` the source address, `resourceName` the target, and the project id the account. A service account key name is stored only as `token_hash`. A non-zero `status.code` is a failure. `extra` keeps the log kind (`activity`, `data_access`, `system_event` or `policy`), the roles an IAM policy change added (`addedRoles`), and `privilegedRoleAdded` when one of them is owner, editor, or a role that manages IAM, service account keys or tokens, secrets, or compute, storage, GKE or Cloud Functions as an admin, the permissions IAM checked for the call (`permissions`, up to 20) with `permissionsGranted` (`true` only when every check was granted), and the resource type. Member names in the policy change are not copied. Workspace audit entries shared to Cloud Logging (from `admin.googleapis.com` and `login.googleapis.com`) also keep the first Workspace event's name (`eventName`), its `SETTING_NAME` and its `NEW_VALUE` when that is `true` or `false`.
+
+Azure OpenAI and AI Services request logs (`RequestResponse`) name no caller when an account key is used. The AI account in the resource id stands in for the identity, written as `resource:` and the lower-cased account id, so the account's usual networks can be learnt.
+
 ## Alerts and chains
 
 `alerts` stores one row per analytic group: id, title, severity, time span, description, comma-separated tactics and techniques, a JSON entity list, an evidence count, and a JSON list of up to 8 ids of the events a rule matched. Volume and sequence analytics store an empty list.
 
 `chains` stores the correlated timeline as JSON. Scores prefer critical alerts and technique coverage. A chain title is "Web foothold to cloud privilege escalation" when analytic `TW-FOOTHOLD-001` is a member.
-
-Google Cloud audit entries keep the full `methodName` as `event.action` and the API host as `cloud_service`. The caller's mail address is the user, `requestMetadata.callerIp` the source address, `resourceName` the target, and the project id the account. A service account key name is stored only as `token_hash`. A non-zero `status.code` is a failure. `extra` keeps the log kind (`activity`, `data_access`, `system_event` or `policy`), the roles an IAM policy change added (`addedRoles`), and `privilegedRoleAdded` when one of them is owner, editor, or a role that manages IAM, service account keys or tokens, secrets, or compute, storage, GKE or Cloud Functions as an admin, the permissions IAM checked for the call (`permissions`, up to 20) with `permissionsGranted` (`true` only when every check was granted), and the resource type. Member names in the policy change are not copied. Workspace audit entries shared to Cloud Logging (from `admin.googleapis.com` and `login.googleapis.com`) also keep the first Workspace event's name (`eventName`), its `SETTING_NAME` and its `NEW_VALUE` when that is `true` or `false`.
-
-Azure OpenAI and AI Services request logs (`RequestResponse`) name no caller when an account key is used. The AI account in the resource id stands in for the identity, written as `resource:` and the lower-cased account id, so the account's usual networks can be learnt.
