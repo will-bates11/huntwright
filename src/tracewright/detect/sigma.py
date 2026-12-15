@@ -131,6 +131,14 @@ def _aws_value(key: str, path: str) -> str:
     return f"json_extract_string(extra, '$.\"{key}\".{quoted}')"
 
 
+# A Unified Audit Log alert names the alert it raised in Name, under the activity
+# AlertTriggered; later updates to the same alert are not counted as raising it again.
+_M365_EVENT = (
+    "CASE WHEN lower(event_action) = 'alerttriggered' THEN json_extract_string(extra, '$.\"AlertName\"') "
+    "ELSE event_action END"
+)
+
+
 _SOURCE_FIELDS: dict[str, dict[str, str]] = {
     # Entra ID sign-in and audit logs and Azure activity logs, under the names of Azure
     # Monitor's diagnostic export and Sentinel's tables. An activity log's operationName
@@ -243,6 +251,25 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         **{f"requestParameters.{path}": _aws_value("requestValues", path) for path in _AWS_REQUEST_PATHS},
         **{f"responseElements.{path}": _aws_value("responseValues", path) for path in _AWS_RESPONSE_PATHS},
     },
+    # Microsoft 365 Unified Audit Log records, from the Management API or Sentinel's
+    # OfficeActivity table. Community rules name the workload eventSource and the activity
+    # eventName; for a security alert the activity is the alert's policy name. Only the
+    # option values of a compliance cmdlet are kept, so Payload holds the cmdlet, its
+    # parameter names and those values.
+    "m365": {
+        "Operation": "event_action",
+        "Workload": _extra("Workload"),
+        "eventSource": _extra("Workload"),
+        "eventName": _M365_EVENT,
+        "status": "event_outcome",
+        "ResultStatus": _extra("ResultStatus"),
+        "ApplicationId": _extra("ApplicationId"),
+        "ObjectId": _extra("ObjectId"),
+        "RequestType": _extra("RequestType"),
+        "Directionality": _extra("Directionality"),
+        "DeliveryAction": _extra("DeliveryAction"),
+        "Payload": _extra("Payload"),
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",
@@ -291,6 +318,20 @@ _GWS_SHARED_SQL = (
 )
 _GWS_SHARED_APPLICATIONS = {"admin", "login"}
 _GWS_PREFIX = "google_workspace."
+# Sigma's m365 product is every Microsoft 365 log, and its services are views of the
+# Unified Audit Log: audit is all of it, and the others are the records of one workload.
+# Ingest files the log's Entra sign-ins and directory changes under entra, so its
+# provider (ual) finds them; Sentinel keeps the log in its OfficeActivity table.
+_M365_PRODUCT_SQL = "(lower(log_product) = 'm365' OR lower(event_provider) = 'ual')"
+_M365_AUDIT_SQL = (
+    "(lower(event_provider) = 'ual' "
+    "OR (lower(log_product) = 'm365' AND lower(log_service) IN ('unifiedaudit', 'officeactivity')))"
+)
+_M365_WORKLOADS = {
+    "exchange": "exchange",
+    "threat_management": "securitycompliancecenter",
+    "threat_detection": "securitycompliancecenter",
+}
 # A placeholder in a value with expand, as %name%. Names are kept to a plain set so a
 # literal percent sign elsewhere in a value is not read as one.
 _PLACEHOLDER = re.compile(r"%([A-Za-z0-9_.-]{1,64})%")
@@ -1031,7 +1072,9 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
     product = str(logsource.get("product") or "").lower()
     service = str(logsource.get("service") or "").lower()
     category = str(logsource.get("category") or "").lower()
-    if product in _PRODUCTS:
+    if product == "m365":
+        clauses.append(_M365_PRODUCT_SQL)
+    elif product in _PRODUCTS:
         names = _PRODUCTS[product]
         clauses.append(f"lower(log_product) IN ({', '.join('?' for _ in names)})")
         params.extend(names)
@@ -1045,7 +1088,14 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             if service not in _WINDOWS_SERVICES:
                 raise RuleError(f"{title}: unsupported log source windows/{service}")
             service = _WINDOWS_SERVICES[service]
-        if product == "gcp":
+        if product == "m365":
+            if service != "audit" and service not in _M365_WORKLOADS:
+                raise RuleError(f"{title}: unsupported log source m365/{service}")
+            clauses.append(_M365_AUDIT_SQL)
+            if service in _M365_WORKLOADS:
+                clauses.append("lower(json_extract_string(extra, '$.\"Workload\"')) = ?")
+                params.append(_M365_WORKLOADS[service])
+        elif product == "gcp":
             if service == "gcp.audit":
                 clauses.append(_GCP_AUDIT_SQL)
             elif service.startswith(_GWS_PREFIX) and re.fullmatch(r"[a-z_]{1,40}", service[len(_GWS_PREFIX) :]):

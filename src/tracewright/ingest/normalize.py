@@ -836,6 +836,91 @@ def _microsoft_kind(dataset: str, path: Path, view: _View) -> Kind:
 
 _UAL_SIGN_IN = {"userloggedin": "success", "userloginfailed": "failure"}
 
+# Unified Audit Log fields that community Sigma rules for Microsoft 365 check. Each is
+# kept only in a shape that cannot carry free text: ids as GUIDs, and the mail and
+# sign-in values as the plain words Microsoft writes there.
+_GUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+_UAL_WORD = re.compile(r"[A-Za-z]{1,40}")
+_UAL_REQUEST_TYPE = re.compile(r"[A-Za-z0-9:_.-]{1,60}")
+_UAL_CMDLET = re.compile(r"[A-Za-z]{1,20}-[A-Za-z0-9]{1,60}")
+# Compliance center cmdlets log their parameters as -Name "value" text.
+_CMDLET_PARAMETER = re.compile(r'-([A-Za-z][A-Za-z0-9]{0,63})(?:\s+"([^"]{0,200})")?')
+_CMDLET_PARAMETERS_MAX = 20_000
+# Parameters whose values are fixed option names that say what a content search action
+# did (an export, its format, a purge). Every other value is left out: they hold search
+# names, queries, mailbox addresses and, for -IncludeCredential, download credentials.
+_CMDLET_OPTION_PARAMETERS = {
+    "Export",
+    "Format",
+    "ExchangeArchiveFormat",
+    "SharePointArchiveFormat",
+    "Scope",
+    "Scenario",
+    "Purge",
+    "PurgeType",
+    "Preview",
+    "Report",
+    "EnableDedupe",
+}
+_CMDLET_PAYLOAD_MAX = 300
+
+
+def _cmdlet_parameters(raw: object) -> list[tuple[str, str | None]]:
+    """Parameter names of a logged cmdlet, each with its value when the value is an option name."""
+    pairs: list[tuple[str, object]] = []
+    if isinstance(raw, list):
+        for item in raw[:50]:
+            if isinstance(item, dict) and isinstance(item.get("Name"), str):
+                pairs.append((item["Name"], item.get("Value")))
+    elif isinstance(raw, str):
+        for match in _CMDLET_PARAMETER.finditer(raw[:_CMDLET_PARAMETERS_MAX]):
+            pairs.append((match.group(1), match.group(2)))
+            if len(pairs) >= 50:
+                break
+    found: list[tuple[str, str | None]] = []
+    for name, value in pairs:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", name):
+            continue
+        text = str(value).strip() if isinstance(value, (str, int, bool)) else ""
+        kept = text if name in _CMDLET_OPTION_PARAMETERS and _UAL_WORD.fullmatch(text) else None
+        found.append((name, kept))
+    return found
+
+
+def _ual_fields(view: _View, extra: dict[str, object]) -> None:
+    """Unified Audit Log fields for community Microsoft 365 rules, from the Management
+    API's records or Sentinel's OfficeActivity table."""
+    workload = view.get("Workload", "OfficeWorkload")
+    if not isinstance(workload, str) or not workload.strip():
+        return
+    workload = workload.strip()[:200]
+    extra.setdefault("Workload", workload)
+    for key in ("ApplicationId", "ObjectId"):
+        value = view.get(key)
+        if isinstance(value, str) and _GUID.fullmatch(value.strip()):
+            extra[key] = value.strip()
+    request = _extended(view, "RequestType")
+    if isinstance(request, str) and _UAL_REQUEST_TYPE.fullmatch(request):
+        extra["RequestType"] = request
+    for key in ("Directionality", "DeliveryAction"):
+        value = view.get(key)
+        if isinstance(value, str) and _UAL_WORD.fullmatch(value.strip()):
+            extra[key] = value.strip()
+    if workload.lower() != "securitycompliancecenter":
+        return
+    name = view.get("Name")
+    if view.get("AlertId") and isinstance(name, str) and name.strip():
+        # An alert's policy name, such as "Suspicious inbox forwarding".
+        extra["AlertName"] = name.strip()[:200]
+    operation = view.get("Operation")
+    if isinstance(operation, str) and _UAL_CMDLET.fullmatch(operation) and view.get("Parameters"):
+        # The cmdlet as run, with option values only: New-ComplianceSearchAction -Export
+        # True -ExchangeArchiveFormat PerUserPst.
+        parts = [operation]
+        for key, value in _cmdlet_parameters(view.get("Parameters")):
+            parts.append(f"-{key} {value}" if value else f"-{key}")
+        extra["Payload"] = " ".join(parts)[:_CMDLET_PAYLOAD_MAX]
+
 
 def _extended(view: _View, name: str) -> object:
     """A value from the Unified Audit Log's ExtendedProperties name/value list."""
@@ -1375,6 +1460,7 @@ def _extra_microsoft(view: _View) -> str:
         "ServiceName",
         "Status",
         "SubStatus",
+        "ResultStatus",
         # Entra ID sign-in and audit fields, and Azure activity fields, that community
         # Sigma rules check.
         "ResultDescription",
@@ -1416,6 +1502,7 @@ def _extra_microsoft(view: _View) -> str:
     if changed:
         extra["ModifiedProperties"] = changed
     _audit_targets(view, extra)
+    _ual_fields(view, extra)
     return dumps(extra)
 
 

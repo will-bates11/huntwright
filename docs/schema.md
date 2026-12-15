@@ -106,7 +106,7 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | k8s | audit | Kubernetes audit |
 | falco | events | Falco |
 | m365 | officeactivity | OfficeActivity |
-| m365 | unifiedaudit | Unified Audit Log records from other workloads |
+| m365 | unifiedaudit | Unified Audit Log records from other workloads (`extra` keeps `Workload`, `ResultStatus`, `ApplicationId` and `ObjectId` when they are GUIDs, `RequestType` from `ExtendedProperties`, `Directionality` and `DeliveryAction` on threat intelligence mail, `AlertName` on Security and Compliance alerts, and `Payload` on Security and Compliance Center cmdlets: the cmdlet, its parameter names and the values of option parameters only) |
 | m365 | email | Defender email tables |
 | network | dns | DNS tables |
 | network | flow | VNet flow analytics |
