@@ -71,7 +71,7 @@ def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, 
             yield from _iter_applog(stream, text_zone, applog.language(sample))
             return
         if mode == "lines":
-            yield from _iter_lines(stream)
+            yield from _unwrap_splunk(_iter_lines(stream), text_zone, _written(path))
         elif mode == "xml":
             yield from _iter_xml_events(stream)
         elif mode == "winevent_text":
@@ -81,7 +81,92 @@ def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, 
         elif mode == "unknown":
             yield ReadError(1, "unrecognized_format")
         else:
-            yield from _iter_document(stream)
+            yield from _unwrap_splunk(_iter_document(stream), text_zone, _written(path))
+
+
+# Splunk's search export (`splunk search -output json` and the REST export endpoint)
+# writes one {"preview": ..., "result": {...}} object per event; the results endpoint
+# puts the rows in a "results" list. The event as it was indexed is in _raw, and _time
+# is Splunk's reading of its time, with an offset.
+_SPLUNK_ROW_KEYS = frozenset({"preview", "offset", "init_offset", "result", "lastrow", "messages", "fields"})
+
+
+def _splunk_row(obj: dict[str, object]) -> dict[str, object] | None:
+    result = obj.get("result")
+    if isinstance(result, dict) and obj.keys() <= _SPLUNK_ROW_KEYS:
+        return result
+    if isinstance(obj.get("_raw"), str) and ("_time" in obj or "_cd" in obj or "sourcetype" in obj):
+        return obj
+    return None
+
+
+def _splunk_time(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        if value.replace(".", "", 1).isdigit():
+            return datetime.fromtimestamp(float(value), UTC)
+        when = datetime.fromisoformat(value)
+    except (ValueError, OverflowError, OSError):
+        return None
+    # A time without an offset says nothing about its zone, so it is not trusted over _raw.
+    return when.astimezone(UTC) if when.tzinfo is not None else None
+
+
+def _unwrap_splunk(
+    records: Iterator[tuple[int, dict[str, object]] | ReadError], zone: tzinfo, reference: datetime
+) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    """Replace each Splunk export row by the event in its _raw, read as its own format.
+
+    Rows without _raw are a table of search fields with no event behind them; they pass
+    through unchanged, and the normalizer skips them as before.
+    """
+    joiner: auditd.EventJoiner | None = None
+    for item in records:
+        if isinstance(item, ReadError):
+            yield item
+            continue
+        number, obj = item
+        row = _splunk_row(obj)
+        raw = row.get("_raw") if row is not None else None
+        if not isinstance(raw, str):
+            yield item
+            continue
+        text = raw.strip()
+        if len(text) > MAX_RECORD_BYTES:
+            yield ReadError(number, "line_too_large")
+            continue
+        when = _splunk_time(row.get("_time")) if row is not None else None
+        if text.startswith("{"):
+            yield from _parse_line(number, text.encode("utf-8"))
+        elif text.startswith("<Event"):
+            parsed = parse_event_xml(text.encode("utf-8"))
+            yield (number, parsed) if parsed is not None else ReadError(number, "xml")
+        elif _WINEVENT_TEXT_START.match(text.split("\n", 1)[0].rstrip("\r")) and "LogName=" in text:
+            event = _parse_winevent_text(number, [line.rstrip("\r") for line in text.split("\n")], zone)
+            if when is not None and not isinstance(event, ReadError):
+                # Splunk applied the forwarder's zone when it indexed the event.
+                event[1]["TimeGenerated"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+            yield event
+        elif auditd.parse_line(text.split("\n", 1)[0], zone) is not None:
+            joiner = joiner or auditd.EventJoiner()
+            for line in text.split("\n"):
+                record = auditd.parse_line(line.strip(), zone)
+                if record is None:
+                    yield ReadError(number, "auditd")
+                    continue
+                for ready_number, ready in joiner.add(number, record):
+                    yield ready_number, {auditd.AUDITD_KEY: ready}
+        elif (line_record := syslog.parse_line(text.split("\n", 1)[0], zone, reference, tagged=True)) is not None:
+            if when is not None:
+                # Classic syslog lines carry no year or zone; Splunk's _time has both.
+                line_record["time"] = when
+            yield number, {syslog.SYSLOG_KEY: line_record}
+        else:
+            yield ReadError(number, "splunk_raw_unrecognized")
+    if joiner is not None:
+        for ready_number, ready in joiner.flush():
+            yield ready_number, {auditd.AUDITD_KEY: ready}
 
 
 def _chain(header: bytes, handle: io.BufferedIOBase) -> Iterator[bytes]:
@@ -314,10 +399,11 @@ def _iter_document(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, obj
 
 
 # Only these keys hold a list of records (CloudTrail and Azure exports use Records or
-# value, the Google Reports API uses items, the Cloud Logging API uses entries). Any other
+# value, the Google Reports API uses items, the Cloud Logging API uses entries, and
+# Splunk's results endpoint uses results). Any other
 # array (ExtendedProperties, a list of targets) belongs to a single record, and the whole
 # object is that record.
-_WRAPPER_KEY = re.compile(rb'"(?i:records|value|items|entries)"\s*:\s*\[$')
+_WRAPPER_KEY = re.compile(rb'"(?i:records|value|items|entries|results)"\s*:\s*\[$')
 
 
 class _DocumentScanner:
