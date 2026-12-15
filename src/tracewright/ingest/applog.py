@@ -31,6 +31,7 @@ from typing import Any
 from tracewright.ingest.fields import text
 from tracewright.jsonutil import dumps
 from tracewright.models import Event
+from tracewright.timeutil import parse_time as parse_any
 
 # The key a reader puts a parsed entry under. It cannot be a field of a JSON record that
 # Tracewright reads, so other sources never reach this normalizer by accident.
@@ -223,3 +224,152 @@ def applog_event(record: dict[str, Any]) -> Event | None:
         message=message,
         extra=dumps(extra),
     )
+
+
+# JSON application logs, one entry per record. Each shape is recognized by the keys its
+# logger always writes, so a record from another source is not taken for one; records
+# that carry the keys of Elastic or other collected documents are left to their readers.
+_NOT_APPLICATION = ("@metadata", "ecs", "data_stream", "agent", "winlog", "EventID", "TimeGenerated", "Records")
+_PINO_LEVELS = {10: "TRACE", 20: "DEBUG", 30: "INFO", 40: "WARN", 50: "ERROR", 60: "FATAL"}
+_TEXT_LEVELS = {
+    "TRACE",
+    "DEBUG",
+    "INFO",
+    "NOTICE",
+    "WARN",
+    "WARNING",
+    "ERROR",
+    "SEVERE",
+    "FATAL",
+    "CRITICAL",
+    "ALERT",
+    "EMERG",
+    "EXCEPTION",
+}
+# Error details are read only from these keys, and only as text.
+_JSON_PARTS = 8
+
+
+def _level(value: object) -> str | None:
+    if isinstance(value, str) and value.strip().upper() in _TEXT_LEVELS:
+        level = value.strip().upper()
+        return "ERROR" if level == "EXCEPTION" else level
+    return None
+
+
+def _texts(*values: object) -> list[str]:
+    parts: list[str] = []
+    for value in values:
+        if isinstance(value, str) and value:
+            parts.append(value)
+        elif isinstance(value, list):
+            # Log4j 2 writes a stack trace as a list of frames.
+            for frame in value[:MAX_ENTRY_LINES]:
+                if isinstance(frame, dict):
+                    cls, method = frame.get("class"), frame.get("method")
+                    if isinstance(cls, str) and isinstance(method, str):
+                        parts.append(f"\tat {cls}.{method}")
+                elif isinstance(frame, str):
+                    parts.append(frame)
+    return parts[: _JSON_PARTS + MAX_ENTRY_LINES]
+
+
+def _error_parts(error: object) -> list[str]:
+    if not isinstance(error, dict):
+        return _texts(error)
+    return _texts(error.get("type"), error.get("name"), error.get("message"), error.get("stack"))
+
+
+def _epoch(seconds: object, nanos: object) -> datetime | None:
+    if isinstance(seconds, bool) or not isinstance(seconds, int):
+        return None
+    fraction = nanos if isinstance(nanos, int) and not isinstance(nanos, bool) and 0 <= nanos < 1_000_000_000 else 0
+    try:
+        return datetime.fromtimestamp(seconds + fraction / 1e9, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _json_time(value: object) -> datetime | None:
+    parsed = parse_any(value)
+    if parsed is None:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def json_entry(record: dict[str, Any]) -> dict[str, object] | None:
+    """An application log entry from a JSON record, in the form applog_event reads, or
+    None when the record is not one of the JSON shapes read.
+
+    Read: pino and bunyan (Node.js), winston's JSON format (Node.js), Logback's
+    logstash encoder and Log4j 2's JsonLayout (Java), python-json-logger and structlog
+    (Python), and other records with a level, a message and a timestamp. Times without
+    an offset are taken as UTC.
+    """
+    if any(key in record for key in _NOT_APPLICATION) or any(
+        isinstance(record.get(key), dict) for key in ("event", "log", "host")
+    ):
+        return None
+    level_value = record.get("level")
+    found: tuple[str, str, datetime | None, list[str]] | None = None
+    if (
+        isinstance(level_value, int)
+        and level_value in _PINO_LEVELS
+        and isinstance(record.get("msg"), str)
+        and any(key in record for key in ("pid", "hostname", "v"))
+    ):
+        found = (
+            "nodejs",
+            _PINO_LEVELS[level_value],
+            _json_time(record.get("time")),
+            [record["msg"], *_error_parts(record.get("err") or record.get("error"))],
+        )
+    elif (level := _level(level_value)) is not None and isinstance(record.get("message"), str):
+        if "logger_name" in record or "level_value" in record:
+            found = (
+                "java",
+                level,
+                _json_time(record.get("@timestamp") or record.get("timestamp")),
+                [record["message"], *_texts(record.get("stack_trace"))],
+            )
+        elif "loggerName" in record:
+            instant = record.get("instant")
+            when = (
+                _epoch(instant.get("epochSecond"), instant.get("nanoOfSecond"))
+                if isinstance(instant, dict)
+                else _json_time(record.get("timeMillis"))
+            )
+            thrown = record.get("thrown")
+            parts = [record["message"]]
+            if isinstance(thrown, dict):
+                parts += _texts(thrown.get("name"), thrown.get("message"), thrown.get("extendedStackTrace"))
+            found = ("java", level, when, parts)
+        elif "timestamp" in record:
+            # winston's JSON format, and other loggers that write level, message and
+            # timestamp: the language comes from the stack trace, if there is one.
+            parts = [record["message"], *_texts(record.get("stack"))]
+            found = (language("\n".join(parts)), level, _json_time(record.get("timestamp")), parts)
+    elif (level := _level(record.get("levelname"))) is not None and isinstance(record.get("message"), str):
+        created = record.get("created")
+        when = _json_time(
+            created if isinstance(created, (int, float)) else record.get("asctime") or record.get("timestamp")
+        )
+        found = ("python", level, when, [record["message"], *_texts(record.get("exc_info"))])
+    elif (level := _level(level_value)) is not None and isinstance(record.get("event"), str) and "timestamp" in record:
+        found = (
+            "python",
+            level,
+            _json_time(record.get("timestamp")),
+            [record["event"], *_texts(record.get("exception"))],
+        )
+    if found is None:
+        return None
+    lang, level, when, parts = found
+    if when is None:
+        return None
+    message = "\n".join(parts)[:MESSAGE_CHARS]
+    entry: dict[str, object] = {"time": when, "level": level, "message": message, "language": lang}
+    pid = record.get("pid") or record.get("process")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid >= 0:
+        entry["pid"] = str(pid)
+    return entry

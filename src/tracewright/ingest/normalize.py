@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tracewright.files import dataset_name
-from tracewright.ingest.applog import APPLOG_KEY, applog_event
+from tracewright.ingest.applog import APPLOG_KEY, applog_event, json_entry
 from tracewright.ingest.auditd import AUDITD_KEY, auditd_event
 from tracewright.ingest.elastic_auditd import audit_records, is_elastic_audit
 from tracewright.ingest.fields import as_obj as _as_obj
@@ -174,6 +174,10 @@ def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[E
             return [event.seal(str(path), line_no) for event in audits]
     event = saas_event(merged)
     if event is None:
+        entry = json_entry(merged)
+        if entry is not None:
+            logged = applog_event(entry)
+            return [logged.seal(str(path), line_no)] if logged is not None else []
         event = _from_elastic(merged, path) if _is_elastic(merged, path) else _from_microsoft(merged, path)
     if event is None:
         return []
