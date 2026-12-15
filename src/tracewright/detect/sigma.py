@@ -286,6 +286,21 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "user.username": "user_name",
         "sourceIPs": "source_ip",
     },
+    # GitHub enterprise and organization audit log, from audit log streaming, the REST API
+    # or Elastic's GitHub integration.
+    "github": {
+        "action": "event_action",
+        "actor": "user_name",
+        "actor_ip": "source_ip",
+        "user_agent": "user_agent",
+        "org": _extra("org"),
+        "business": _extra("business"),
+        "repo": _extra("repo"),
+        "user": _extra("user"),
+        "team": _extra("team"),
+        "operation_type": _extra("operation_type"),
+        "visibility": _extra("visibility"),
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",

@@ -1,4 +1,4 @@
-"""Map AWS CloudTrail, Okta System Log, Google Workspace, Google Cloud and Kubernetes audit records onto events.
+"""Map AWS CloudTrail, Okta System Log, Google Workspace, Google Cloud, Kubernetes and GitHub audit records onto events.
 
 Each source is recognised by keys its own exports always carry, so a file needs no
 particular name. Only named fields are copied: request bodies, policy documents and
@@ -34,6 +34,8 @@ def saas_event(record: dict[str, Any]) -> Event | None:
         return _gcp_audit(record)
     if _is_k8s_audit(record):
         return _k8s_audit(record)
+    if _is_github_audit(record):
+        return _github_audit(record)
     return None
 
 
@@ -962,5 +964,70 @@ def _k8s_audit(record: dict[str, Any]) -> Event:
         http_status=code,
         target_resource=k8s_target(record),
         session_id=text(record.get("auditID"), 100),
+        extra=dumps(extra),
+    )
+
+
+# GitHub audit log ---------------------------------------------------------------------
+
+
+# Audit actions are dotted lower-case names, such as repo.destroy or org.add_member.
+_GITHUB_ACTION = re.compile(r"[a-z0-9_]{1,80}(?:\.[a-z0-9_]{1,80}){1,4}")
+# Account, organization, enterprise and repository names (owner/name for a repository).
+_GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{1,100})?")
+_GITHUB_WORD = re.compile(r"[a-z_]{1,40}")
+# Names kept in extra; tokens, hashed tokens, token scopes and settings values are not.
+_GITHUB_NAME_KEYS = ("org", "business", "repo", "user", "team")
+_GITHUB_WORD_KEYS = ("operation_type", "visibility")
+
+
+def _is_github_audit(record: dict[str, Any]) -> bool:
+    action = record.get("action")
+    return (
+        isinstance(action, str)
+        and "_document_id" in record
+        and ("actor" in record or "created_at" in record)
+        and _GITHUB_ACTION.fullmatch(action) is not None
+    )
+
+
+def github_audit_extra(record: dict[str, Any]) -> dict[str, object]:
+    """Names and kinds from a GitHub audit event, from GitHub's own JSON or Elastic's
+    github object. Values that are not plain names are dropped."""
+    extra: dict[str, object] = {}
+    for key in _GITHUB_NAME_KEYS:
+        value = record.get(key)
+        if isinstance(value, str) and _GITHUB_NAME.fullmatch(value):
+            extra[key] = value
+    for key in _GITHUB_WORD_KEYS:
+        value = record.get(key)
+        if isinstance(value, str) and _GITHUB_WORD.fullmatch(value):
+            extra[key] = value
+    return extra
+
+
+def _github_audit(record: dict[str, Any]) -> Event:
+    action = str(record.get("action"))
+    extra = github_audit_extra(record)
+    category = action.split(".", 1)[0]
+    actor = record.get("actor")
+    target = extra.get("repo") or extra.get("team") or extra.get("user") or extra.get("org") or extra.get("business")
+    return Event(
+        event_time=parse_time(record.get("@timestamp") or record.get("created_at")),
+        event_kind="event",
+        event_category="iam",
+        event_type="change",
+        event_action=action,
+        event_outcome="unknown",
+        event_dataset="github.audit",
+        event_provider="github",
+        log_product="github",
+        log_service="audit",
+        user_name=text(actor, 100) if isinstance(actor, str) and _GITHUB_NAME.fullmatch(actor) else None,
+        source_ip=ip(record.get("actor_ip")),
+        user_agent=text(record.get("user_agent"), 800),
+        target_resource=str(target) if target else None,
+        cloud_service=category,
+        session_id=text(record.get("_document_id"), 100),
         extra=dumps(extra),
     )

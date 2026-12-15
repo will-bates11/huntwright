@@ -103,6 +103,7 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | linux | auditd | auditd: `audit.log` records, `ausearch -i` output and Elastic's auditd documents |
 | linux | sysmon | Sysmon for Linux |
 | linux | syslog | Syslog: Elastic's `system.syslog` documents and syslog lines from every other program |
+| github | audit | GitHub enterprise and organization audit log events, from streaming, the REST API or Elastic (`event_action` is the audit action, `cloud_service` its category on streamed and REST API events; `extra` keeps `org`, `business`, `repo`, `user`, `team`, `operation_type` and `visibility` when they are plain names; tokens, secret names and setting values are not kept) |
 | k8s | audit | Kubernetes API server audit events, raw or from Elastic (`extra` keeps `k8sResource`, `k8sSubresource`, `k8sNamespace`, `k8sApiGroup`, the authorization `decision`, and from a request's pod spec, `hostPaths` and `capabilities` as lists; nothing else from request or response bodies) |
 | falco | events | Falco |
 | m365 | officeactivity | OfficeActivity |

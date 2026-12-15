@@ -19,7 +19,7 @@ from tracewright.ingest.fields import as_obj as _as_obj
 from tracewright.ingest.fields import ip as _ip
 from tracewright.ingest.fields import text as _text
 from tracewright.ingest.read import parse_event_xml
-from tracewright.ingest.saas import k8s_audit_extra, k8s_target, saas_event
+from tracewright.ingest.saas import github_audit_extra, k8s_audit_extra, k8s_target, saas_event
 from tracewright.ingest.syslog import MESSAGE_CHARS, SYSLOG_KEY, split_tag, syslog_event
 from tracewright.jsonutil import dumps, loads
 from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
@@ -988,6 +988,8 @@ def _elastic_kind(dataset: str, record: dict[str, Any]) -> tuple[str, str, str]:
         return ("linux", "syslog", "host")
     if "k8s" in low or "kubernetes" in low:
         return ("k8s", "audit", "iam")
+    if low == "github.audit":
+        return ("github", "audit", "iam")
     if "falco" in low:
         return ("falco", "events", "alert")
     if "signin" in low:
@@ -1743,6 +1745,16 @@ def _ecs(record: dict[str, Any], dotted: str) -> Any:
 
 def _apply_vendor_shapes(event: Event, record: dict[str, Any]) -> None:
     """Fill columns from vendor objects that are not already ECS."""
+    if event.log_product == "github":
+        # Elastic's GitHub integration keeps the audit event's names under github, nested
+        # or as dotted keys.
+        names = ("org", "business", "repo", "user", "team", "operation_type", "visibility")
+        found = github_audit_extra({name: _ecs(record, f"github.{name}") for name in names})
+        if found:
+            current = loads(event.extra or "{}")
+            merged = current if isinstance(current, dict) else {}
+            merged.update(found)
+            event.extra = dumps(merged)
     # Elastic's Kubernetes integration writes the audit event under kubernetes.audit;
     # older pipelines used k8s.audit.
     audit = _nested_dict(record, "kubernetes", "audit") or _nested_dict(record, "k8s", "audit")
