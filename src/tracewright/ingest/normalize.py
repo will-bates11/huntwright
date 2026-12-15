@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tracewright.files import dataset_name
+from tracewright.ingest.applog import APPLOG_KEY, applog_event
 from tracewright.ingest.auditd import AUDITD_KEY, auditd_event
 from tracewright.ingest.elastic_auditd import audit_records, is_elastic_audit
 from tracewright.ingest.fields import as_obj as _as_obj
@@ -150,6 +151,10 @@ def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[E
         if event is None or event.event_time is None:
             return []
         return [event.seal(str(path), line_no)]
+    entry = record.get(APPLOG_KEY)
+    if isinstance(entry, dict):
+        logged = applog_event(entry)
+        return [logged.seal(str(path), line_no)] if logged is not None else []
     line = record.get(SYSLOG_KEY)
     if isinstance(line, dict):
         message = syslog_event(line)

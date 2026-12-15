@@ -373,6 +373,21 @@ _PRODUCTS = {
     "kubernetes": ("k8s",),
     "bitbucket": ("atlassian",),
 }
+# Sigma's application products, by the language their logs are written from. Ingest
+# stores application error logs as log product application, with the language read from
+# their stack frames as service, or text when it could not tell. A rule for a language
+# reads logs of that language and logs of unknown language; Sigma's sql product (database
+# errors an application logged) reads them all.
+_APPLICATION_LANGUAGES = {
+    "jvm": "java",
+    "spring": "java",
+    "velocity": "java",
+    "django": "python",
+    "python": "python",
+    "ruby_on_rails": "ruby",
+    "nodejs": "nodejs",
+}
+_APPLICATION_PRODUCTS = {*_APPLICATION_LANGUAGES, "sql"}
 # Sigma's gcp services. Workspace audit logs come straight from the Reports API, stored
 # as google_workspace with the application as service, or, for the admin and login logs
 # that Workspace shares to Cloud Logging, as gcp audit entries from the application's
@@ -1142,6 +1157,11 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
     category = str(logsource.get("category") or "").lower()
     if product == "m365":
         clauses.append(_M365_PRODUCT_SQL)
+    elif product in _APPLICATION_PRODUCTS:
+        clauses.append("lower(log_product) = 'application'")
+        if product in _APPLICATION_LANGUAGES:
+            clauses.append("lower(log_service) IN (?, 'text')")
+            params.append(_APPLICATION_LANGUAGES[product])
     elif product == "rpc_firewall":
         # The firewall writes to its own Windows event log, which ingest stores as rpcfw.
         clauses.append("(lower(log_product) = 'windows' AND lower(log_service) = 'rpcfw')")
@@ -1191,9 +1211,12 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             clauses.append("lower(log_service) = ?")
             params.append(service)
     if category:
-        if product in {"kubernetes", "opencanary", "rpc_firewall"} and category == "application":
-            # SigmaHQ adds this category to some Kubernetes audit rules and to its OpenCanary
-            # and RPC Firewall rules; the product already names the log, so it narrows nothing.
+        if category == "application" and (
+            product in {"kubernetes", "opencanary", "rpc_firewall"} or product in _APPLICATION_PRODUCTS
+        ):
+            # SigmaHQ adds this category to some Kubernetes audit rules, to its OpenCanary
+            # and RPC Firewall rules and to its application log rules; the product already
+            # names the log, so it narrows nothing.
             pass
         elif product == "linux" and category in _LINUX_CATEGORIES:
             codes = _LINUX_CATEGORIES[category]

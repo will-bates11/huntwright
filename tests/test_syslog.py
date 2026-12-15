@@ -21,6 +21,7 @@ from tracewright.detect.run import packaged_rules_dir, run_detections
 from tracewright.detect.sigma import compile_rule
 from tracewright.files import is_log_file
 from tracewright.ingest import syslog
+from tracewright.ingest.applog import APPLOG_KEY
 from tracewright.ingest.read import ReadError, iter_records
 from tracewright.ingest.run import ingest_paths
 from tracewright.store import CaseStore
@@ -197,7 +198,11 @@ def test_system_log_name_with_other_content_is_refused(tmp_path: Path) -> None:
 
 def test_plain_application_log_is_not_read_as_syslog(tmp_path: Path) -> None:
     path = _write(tmp_path / "app.log", ["2026-12-14 09:00:00 INFO starting worker", "2026-12-14 09:00:01 INFO ready"])
-    assert all(isinstance(item, ReadError) for item in iter_records(path))
+    records = list(iter_records(path))
+    # Read as application log entries, which have a level where syslog has its host.
+    assert len(records) == 2
+    assert all(not isinstance(item, ReadError) and APPLOG_KEY in item[1] for item in records)
+    assert not any(not isinstance(item, ReadError) and syslog.SYSLOG_KEY in item[1] for item in records)
 
 
 @pytest.mark.parametrize(

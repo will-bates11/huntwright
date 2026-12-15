@@ -171,7 +171,8 @@ def test_value_wrapper_still_lists_records(tmp_path: Path) -> None:
 
 def test_unrecognized_log_file_is_reported_not_parsed(tmp_path: Path) -> None:
     path = tmp_path / "app.log"
-    path.write_text("2026-12-08 09:00:00 INFO started\n2026-12-08 09:00:01 INFO ready\n", encoding="utf-8")
+    # Text with no time and level on its lines is in no format Tracewright reads.
+    path.write_text("worker started\nworker ready\n", encoding="utf-8")
     records, errors = _read(path)
     assert records == []
     assert [error.error for error in errors] == ["unrecognized_format"]

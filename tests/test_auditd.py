@@ -18,6 +18,7 @@ import pytest
 from tracewright.detect.run import _sigma_hits
 from tracewright.detect.sigma import RuleError, compile_rule
 from tracewright.ingest import auditd
+from tracewright.ingest.applog import APPLOG_KEY
 from tracewright.ingest.read import ReadError, iter_records
 from tracewright.ingest.run import ingest_paths
 from tracewright.redact import redact_arguments
@@ -107,10 +108,17 @@ def test_unreadable_line_is_counted_and_the_rest_is_read(tmp_path: Path) -> None
     assert sum(1 for item in items if not isinstance(item, ReadError)) == 7
 
 
-def test_plain_application_log_is_still_refused(tmp_path: Path) -> None:
+def test_plain_application_log_is_not_read_as_audit(tmp_path: Path) -> None:
+    # An application log is now read as one, so a stray audit-looking line stays part of
+    # the entry above it instead of becoming an audit record.
     path = tmp_path / "app.log"
     path.write_text("2026-12-07 13:00:00 INFO started\ntype=EXECVE without a header\n", encoding="utf-8")
-    assert list(iter_records(path)) == [ReadError(1, "unrecognized_format")]
+    records = list(iter_records(path))
+    assert len(records) == 1 and not isinstance(records[0], ReadError)
+    entry = records[0][1][APPLOG_KEY]
+    assert (
+        isinstance(entry, dict) and entry["message"] == "2026-12-07 13:00:00 INFO started\ntype=EXECVE without a header"
+    )
 
 
 def test_execve_keeps_its_arguments_and_masks_the_password(case: CaseStore) -> None:

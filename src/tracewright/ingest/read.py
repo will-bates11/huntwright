@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from tracewright.files import is_syslog_name
-from tracewright.ingest import auditd, syslog
+from tracewright.ingest import applog, auditd, syslog
 from tracewright.jsonutil import loads
 from tracewright.schema import positional_fields
 
@@ -65,6 +65,10 @@ def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, 
         if mode == "syslog":
             yield from _iter_syslog(stream, text_zone, _written(path))
             return
+        if mode == "applog":
+            sample = header.decode("utf-8", "replace")
+            yield from _iter_applog(stream, text_zone, applog.language(sample))
+            return
         if mode == "lines":
             yield from _iter_lines(stream)
         elif mode == "xml":
@@ -99,6 +103,9 @@ def _sniff(path: Path, header: bytes) -> str:
         return "winevent_text"
     if _is_auditd(sample):
         return "auditd"
+    # Before syslog: an application log line has a level where syslog has its host.
+    if applog.is_application_log(sample.decode("utf-8", "replace")):
+        return "applog"
     if _is_syslog(sample):
         return "syslog"
     if is_syslog_name(path):
@@ -111,8 +118,8 @@ def _sniff(path: Path, header: bytes) -> str:
             return "lines"
     if sample.startswith(b"[") or sample.startswith(b"{"):
         return "document"
-    # A .log file is read only when its content is one of the formats above. Plain
-    # application logs would otherwise produce one JSON error per line.
+    # A .log file is read only when its content is one of the formats above. Other text
+    # logs would otherwise produce one JSON error per line.
     if name.endswith((".log", ".log.gz")):
         return "unknown"
     return "lines"
@@ -159,6 +166,31 @@ def _iter_syslog(
             yield ReadError(number, "syslog")
             continue
         yield number, {syslog.SYSLOG_KEY: record}
+
+
+def _iter_applog(
+    chunks: Iterator[bytes], zone: tzinfo, lang: str
+) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
+    joiner = applog.EntryJoiner(zone, lang)
+    for number, raw in enumerate(_text_lines(chunks), start=1):
+        done, orphan = joiner.add(number, raw.decode("utf-8", "replace").rstrip("\r"))
+        if done is not None:
+            yield _timed_entry(done)
+        if orphan:
+            # Text before the first entry has no time to place it at.
+            yield ReadError(number, "applog")
+    last = joiner.finish()
+    if last is not None:
+        yield _timed_entry(last)
+
+
+def _timed_entry(entry: tuple[int, dict[str, object]]) -> tuple[int, dict[str, object]] | ReadError:
+    number, record = entry
+    body = record[applog.APPLOG_KEY]
+    if not isinstance(body, dict) or body.get("time") is None:
+        # A head with an impossible date (month 13) is reported, not stored at a made-up time.
+        return ReadError(number, "applog_time")
+    return entry
 
 
 def _iter_auditd(chunks: Iterator[bytes], zone: tzinfo) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
