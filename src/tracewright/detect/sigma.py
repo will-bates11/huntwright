@@ -52,12 +52,14 @@ _COUNT = re.compile(
     r"^(?P<sel>[A-Za-z_][A-Za-z0-9_]*)\s*\|\s*count\(\s*\)\s*(?P<op>>=|<=|>|<)\s*(?P<n>\d+)\s*$",
     re.IGNORECASE,
 )
-# The older aggregation form. The condition before the pipe is parsed like any other.
+# The older aggregation form, matched against the text after the last pipe so the match
+# stays linear in the length of a condition. The text before the pipe is parsed like any
+# other condition.
 _AGGREGATION = re.compile(
-    r"^(?P<expr>.+?)\s*\|\s*(?P<fn>count|sum|avg|min|max)\(\s*(?P<field>[A-Za-z_@][A-Za-z0-9_.@-]{0,127})?\s*\)"
+    r"^\s*(?P<fn>count|sum|avg|min|max)\(\s*(?P<field>[A-Za-z_@][A-Za-z0-9_.@-]{0,127})?\s*\)"
     r"(?:\s+by\s+(?P<by>[A-Za-z_@][A-Za-z0-9_.@-]{0,127}))?"
     r"\s*(?P<op>>=|<=|==|=|>|<)\s*(?P<n>\d{1,9}(?:\.\d{1,6})?)\s*$",
-    re.IGNORECASE | re.DOTALL,
+    re.IGNORECASE,
 )
 _AGGREGATION_OPS = {">": "gt", ">=": "gte", "<": "lt", "<=": "lte", "=": "eq", "==": "eq"}
 _TIMEFRAME = re.compile(r"^(?P<n>\d+)\s*(?P<unit>[smhd])$", re.IGNORECASE)
@@ -789,9 +791,10 @@ def compile_rule(
         raise RuleError(f"{title}: condition must be one expression")
     condition = detection["condition"].strip()
     count = _COUNT.fullmatch(condition)
-    aggregation = _AGGREGATION.fullmatch(condition) if "|" in condition else None
+    expr, pipe, tail = condition.rpartition("|")
+    aggregation = _AGGREGATION.fullmatch(tail) if pipe else None
     if aggregation is not None and not (count is not None and "timeframe" in detection):
-        return _compile_aggregation(raw, title, source, placeholders, aggregation)
+        return _compile_aggregation(raw, title, source, placeholders, expr.strip(), aggregation)
     timeframe = _timeframe_interval(title, detection.get("timeframe")) if "timeframe" in detection else None
     if timeframe is not None and count is None:
         raise RuleError(f"{title}: timeframe requires one selection and count()")
@@ -851,6 +854,7 @@ def _compile_aggregation(
     title: str,
     source: str,
     placeholders: Mapping[str, tuple[str, ...]] | None,
+    expr: str,
     aggregation: re.Match[str],
 ) -> CompiledRule:
     """Run an older Sigma aggregation as the correlation it describes.
@@ -873,8 +877,10 @@ def _compile_aggregation(
     }[fn]
     detection = dict(raw["detection"])
     timespan = detection.pop("timeframe", None)
-    detection["condition"] = aggregation.group("expr").strip()
-    if "|" in detection["condition"]:
+    detection["condition"] = expr
+    if not expr:
+        raise RuleError(f"{title}: an aggregation needs a condition before the pipe")
+    if "|" in expr:
         raise RuleError(f"{title}: a condition takes one aggregation")
     rule_id = str(raw.get("id") or title)
     base = compile_rule({**raw, "id": f"{rule_id}:events", "name": None, "detection": detection}, source, placeholders)

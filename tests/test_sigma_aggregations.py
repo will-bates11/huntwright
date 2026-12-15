@@ -231,6 +231,7 @@ def test_the_rule_a_percentile_reads_still_feeds_only_the_correlation(alerts: di
         ("selection | count() > 1 | count() > 2", "one aggregation"),
         ("selection | count() by ExampleUnkeptField > 2", "is not kept by Tracewright"),
         ("missing | count() > 2", "unknown selection"),
+        ("| count() > 2", "needs a condition before the pipe"),
     ],
 )
 def test_bad_aggregations_are_refused(condition: str, message: str) -> None:
@@ -244,3 +245,14 @@ def test_min_and_max_cannot_be_named_in_a_correlation_rule_file(tmp_path: Path) 
     (tmp_path / "rules.yml").write_text(yaml.safe_dump_all(documents), encoding="utf-8")
     _rules, failures = load_rules(tmp_path)
     assert any("correlation type must be one of" in failure.error for failure in failures)
+
+
+def test_a_long_condition_is_matched_quickly() -> None:
+    # Whitespace before a pipe used to be the costly case for a pattern that matched the
+    # whole condition; the match now reads only the text after the last pipe.
+    import time
+
+    started = time.monotonic()
+    with pytest.raises(RuleError):
+        compile_rule(_rule("long", "selection" + " " * 200_000 + "|" + " " * 200_000 + "x"))
+    assert time.monotonic() - started < 5
