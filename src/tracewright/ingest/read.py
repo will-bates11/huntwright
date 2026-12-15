@@ -22,6 +22,7 @@ from typing import BinaryIO, cast
 from tracewright.files import is_syslog_name
 from tracewright.ingest import auditd, syslog
 from tracewright.jsonutil import loads
+from tracewright.schema import positional_fields
 
 MAX_RECORD_BYTES = 8 * 1024 * 1024
 _CHUNK = 1024 * 1024
@@ -566,6 +567,9 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
     record: dict[str, object] = {}
     data: list[str] = []
     unnamed: list[str] = []
+    # Every unnamed value in order, empty ones included, so a provider whose fields are
+    # known by position can be named.
+    positions: list[str] = []
     for element in root.iter():
         name = _local(element.tag)
         if name == "Data" and len(record) < _MAX_EVENT_FIELDS:
@@ -574,7 +578,9 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
             if field and field not in record:
                 record[field] = value
                 data.append(f'<Data Name="{_escape(field)}">{_escape(value)}</Data>')
-            elif not field and value and len(unnamed) < _MAX_EVENT_FIELDS:
+            elif not field and len(positions) < _MAX_EVENT_FIELDS:
+                positions.append(value)
+            if not field and value and len(unnamed) < _MAX_EVENT_FIELDS:
                 # Classic providers (most Application log sources) write their values
                 # as unnamed Data elements. Sigma rules read them together as Data.
                 unnamed.append(value)
@@ -600,6 +606,8 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
         return
     if unnamed and "Data" not in record:
         record["Data"] = " ".join(unnamed)[:_MAX_FIELD_CHARS]
+    for field, value in positional_fields(record.get("Provider"), record.get("EventID"), positions).items():
+        record.setdefault(field, value)
     record["EventData"] = "<EventData>" + "".join(data) + "</EventData>"
     yield number, record
 

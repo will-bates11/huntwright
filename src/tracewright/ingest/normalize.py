@@ -23,7 +23,7 @@ from tracewright.ingest.saas import github_audit_extra, k8s_audit_extra, k8s_tar
 from tracewright.ingest.syslog import MESSAGE_CHARS, SYSLOG_KEY, split_tag, syslog_event
 from tracewright.jsonutil import dumps, loads
 from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
-from tracewright.schema import SIGMA_EXTRA_FIELDS, windows_service
+from tracewright.schema import SIGMA_EXTRA_FIELDS, positional_fields, windows_service
 from tracewright.timeutil import parse_time
 
 Kind = tuple[str, str, str, str]  # provider, product, service, category
@@ -592,6 +592,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
         if not event.user_name:
             event.user_name = _person_name(view.get("ServicePrincipalName", "servicePrincipalName"))
     _windows_security(event, view)
+    _rpc_firewall(event, view)
     _sysmon(event, view)
     _kernel_file(event, view)
     _activity_operation(event, view)
@@ -660,6 +661,23 @@ def _windows_security(event: Event, view: _View) -> None:
         if san:
             event.target_user_name = san.group("upn").split("@")[0]
             event.target_resource = attributes[:300]
+
+
+def _rpc_firewall(event: Event, view: _View) -> None:
+    """Give an RPC Firewall call (RPCFW channel, event 3) its client, server and caller.
+
+    The firewall logs the caller's address and the authenticated principal, which is
+    what lateral movement analytics join on.
+    """
+    if (_text(view.get("Channel")) or "").lower() != "rpcfw" or _text(view.get("EventID", "EventId")) != "3":
+        return
+    event.event_category = "network"
+    event.event_action = "rpc call"
+    event.source_ip = _ip(view.get("ClientNetworkAddress")) or event.source_ip
+    event.destination_ip = _ip(view.get("ServerNetworkAddress")) or event.destination_ip
+    principal = _strip_domain(_text(view.get("ClientPrincipal")))
+    if principal and principal != "-":
+        event.user_name = principal
 
 
 _SYSMON_CATEGORY = {
@@ -1716,6 +1734,7 @@ def _elastic_windows_fields(record: dict[str, Any], channel: str) -> dict[str, o
     if params and "Data" not in flat:
         # Winlogbeat names the unnamed Data elements of classic providers param1, param2.
         flat["Data"] = " ".join(params)
+    _name_positions(flat, _ecs(record, "winlog.event_id"))
     view = _View(flat)
     named = _windows_named_fields(view)
     fields: dict[str, object] = {}
@@ -1745,8 +1764,24 @@ def _ecs(record: dict[str, Any], dotted: str) -> Any:
     return flat if flat not in (None, "") else None
 
 
+def _name_positions(flat: dict[str, Any], event_id: object) -> None:
+    """Name a provider's unnamed values that Winlogbeat shipped as param1, param2."""
+    positions = [flat.get(f"param{n}") for n in range(1, 21)]
+    texts = [value if isinstance(value, str) else str(value) if isinstance(value, int) else "" for value in positions]
+    for key, value in positional_fields(flat.get("Provider_Name"), event_id, texts).items():
+        flat.setdefault(key, value)
+
+
 def _apply_vendor_shapes(event: Event, record: dict[str, Any]) -> None:
     """Fill columns from vendor objects that are not already ECS."""
+    if event.log_service == "rpcfw":
+        data = _ecs(record, "winlog.event_data")
+        flat: dict[str, Any] = dict(list(data.items())[:200]) if isinstance(data, dict) else {}
+        flat["Provider_Name"] = _ecs(record, "winlog.provider_name")
+        flat["Channel"] = _ecs(record, "winlog.channel")
+        flat["EventID"] = _ecs(record, "winlog.event_id")
+        _name_positions(flat, flat["EventID"])
+        _rpc_firewall(event, _View(flat))
     if event.log_product == "opencanary":
         # Elastic's OpenCanary integration keeps the log type as opencanary.logtype.
         logtype = opencanary_code(_ecs(record, "opencanary.logtype"))

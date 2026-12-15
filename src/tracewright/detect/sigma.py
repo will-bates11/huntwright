@@ -321,6 +321,14 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "dst_port": "destination_port",
         "node_id": "host_name",
     },
+    # RPC Firewall's own event log. Its call events (3) name the RPC interface and
+    # operation; ingest names their unnamed Data values by the firewall's documented order.
+    "rpc_firewall": {
+        "EventLog": _extra("Channel"),
+        "EventID": "event_code",
+        "InterfaceUuid": _extra("InterfaceUuid"),
+        "OpNum": _extra("OpNum"),
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",
@@ -1134,6 +1142,9 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
     category = str(logsource.get("category") or "").lower()
     if product == "m365":
         clauses.append(_M365_PRODUCT_SQL)
+    elif product == "rpc_firewall":
+        # The firewall writes to its own Windows event log, which ingest stores as rpcfw.
+        clauses.append("(lower(log_product) = 'windows' AND lower(log_service) = 'rpcfw')")
     elif product in _PRODUCTS:
         names = _PRODUCTS[product]
         clauses.append(f"lower(log_product) IN ({', '.join('?' for _ in names)})")
@@ -1180,9 +1191,9 @@ def _logsource_sql(title: str, logsource: object) -> tuple[str, list[Any]]:
             clauses.append("lower(log_service) = ?")
             params.append(service)
     if category:
-        if product in {"kubernetes", "opencanary"} and category == "application":
+        if product in {"kubernetes", "opencanary", "rpc_firewall"} and category == "application":
             # SigmaHQ adds this category to some Kubernetes audit rules and to its OpenCanary
-            # rules; the product already names the log, so it narrows nothing.
+            # and RPC Firewall rules; the product already names the log, so it narrows nothing.
             pass
         elif product == "linux" and category in _LINUX_CATEGORIES:
             codes = _LINUX_CATEGORIES[category]

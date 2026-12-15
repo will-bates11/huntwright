@@ -231,6 +231,15 @@ SIGMA_EXTRA_FIELDS: tuple[str, ...] = (
     "Feature_Name",
     "SourceName",
     "Reason",
+    # RPC Firewall calls.
+    "Function",
+    "Protocol",
+    "Endpoint",
+    "InterfaceUuid",
+    "OpNum",
+    "ClientPrincipal",
+    "AuthenticationLevel",
+    "AuthenticationService",
     # Other Windows logs Sigma names (BITS, Task Scheduler, firewall, AppX, WMI and more).
     "RemoteName",
     "LocalName",
@@ -407,7 +416,35 @@ WINDOWS_CHANNEL_SERVICES: dict[str, str] = {
     "microsoft-windows-sense/operational": "sense",
     "microsoft-servicebus-client/admin": "servicebus-client",
     "microsoft-servicebus-client/operational": "servicebus-client",
+    # Zero Networks' RPC Firewall writes its own log.
+    "rpcfw": "rpcfw",
 }
+# The RPC Firewall writes an RPC call (event 3) as unnamed Data elements. These are their
+# names, in order, as SigmaHQ's rpc_firewall rules and the firewall's documentation use them.
+RPCFW_CALL_FIELDS: tuple[str, ...] = (
+    "Function",
+    "ProcessID",
+    "ImagePath",
+    "Protocol",
+    "Endpoint",
+    "ClientNetworkAddress",
+    "InterfaceUuid",
+    "OpNum",
+    "ClientPrincipal",
+    "AuthenticationLevel",
+    "AuthenticationService",
+    "SourcePort",
+    "ServerNetworkAddress",
+    "DestinationPort",
+    "SubjectUserSid",
+)
+
+
+def positional_fields(provider: object, event_id: object, values: list[str]) -> dict[str, str]:
+    """Names for a provider's unnamed Data values, by position, or nothing when unknown."""
+    if not isinstance(provider, str) or provider.strip().lower() != "rpcfw" or str(event_id).strip() != "3":
+        return {}
+    return {name: value for name, value in zip(RPCFW_CALL_FIELDS, values, strict=False) if value}
 
 
 def windows_service(channel: object) -> str | None:
