@@ -111,6 +111,26 @@ _GCP_SERVICE = (
 # project or organization part before it is dropped.
 _GCP_LOG_NAME = f"'cloudaudit.googleapis.com/' || {_extra('logKind')}"
 _GWS_EVENT = f"coalesce({_extra('eventName')}, event_action)"
+_AWS_REQUEST = f"concat_ws(' ', {_extra('requestParameters')}, {_extra('requestValues')})"
+_AWS_REQUEST_PATHS = (
+    "enable",
+    "PublicAccessBlockConfiguration.BlockPublicAcls",
+    "PublicAccessBlockConfiguration.IgnorePublicAcls",
+    "PublicAccessBlockConfiguration.BlockPublicPolicy",
+    "PublicAccessBlockConfiguration.RestrictPublicBuckets",
+    "VersioningConfiguration.Status",
+    "attribute",
+    "layers",
+)
+_AWS_RESPONSE_PATHS = ("publiclyAccessible", "pendingModifiedValues.masterUserPassword", "exportTask.state")
+
+
+def _aws_value(key: str, path: str) -> str:
+    # Paths come from the fixed tuples above, never from rule text.
+    quoted = ".".join(f'"{part}"' for part in path.split("."))
+    return f"json_extract_string(extra, '$.\"{key}\".{quoted}')"
+
+
 _SOURCE_FIELDS: dict[str, dict[str, str]] = {
     # Entra ID sign-in and audit logs and Azure activity logs, under the names of Azure
     # Monitor's diagnostic export and Sentinel's tables. An activity log's operationName
@@ -205,6 +225,23 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "protoPayload.metadata.event.eventName": _GWS_EVENT,
         "setting_name": _extra("SETTING_NAME"),
         "new_value": _extra("NEW_VALUE"),
+    },
+    # CloudTrail fields beyond the shared map, under their record paths. Only the request
+    # and response values ingest keeps (see _request_values in saas.py) can match; the bare
+    # requestParameters and responseElements read as those kept values, with the request's
+    # key names, so text a rule looks for elsewhere in them does not match.
+    "aws": {
+        "eventType": _extra("eventType"),
+        "errorMessage": "message",
+        "status": "event_outcome",
+        "additionalEventData.MFAUsed": _extra("MFAUsed"),
+        "responseElements.ConsoleLogin": _extra("ConsoleLogin"),
+        "userIdentity.sessionContext.sessionIssuer.type": _extra("sessionIssuerType"),
+        "requestParameters": _AWS_REQUEST,
+        "responseElements": _extra("responseValues"),
+        "requestParameters.containerDefinitions.command": _extra("containerCommands"),
+        **{f"requestParameters.{path}": _aws_value("requestValues", path) for path in _AWS_REQUEST_PATHS},
+        **{f"responseElements.{path}": _aws_value("responseValues", path) for path in _AWS_RESPONSE_PATHS},
     },
     # Okta System Log, under its own JSON paths.
     "okta": {
@@ -1478,6 +1515,10 @@ def _predicate(column: str, match: str, value: object, modifiers: list[str]) -> 
         pattern = f"{pattern}%"
     elif match == "endswith":
         pattern = f"%{pattern}"
+    if pattern and set(pattern) == {"%"}:
+        # A value of only wildcards ('*', or contains '*') asks for any value, so a field
+        # the record does not have, or left empty, does not match it.
+        return f"{text} <> ''", []
     return f"{text} {like} ? ESCAPE '\\'", [pattern]
 
 

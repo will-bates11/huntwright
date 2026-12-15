@@ -14,7 +14,7 @@ from urllib.parse import unquote
 from tracewright.ingest.fields import ip, text
 from tracewright.jsonutil import dumps, loads
 from tracewright.models import Event
-from tracewright.redact import fingerprint
+from tracewright.redact import fingerprint, redact_command_line
 from tracewright.timeutil import parse_time
 
 
@@ -136,6 +136,85 @@ def _grants_everything(document: object) -> bool | None:
     return False
 
 
+_PUBLIC_ACCESS_FLAGS = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
+_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,79}")
+_LAYERS_MAX = 10
+_CONTAINERS_MAX = 5
+
+
+def _flag(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower() == "true"
+    return None
+
+
+def _request_values(request: dict[str, Any]) -> dict[str, object]:
+    """Request values that community rules check and that cannot hold a secret.
+
+    Only on/off flags, a versioning state, an instance attribute's name and Lambda layer
+    ARNs are kept, under their CloudTrail paths. Policy documents, user data, tags and the
+    rest of the request stay out.
+    """
+    kept: dict[str, object] = {}
+    enable = _flag(request.get("enable"))
+    if enable is not None:
+        kept["enable"] = enable
+    block = _obj(request.get("PublicAccessBlockConfiguration"))
+    flags = {key: flag for key in _PUBLIC_ACCESS_FLAGS if (flag := _flag(block.get(key))) is not None}
+    if flags:
+        kept["PublicAccessBlockConfiguration"] = flags
+    versioning = _obj(request.get("VersioningConfiguration"))
+    status = versioning.get("Status")
+    if status in {"Enabled", "Suspended"}:
+        kept["VersioningConfiguration"] = {"Status": status}
+    attribute = request.get("attribute")
+    if isinstance(attribute, str) and _NAME.fullmatch(attribute):
+        kept["attribute"] = attribute
+    layers = request.get("layers")
+    if isinstance(layers, list):
+        arns = [arn for item in layers[:_LAYERS_MAX] if (arn := text(item, 200)) and arn.startswith("arn:")]
+        if arns:
+            kept["layers"] = arns
+    return kept
+
+
+def _response_values(response: dict[str, Any]) -> dict[str, object]:
+    """Response values that community rules check and that cannot hold a secret."""
+    kept: dict[str, object] = {}
+    console = text(response.get("ConsoleLogin"), 40)
+    if console:
+        kept["ConsoleLogin"] = console
+    public = _flag(response.get("publiclyAccessible"))
+    if public is not None:
+        kept["publiclyAccessible"] = public
+    # CloudTrail masks a pending master password, but only its presence is kept, as a
+    # fixed mask, so no value a service might log in clear is ever stored.
+    pending = _obj(response.get("pendingModifiedValues"))
+    if pending.get("masterUserPassword"):
+        kept["pendingModifiedValues"] = {"masterUserPassword": "****"}
+    state = text(_obj(response.get("exportTask")).get("state"), 40)
+    if state:
+        kept["exportTask"] = {"state": state}
+    return kept
+
+
+def _container_commands(request: dict[str, Any]) -> str | None:
+    """Container commands from a task definition, with secrets redacted as on hosts."""
+    definitions = request.get("containerDefinitions")
+    if not isinstance(definitions, list):
+        return None
+    commands: list[str] = []
+    for definition in definitions[:_CONTAINERS_MAX]:
+        command = _obj(definition).get("command")
+        if isinstance(command, list):
+            joined = " ".join(str(part)[:400] for part in command[:50] if isinstance(part, (str, int)))
+            if joined:
+                commands.append(redact_command_line(joined[:800]).text)
+    return " | ".join(commands) or None
+
+
 def _cloudtrail(record: dict[str, Any]) -> Event:
     identity = _obj(record.get("userIdentity"))
     request = _obj(record.get("requestParameters"))
@@ -184,6 +263,18 @@ def _cloudtrail(record: dict[str, Any]) -> Event:
             extra["grantsAllActions"] = grants
     if request:
         extra["requestParameters"] = ",".join(sorted(str(key)[:60] for key in list(request)[:30]))
+    request_values = _request_values(request)
+    if request_values:
+        extra["requestValues"] = request_values
+    response_values = _response_values(response)
+    if response_values:
+        extra["responseValues"] = response_values
+    commands = _container_commands(request)
+    if commands:
+        extra["containerCommands"] = commands
+    issuer = text(_obj(_obj(identity.get("sessionContext")).get("sessionIssuer")).get("type"), 40)
+    if issuer:
+        extra["sessionIssuerType"] = issuer
 
     account = text(record.get("recipientAccountId"), 40) or text(identity.get("accountId"), 40)
     user = _aws_user(identity)
