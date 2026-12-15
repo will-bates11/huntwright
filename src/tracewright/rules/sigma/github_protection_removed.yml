@@ -1,0 +1,20 @@
+title: GitHub branch protection removed or bypassed
+id: tw-github-branch-protection
+description: >-
+  A branch protection rule or repository ruleset was deleted, or an administrator pushed
+  past one. Either lets code reach a protected branch without review.
+status: experimental
+logsource:
+  product: github
+  service: audit
+detection:
+  selection:
+    action:
+      - protected_branch.destroy
+      - protected_branch.policy_override
+      - repository_ruleset.destroy
+  condition: selection
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1195.002

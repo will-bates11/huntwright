@@ -1,0 +1,19 @@
+title: SSH sign-in as root
+id: tw-linux-root-ssh
+description: >-
+  Someone signed in to the root account directly over SSH. Hardened hosts refuse this,
+  and administrators sign in as themselves and use sudo.
+status: experimental
+logsource:
+  product: linux
+  service: sshd
+detection:
+  keywords:
+    - 'Accepted password for root from'
+    - 'Accepted publickey for root from'
+    - 'Accepted keyboard-interactive/pam for root from'
+  condition: keywords
+level: medium
+tags:
+  - attack.initial_access
+  - attack.t1078.003

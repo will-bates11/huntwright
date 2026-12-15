@@ -1,0 +1,50 @@
+title: Linux reverse shell command (audit)
+id: tw-linux-reverse-shell-audit
+description: >-
+  An audited command runs a shell that writes to bash's /dev/tcp or /dev/udp files, or
+  starts netcat with a program to run for the connection.
+status: experimental
+logsource:
+  product: linux
+  service: auditd
+detection:
+  execve:
+    type: EXECVE
+  dev_tcp:
+    - a1|contains:
+        - /dev/tcp/
+        - /dev/udp/
+    - a2|contains:
+        - /dev/tcp/
+        - /dev/udp/
+  # A port check also writes to /dev/tcp, but does not hand the connection a shell.
+  shell_redirect:
+    - a1|contains:
+        - '>&'
+        - '<>'
+        - ' -i'
+    - a2|contains:
+        - '>&'
+        - '<>'
+        - ' -i'
+  netcat_name:
+    a0:
+      - nc
+      - ncat
+      - netcat
+      - nc.traditional
+      - nc.openbsd
+  netcat_path:
+    a0|endswith:
+      - /nc
+      - /ncat
+      - /netcat
+  exec_flag:
+    - a1: -e
+    - a2: -e
+    - a3: -e
+  condition: execve and (dev_tcp and shell_redirect or 1 of netcat_* and exec_flag)
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.004

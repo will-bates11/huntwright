@@ -1,0 +1,33 @@
+title: Kubernetes workload given the node
+id: tw-k8s-host-access
+description: >-
+  A request created or changed a workload that mounts the node's root, system folders
+  or container runtime socket, or that adds the SYS_ADMIN capability. Any of these lets
+  the container take over the node.
+status: experimental
+logsource:
+  product: kubernetes
+  service: audit
+detection:
+  selection_verb:
+    verb:
+      - create
+      - update
+      - patch
+  selection_mount:
+    hostPath:
+      - /
+      - /etc
+      - /root
+      - /proc
+      - /var/lib/kubelet
+      - /var/run/docker.sock
+      - /run/containerd/containerd.sock
+      - /var/run/crio/crio.sock
+  selection_capability:
+    capabilities: SYS_ADMIN
+  condition: selection_verb and (selection_mount or selection_capability)
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.t1611
