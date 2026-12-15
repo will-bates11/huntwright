@@ -301,6 +301,17 @@ _SOURCE_FIELDS: dict[str, dict[str, str]] = {
         "operation_type": _extra("operation_type"),
         "visibility": _extra("visibility"),
     },
+    # Bitbucket Data Center audit log, which ingest reads as Atlassian's (see _PRODUCTS).
+    "bitbucket": {
+        "auditType.category": _extra("category"),
+        "auditType.action": "event_action",
+        "auditType.area": _extra("area"),
+        "auditType.level": _extra("level"),
+        "author.name": "user_name",
+        "author.type": _extra("authorType"),
+        "source": "source_ip",
+        "method": _extra("method"),
+    },
     # Okta System Log, under its own JSON paths.
     "okta": {
         "eventType": "event_action",
@@ -336,8 +347,15 @@ _UNSUPPORTED_SERVICES = {("azure", "pim")}
 # Inside the EXISTS that walks a list field, each item is this column.
 _LIST_ITEM = "tw_item.v"
 # Sigma's azure product covers Entra ID's logs, which ingest labels entra, as well as
-# the Azure resource logs it labels azure. Ingest labels Kubernetes audit events k8s.
-_PRODUCTS = {"azure": ("azure", "entra"), "gcp": ("gcp", "google_workspace"), "kubernetes": ("k8s",)}
+# the Azure resource logs it labels azure. Ingest labels Kubernetes audit events k8s, and
+# Atlassian Data Center audit logs atlassian, since Bitbucket's look the same as Jira's
+# and Confluence's.
+_PRODUCTS = {
+    "azure": ("azure", "entra"),
+    "gcp": ("gcp", "google_workspace"),
+    "kubernetes": ("k8s",),
+    "bitbucket": ("atlassian",),
+}
 # Sigma's gcp services. Workspace audit logs come straight from the Reports API, stored
 # as google_workspace with the application as service, or, for the admin and login logs
 # that Workspace shares to Cloud Logging, as gcp audit entries from the application's

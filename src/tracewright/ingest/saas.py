@@ -1,4 +1,5 @@
-"""Map AWS CloudTrail, Okta System Log, Google Workspace, Google Cloud, Kubernetes and GitHub audit records onto events.
+"""Map AWS CloudTrail, Okta System Log, Google Workspace, Google Cloud, Kubernetes, GitHub and
+Atlassian Data Center audit records onto events.
 
 Each source is recognised by keys its own exports always carry, so a file needs no
 particular name. Only named fields are copied: request bodies, policy documents and
@@ -36,6 +37,8 @@ def saas_event(record: dict[str, Any]) -> Event | None:
         return _k8s_audit(record)
     if _is_github_audit(record):
         return _github_audit(record)
+    if _is_atlassian_audit(record):
+        return _atlassian_audit(record)
     return None
 
 
@@ -1029,5 +1032,79 @@ def _github_audit(record: dict[str, Any]) -> Event:
         target_resource=str(target) if target else None,
         cloud_service=category,
         session_id=text(record.get("_document_id"), 100),
+        extra=dumps(extra),
+    )
+
+
+# Atlassian Data Center audit log ------------------------------------------------------
+
+
+# Bitbucket, Jira and Confluence Data Center share one audit framework, and an event does
+# not say which product wrote it, so every such log is read as Atlassian's.
+_ATLASSIAN_LABEL = re.compile(r"[A-Za-z0-9 ()/:&,._-]{1,120}")
+_ATLASSIAN_WORD = re.compile(r"[A-Za-z_]{1,40}")
+_ATLASSIAN_OBJECTS_MAX = 10
+
+
+def _atlassian_type(record: dict[str, Any]) -> dict[str, Any]:
+    # The log file writes auditType; the audit REST API writes the same object as type.
+    for key in ("auditType", "type"):
+        kind = record.get(key)
+        if isinstance(kind, dict) and isinstance(kind.get("category"), str) and isinstance(kind.get("action"), str):
+            return kind
+    return {}
+
+
+def _is_atlassian_audit(record: dict[str, Any]) -> bool:
+    return bool(_atlassian_type(record)) and isinstance(record.get("author"), dict) and "timestamp" in record
+
+
+def _atlassian_time(value: object) -> object:
+    if isinstance(value, dict):
+        return value.get("epochSecond")
+    return value
+
+
+def _atlassian_audit(record: dict[str, Any]) -> Event:
+    kind = _atlassian_type(record)
+    extra: dict[str, object] = {}
+    for key in ("category", "action", "area", "level"):
+        value = kind.get(key)
+        if isinstance(value, str) and _ATLASSIAN_LABEL.fullmatch(value):
+            extra[key] = value
+    method = record.get("method")
+    if isinstance(method, str) and _ATLASSIAN_WORD.fullmatch(method):
+        extra["method"] = method
+    author = _obj(record.get("author"))
+    author_type = author.get("type")
+    if isinstance(author_type, str) and _ATLASSIAN_WORD.fullmatch(author_type):
+        extra["authorType"] = author_type
+    # Affected objects are named projects, repositories and users. Changed values and extra
+    # attributes can carry settings and are not kept.
+    objects = record.get("affectedObjects")
+    names: list[str] = []
+    for item in objects[:_ATLASSIAN_OBJECTS_MAX] if isinstance(objects, list) else []:
+        item_type = _obj(item).get("type")
+        name = _obj(item).get("name")
+        if isinstance(item_type, str) and isinstance(name, str) and _ATLASSIAN_WORD.fullmatch(item_type):
+            if _ATLASSIAN_LABEL.fullmatch(name):
+                names.append(f"{item_type}:{name}")
+    if names:
+        extra["affectedObjects"] = names
+    action = extra.get("action")
+    return Event(
+        event_time=parse_time(_atlassian_time(record.get("timestamp"))),
+        event_kind="event",
+        event_category="iam",
+        event_type="change",
+        event_action=str(action) if action else None,
+        event_outcome="unknown",
+        event_dataset="atlassian.audit",
+        event_provider="atlassian",
+        log_product="atlassian",
+        log_service="audit",
+        user_name=text(author.get("name"), 200),
+        source_ip=ip(record.get("source")),
+        target_resource=names[0].split(":", 1)[1] if names else None,
         extra=dumps(extra),
     )
