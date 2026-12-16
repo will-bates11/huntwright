@@ -23,6 +23,7 @@ from tracewright.detect.native import (
     assume_role_denied_sql,
     auth_spray_spread_sql,
     auth_spray_sql,
+    ca_policy_weakened_sql,
     cadence_sql,
     certificate_issued_sql,
     chain_sql,
@@ -70,6 +71,7 @@ from tracewright.detect.sigma import CompiledRule, RuleFailure, load_rules
 from tracewright.detect.sigma_correlation import CorrelationError
 from tracewright.detect.sigma_correlation import evaluate as evaluate_correlation
 from tracewright.identity import IdentityResolver
+from tracewright.ingest.capolicy import GRANT, SCOPE, STATE
 from tracewright.ingest.inventory import annotate_alerts
 from tracewright.models import Entity
 from tracewright.redact import redact_text
@@ -944,6 +946,29 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                 evidence_ids=[event_id] if event_id else [],
                 source="native",
                 entity_key="|".join([str(user_name or ""), str(target_user or "")]),
+            )
+        )
+    for row in store.execute(ca_policy_weakened_sql()).fetchall():
+        event_id, when, user_name, source_ip, policy, weakened, kinds = row
+        # Exclusions alone are routine (break-glass accounts, a pilot group), so they are
+        # medium; switching a policy off, dropping a control or narrowing its scope is high.
+        severe = {STATE, GRANT, SCOPE} & set(str(kinds).split(","))
+        name = f'Conditional Access policy "{policy}"' if policy else "A Conditional Access policy"
+        alerts.append(
+            _alert(
+                analytic_id="TW-CA-001",
+                title="Conditional Access policy weakened",
+                severity="high" if severe else "medium",
+                start=_as_dt(when),
+                end=_as_dt(when),
+                description=f"{name} was weakened while enabled: {weakened}.",
+                tactics=["defense-evasion", "persistence"],
+                techniques=["T1556.009"],
+                entities=entities_for(user=user_name, ip=source_ip, resource=policy),
+                evidence_count=1,
+                evidence_ids=[event_id] if event_id else [],
+                source="native",
+                entity_key=str(event_id),
             )
         )
     for row in store.execute(credential_burst_sql(tuning.threshold("TW-CRED-001"))).fetchall():

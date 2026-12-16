@@ -55,7 +55,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | event.severity | severity | critical, high, medium, low, info |
 | | src_file | Source path |
 | | src_line | Line or element number |
-| | extra | Small JSON object of non-secret scalars (Okta's `targetDisplayNames` is a list of names). Directory audit records add `ModifiedProperties`, the names of changed properties; `ModifiedValues`, the new values of role, consent and MFA requirement properties only; `TargetResources`, each target's type, name, id and role; `TargetType`, the first target's type; `IsAdminConsent`; `ResultReason`; and `AdditionalInfo` from `AdditionalDetails`. |
+| | extra | Small JSON object of non-secret scalars (Okta's `targetDisplayNames` is a list of names). Directory audit records add `ModifiedProperties`, the names of changed properties; `ModifiedValues`, the new values of role, consent and MFA requirement properties only; `TargetResources`, each target's type, name, id and role; `TargetType`, the first target's type; `IsAdminConsent`; `ResultReason`; `AdditionalInfo` from `AdditionalDetails`; and, for an update to an enabled Conditional Access policy that removed protection, `PolicyWeakened` (what was removed, as counts and fixed control names, never the excluded ids) and `PolicyWeakenedKinds` (`state`, `grant`, `scope`, `exclusion`). |
 
 ## Inventory
 

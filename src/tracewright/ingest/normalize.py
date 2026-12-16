@@ -16,6 +16,7 @@ from tracewright.files import dataset_name
 from tracewright.ingest.agent import agent_events
 from tracewright.ingest.applog import APPLOG_KEY, applog_event, json_entry
 from tracewright.ingest.auditd import AUDITD_KEY, auditd_event
+from tracewright.ingest.capolicy import policy_weakening
 from tracewright.ingest.elastic_auditd import audit_records, is_elastic_audit
 from tracewright.ingest.fields import as_obj as _as_obj
 from tracewright.ingest.fields import ip as _ip
@@ -1599,6 +1600,11 @@ def _extra_microsoft(view: _View) -> str:
     if changed:
         extra["ModifiedProperties"] = changed
     _audit_targets(view, extra)
+    weakened = policy_weakening(view)
+    if weakened is not None:
+        summary, kinds = weakened
+        extra["PolicyWeakened"] = summary
+        extra["PolicyWeakenedKinds"] = ",".join(kinds)
     _ual_fields(view, extra)
     return dumps(extra)
 

@@ -574,6 +574,27 @@ def certificate_issued_sql() -> str:
     """
 
 
+def ca_policy_weakened_sql() -> str:
+    """An enabled Conditional Access policy updated so that it protects less (T1556.009).
+
+    Ingest compares the policy before and after the update and writes what was removed
+    to extra.PolicyWeakened (see ingest/capolicy.py), so one record is enough.
+    """
+    return """
+    SELECT
+        event_id,
+        event_time,
+        user_name,
+        source_ip,
+        target_user_name,
+        json_extract_string(extra, '$.PolicyWeakened') AS weakened,
+        coalesce(json_extract_string(extra, '$.PolicyWeakenedKinds'), '') AS kinds
+    FROM events_deduped
+    WHERE json_extract_string(extra, '$.PolicyWeakened') IS NOT NULL
+      AND coalesce(event_outcome, 'success') <> 'failure'
+    """
+
+
 def vendor_sql() -> str:
     """Import vendor alerts that name a rule. Untitled medium rows roll up per dataset per day.
 
