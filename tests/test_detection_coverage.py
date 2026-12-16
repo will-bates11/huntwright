@@ -6,13 +6,21 @@ Every value in this module is invented. Nothing here is copied from a dataset.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from tracewright.detect import run as detect_run
-from tracewright.detect.run import StoredAlert, _alert, collapse_recurring, packaged_rules_dir, run_detections
+from tracewright.detect.run import (
+    StoredAlert,
+    _alert,
+    _drop_covered_credential_bursts,
+    collapse_recurring,
+    packaged_rules_dir,
+    run_detections,
+)
 from tracewright.ingest.normalize import normalize
 from tracewright.ingest.run import ingest_paths
 from tracewright.models import Entity
@@ -205,6 +213,21 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
                 "HttpMethod": "GET",
                 "HttpStatus": 200,
             },
+            # Probing that is turned away, then a request that gets through.
+            {
+                "TimeGenerated": _iso(DAY + timedelta(days=6, hours=3)),
+                "ClientIp": "203.0.113.82",
+                "RequestUri": "/files/..%2f..%2fweb.config",
+                "HttpMethod": "GET",
+                "HttpStatus": 403,
+            },
+            {
+                "TimeGenerated": _iso(DAY + timedelta(days=6, hours=4)),
+                "ClientIp": "203.0.113.82",
+                "RequestUri": "/files/../../web.config",
+                "HttpMethod": "GET",
+                "HttpStatus": 200,
+            },
         ],
     )
 
@@ -305,13 +328,17 @@ def test_host_behavior_rules(detected: list[StoredAlert]) -> None:
     assert not any(host.startswith("ws-03") for host in dump_hosts)
 
 
-def test_rejected_web_probe_is_low_and_accepted_probe_is_high(detected: list[StoredAlert]) -> None:
-    rejected = _by(detected, "sigma:tw-suspicious-web-rejected")
+def test_rejected_web_probe_is_context_and_accepted_probe_is_high(detected: list[StoredAlert]) -> None:
+    # A rejected probe used to raise a low alert of its own. Internet scanners send them to
+    # every public site, so it now only feeds the correlation of probing that got through.
+    assert not _by(detected, "sigma:tw-suspicious-web-rejected")
+    assert not _by(detected, "sigma:tw-suspicious-web-accepted-after-probe")
     accepted = _by(detected, "sigma:tw-suspicious-web")
-    assert [alert.severity for alert in rejected] == ["low"]
-    assert {ip for alert in rejected for ip in _values(alert, "ip")} == {"203.0.113.80"}
-    assert {ip for alert in accepted for ip in _values(alert, "ip")} == {"203.0.113.81"}
+    assert {ip for alert in accepted for ip in _values(alert, "ip")} == {"203.0.113.81", "203.0.113.82"}
     assert all(alert.severity == "high" for alert in accepted)
+    through = _by(detected, "sigma:tw-corr-web-probe-then-accepted")
+    assert {ip for alert in through for ip in _values(alert, "ip")} == {"203.0.113.82"}
+    assert all(alert.severity == "high" for alert in through)
 
 
 def test_encoded_powershell_needs_execution(detected: list[StoredAlert]) -> None:
@@ -416,6 +443,69 @@ def test_internal_addresses_do_not_break_the_fold() -> None:
     pods = [_make(day, f"10.240.0.{day + 1}", user="system:serviceaccount:kube-system:ctrl") for day in range(4)]
     out = collapse_recurring(pods)
     assert len(out) == 1 and out[0].title.startswith("Recurring:")
+
+
+def test_one_alert_running_for_days_folds_like_daily_repeats() -> None:
+    # An application that polls a vault without a 30 minute gap yields one session that
+    # spans the whole case. That is routine, just like one alert a day.
+    poller = _make(0, "192.0.2.53", user="", severity="high")
+    assert poller.event_time is not None
+    poller = replace(
+        poller,
+        entities=[Entity("ip", "192.0.2.53")],
+        end_time=poller.event_time + timedelta(days=6),
+        evidence_count=4000,
+    )
+    out = collapse_recurring([poller])
+    assert len(out) == 1 and out[0].title.startswith("Recurring:") and out[0].severity == "low"
+    assert "on 7 days" in out[0].description
+    # A burst that crosses midnight covers two days and is kept.
+    burst = replace(poller, end_time=poller.event_time + timedelta(hours=15))
+    assert collapse_recurring([burst]) == [burst]
+    # An alert that links two events days apart is not continuous activity and is kept.
+    linked = replace(poller, evidence_count=2)
+    assert collapse_recurring([linked]) == [linked]
+
+
+def _reads(analytic: str, ip: str, hour: int, *, severity: str = "high", user: str = "") -> StoredAlert:
+    start = DAY + timedelta(hours=hour)
+    entities = [Entity("ip", ip)] + ([Entity("user", user)] if user else [])
+    return _alert(
+        analytic_id=analytic,
+        title=analytic,
+        severity=severity,
+        start=start,
+        end=start + timedelta(minutes=20),
+        description=analytic,
+        tactics=["credential-access"],
+        techniques=["T1552"],
+        entities=entities,
+        evidence_count=9,
+        evidence_ids=[],
+        source="native",
+        entity_key=f"{analytic}|{ip}|{hour}",
+    )
+
+
+def test_credential_burst_covered_by_a_specific_secret_alert_is_dropped() -> None:
+    vault = _reads("TW-VAULT-001", "203.0.113.25", 3)
+    burst = _reads("TW-CRED-001", "203.0.113.25", 3)
+    assert _drop_covered_credential_bursts([vault, burst]) == [vault]
+    pod = "system:serviceaccount:portal:report-renderer"
+    secret = _reads("sigma:tw-k8s-secret", "10.240.0.77", 3, user=pod)
+    by_user = _reads("TW-CRED-001", "10.240.0.78", 3, user=pod.upper())
+    assert _drop_covered_credential_bursts([secret, by_user]) == [secret]
+
+
+def test_credential_burst_elsewhere_or_more_severe_stands() -> None:
+    vault = _reads("TW-VAULT-001", "203.0.113.25", 3)
+    other_address = _reads("TW-CRED-001", "203.0.113.26", 3)
+    later = _reads("TW-CRED-001", "203.0.113.25", 6)
+    kept = [vault, other_address, later]
+    assert _drop_covered_credential_bursts(kept) == kept
+    quiet = _reads("TW-VAULT-001", "203.0.113.25", 3, severity="low")
+    loud = _reads("TW-CRED-001", "203.0.113.25", 3)
+    assert _drop_covered_credential_bursts([quiet, loud]) == [quiet, loud]
 
 
 def test_two_days_are_not_folded() -> None:

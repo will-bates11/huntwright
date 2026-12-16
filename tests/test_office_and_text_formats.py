@@ -449,6 +449,17 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
                 "staff2@example.com",
                 [{"Name": "From", "Value": "news@example.org"}, {"Name": "MarkAsRead", "Value": True}],
             ),
+            # Moving one sender's mail into an ordinary folder is the commonest user rule: no alert.
+            _exchange(
+                when,
+                "New-InboxRule",
+                "staff3@example.com",
+                [
+                    {"Name": "Name", "Value": "Vendor mail"},
+                    {"Name": "From", "Value": "billing@example.org"},
+                    {"Name": "MoveToFolder", "Value": "Vendors"},
+                ],
+            ),
         ]
     )
     # One application reading six mailboxes, and another reading three.
@@ -583,7 +594,7 @@ def test_inbox_rules_split_by_forwarding(detected: list[StoredAlert]) -> None:
     assert all(alert.severity == "medium" for alert in hiding)
     plain_users = set().union(*(_values(alert, "user") for alert in plain))
     assert plain_users >= {"staff@example.com", "staff2@example.com"}
-    assert not plain_users & {"bec@example.com", "bec2@example.com", "victim@example.com"}
+    assert not plain_users & {"bec@example.com", "bec2@example.com", "victim@example.com", "staff3@example.com"}
     assert all(alert.severity == "low" for alert in plain)
 
 

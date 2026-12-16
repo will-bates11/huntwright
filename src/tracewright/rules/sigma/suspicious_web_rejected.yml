@@ -1,6 +1,11 @@
 title: Rejected suspicious web request
+name: tw_web_probe_rejected
 id: tw-suspicious-web-rejected
-description: A probe with attack markers that the server rejected. Usually internet background scanning; useful as context, not as a page.
+description: >-
+  A probe with attack markers that the server rejected. Internet background scanners send
+  these all day to every public site, and a rejected probe changed nothing, so this rule
+  raises no alert by itself; it feeds the correlation below, which reports an address
+  whose probing later got through.
 status: stable
 logsource:
   product: web
@@ -21,6 +26,57 @@ detection:
     http.response.status_code|gte: 400
   condition: selection and rejected
 level: low
+tags:
+  - attack.initial_access
+  - attack.t1190
+---
+title: Suspicious web request that the server accepted, after probing
+name: tw_web_probe_accepted
+id: tw-suspicious-web-accepted-after-probe
+description: >-
+  The same markers as the suspicious web request rule, kept here so the correlation below
+  can name it; it raises no alert by itself, and tw-suspicious-web still reports every
+  accepted request on its own.
+status: stable
+logsource:
+  product: web
+detection:
+  selection:
+    url.path|contains:
+      - "../"
+      - "..%2f"
+      - "cmd.exe"
+      - "powershell"
+      - "/bin/sh"
+      - "union select"
+      - "' or "
+      - "<script"
+      - "shell.aspx"
+      - "webshell"
+  rejected:
+    http.response.status_code|gte: 400
+  condition: selection and not rejected
+level: high
+tags:
+  - attack.initial_access
+  - attack.t1190
+---
+title: Web probing from one address that then got through
+id: tw-corr-web-probe-then-accepted
+description: >-
+  An address had web requests with attack markers rejected and then, within a day, had
+  one accepted. Scanners that are turned away everywhere never reach the second step;
+  an exploit that was tuned until it worked does.
+status: stable
+correlation:
+  type: temporal_ordered
+  rules:
+    - tw_web_probe_rejected
+    - tw_web_probe_accepted
+  group-by:
+    - source.ip
+  timespan: 24h
+level: high
 tags:
   - attack.initial_access
   - attack.t1190

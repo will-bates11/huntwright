@@ -1,6 +1,6 @@
 title: Mailbox inbox rule changed
 id: tw-inbox-rule
-description: An inbox rule was created or updated. Most are users filing their own mail, so this is low. Rules that forward mail are reported by tw-inbox-rule-forwarding, and rules that hide mail by tw-inbox-rule-hiding.
+description: An inbox rule was created or updated. Most are users filing their own mail, so this is low, and a rule that only moves mail from a sender into an ordinary folder raises nothing, because that is the commonest rule people make. Rules that forward mail are reported by tw-inbox-rule-forwarding, and rules that hide mail by tw-inbox-rule-hiding.
 status: stable
 logsource:
   product: m365
@@ -26,7 +26,14 @@ detection:
       - SubjectOrBodyContainsWords
       - BodyContainsWords
       - FromAddressContainsWords
-  condition: selection and not forwarding and not (delete or hidden_folder or (mark_read and words))
+  # Moving a sender's mail into a folder. Folders attackers hide mail in are named
+  # with MoveToFolder: and fall under hidden_folder above, so this only matches
+  # ordinary folders.
+  filing:
+    target.resource|contains|all:
+      - MoveToFolder
+      - From
+  condition: selection and not forwarding and not (delete or hidden_folder or (mark_read and words)) and not (filing and not mark_read)
 level: low
 tags:
   - attack.defense_evasion

@@ -155,6 +155,7 @@ def run_detections(
     native.extend(_remote_sign_ins(store, alerts + native))
     report.native_alerts = len(native)
     alerts.extend(native)
+    alerts = _drop_covered_credential_bursts(alerts)
     resolver = resolver_for(tuning, _organization_domains(store))
     # Allowed activity is removed before recurring alerts fold, so it cannot hold a fold open.
     alerts, tuning_report = apply_tuning(alerts, tuning, resolver, today or datetime.now(UTC).date())
@@ -176,6 +177,44 @@ def run_detections(
     store.meta_set("detect_alerts", str(len(alerts)))
     store.meta_set("detect_chains", str(len(chains)))
     return report, alerts
+
+
+# Analytics that report the same secret reads TW-CRED-001 counts, but name what was read.
+_SPECIFIC_SECRET_READS = frozenset({"TW-VAULT-001", "sigma:tw-k8s-secret"})
+
+
+def _drop_covered_credential_bursts(alerts: list[StoredAlert]) -> list[StoredAlert]:
+    """Drop a TW-CRED-001 burst that a more specific secret-read alert already covers.
+
+    The broad burst counts Key Vault and Kubernetes secret reads too, so the same reads
+    otherwise raise two alerts: the specific one and the burst. A burst is covered when a
+    specific alert shares a user or address with it, overlaps it in time, and is at least
+    as severe. The burst is dropped whole even if it also counted other reads in that
+    window, since the specific alert already puts that identity and time in front of an
+    analyst. A burst at another time, or by another user and address, still stands.
+    """
+    specific = [a for a in alerts if a.analytic_id in _SPECIFIC_SECRET_READS and a.event_time]
+
+    def identities(alert: StoredAlert) -> set[tuple[str, str]]:
+        return {(e.type, e.value.lower()) for e in alert.entities if e.type in {"user", "ip"} and e.value}
+
+    def covered(burst: StoredAlert) -> bool:
+        if not burst.event_time:
+            return False
+        start, end = burst.event_time, burst.end_time or burst.event_time
+        mine = identities(burst)
+        for other in specific:
+            other_start = other.event_time or start
+            other_end = other.end_time or other_start
+            if other_start > end or other_end < start:
+                continue
+            if _SEVERITY_ORDER.get(other.severity, 9) > _SEVERITY_ORDER.get(burst.severity, 9):
+                continue
+            if mine & identities(other):
+                return True
+        return False
+
+    return [a for a in alerts if a.analytic_id != "TW-CRED-001" or not covered(a)]
 
 
 _REMOTE_WINDOW = timedelta(hours=8)
@@ -1610,6 +1649,7 @@ def load_rule_dirs(
 
 
 RECURRING_MIN_DAYS = 3
+_MAX_SPAN_DAYS = 366
 
 
 def _identity_key(alert: StoredAlert) -> str:
@@ -1647,6 +1687,26 @@ def _internal_ip(value: str) -> bool:
     return any(addr in net for net in _INTERNAL_NETS if net.version == addr.version)
 
 
+def _alert_days(alert: StoredAlert) -> set[date]:
+    """Calendar days an alert's activity covers.
+
+    Only a dense alert, with at least one event an hour across its span, counts every day
+    it spans. Session analytics only run across days when the activity never paused, so
+    they are dense; an alert that links two events days apart (a foothold tied to a later
+    privilege change) is not, and counts only its first day, as before. The span is capped
+    so a bad end time cannot make this expensive.
+    """
+    if not alert.event_time:
+        return set()
+    first = alert.event_time.date()
+    end = alert.end_time if alert.end_time and alert.end_time > alert.event_time else alert.event_time
+    span = min((end.date() - first).days, _MAX_SPAN_DAYS)
+    hours = (end - alert.event_time).total_seconds() / 3600
+    if span == 0 or alert.evidence_count < hours:
+        return {first}
+    return {first + timedelta(days=offset) for offset in range(span + 1)}
+
+
 def collapse_recurring(alerts: list[StoredAlert]) -> list[StoredAlert]:
     """Fold an analytic that fires for the same identity on many days into one low alert.
 
@@ -1654,13 +1714,17 @@ def collapse_recurring(alerts: list[StoredAlert]) -> list[StoredAlert]:
     a case do not. The folded alert keeps the span and counts so nothing is hidden, but it
     stops one service account from producing hundreds of high alerts. A long-running
     intrusion that recurs daily is folded too, which is why the result stays an alert.
+
+    An alert counts every day its own span covers, not just its first: a session-based
+    analytic over an application that polls without a gap produces one alert that runs
+    the whole case, and that is the same routine as one alert a day.
     """
     groups: dict[tuple[str, str], list[StoredAlert]] = {}
     for alert in alerts:
         groups.setdefault((alert.analytic_id, _identity_key(alert)), []).append(alert)
     out: list[StoredAlert] = []
     for (analytic, key), items in groups.items():
-        days = {a.event_time.date() for a in items if a.event_time}
+        days = {day for a in items for day in _alert_days(a)}
         if len(days) < RECURRING_MIN_DAYS or key.endswith(":"):
             out.extend(items)
             continue
@@ -1670,13 +1734,13 @@ def collapse_recurring(alerts: list[StoredAlert]) -> list[StoredAlert]:
         for a in items:
             for e in a.entities:
                 if e.type == "ip" and a.event_time and not _internal_ip(e.value):
-                    ip_days.setdefault(e.value, set()).add(a.event_time.date())
+                    ip_days.setdefault(e.value, set()).update(_alert_days(a))
         novel = [a for a in items if any(e.type == "ip" and len(ip_days.get(e.value, ())) == 1 for e in a.entities)]
         if novel:
             out.extend(novel)
             novel_ids = {id(a) for a in novel}
             items = [a for a in items if id(a) not in novel_ids]
-            days = {a.event_time.date() for a in items if a.event_time}
+            days = {day for a in items for day in _alert_days(a)}
             if len(days) < RECURRING_MIN_DAYS:
                 out.extend(items)
                 continue
