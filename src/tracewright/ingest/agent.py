@@ -307,6 +307,7 @@ _DECISION_EVENTS = frozenset({"tool_decision"})
 _RESULT_EVENTS = frozenset({"tool_result"})
 _FILE_TOOLS = frozenset({"read", "write", "edit", "multiedit", "notebookedit", "notebookread"})
 _SHELL_TOOLS = frozenset({"bash", "powershell", "shell"})
+_MCP_CONNECTION = {"connected": "success", "failed": "failure", "error": "failure"}
 
 
 def _claude_code(values: dict[str, object], name: str | None, when: datetime | None) -> Event:
@@ -375,6 +376,19 @@ def _claude_code(values: dict[str, object], name: str | None, when: datetime | N
         outcome = "failure"
     if name in {"api_request", "api_error", "api_refusal"}:
         target = _str(values, "model", limit=200) or target
+    if name == "mcp_server_connection":
+        # Claude Code reports each MCP server it connects to, by name, with the transport.
+        status = (_str(values, "status", limit=40) or "").lower()
+        outcome = _MCP_CONNECTION.get(status, "unknown")
+        target = _str(values, "server_name", limit=100) or target
+        for key, out in (
+            ("status", "connection_status"),
+            ("transport_type", "transport"),
+            ("server_scope", "mcp_server_scope"),
+        ):
+            found = _str(values, key, limit=60)
+            if found and out not in extra:
+                extra[out] = found
     return Event(
         event_time=when,
         event_category=category,
