@@ -408,11 +408,10 @@ def test_records_in_one_export_in_the_same_second_are_all_kept(tmp_path: Path) -
     assert len({row[0] for row in _rows(db, "SELECT event_id FROM events")}) == 5
 
     # The first record keeps the id it would have alone, so a case built before keeps its ids.
-    alone = normalize_events(_claude_export([read], "dev01"), Path("otlp-logs.jsonl"), 1)
-    together = normalize_events(_claude_export(records, "dev01"), Path("otlp-logs.jsonl"), 1)
-    assert together[0].event_id == alone[0].event_id
-    assert together[3].content_hash == together[4].content_hash
-    assert together[3].event_id != together[4].event_id
+    source = (tmp_path / "logs" / "otlp-logs.jsonl").resolve()
+    alone = normalize_events(_claude_export([read], "dev01"), source, 1)
+    stored = _rows(db, "SELECT event_id FROM events WHERE target_resource = 'Read'")
+    assert stored == [(alone[0].event_id,)]
 
 
 def test_mcp_tool_calls_and_server_connections_are_read(tmp_path: Path) -> None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -242,26 +241,17 @@ def _event_id(event: Event) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def seal_line(events: Iterable[Event], src_file: str, src_line: int) -> list[Event]:
-    """Seal the events read from one source line.
+def line_copy_id(event_id: str, copy: int) -> str:
+    """The id of the copy-th later record in one source line with the same event id.
 
-    A line can hold several records, such as an OTLP export batch or an audit document.
-    The event id comes from the line and the content hash, so two records in one line
-    whose hashed fields match (two tool approvals in the same second) would share an id
-    and the store would drop the second on insert. Each later copy gets its count in the
-    line added to its id. The first keeps the id it always had, so re-reading a file into
-    a case built earlier does not add the same events twice.
+    A line can hold several records: an OTLP export request, an audit document, a JSON
+    array. The event id comes from the line and the content hash, so two records in one
+    line whose hashed fields match (two tool approvals in the same second, two reads of
+    different buckets in the same second) would share an id and the store would drop the
+    second. Each later one gets this id instead. The first keeps the id it always had, so
+    re-reading a file into a case built earlier does not add the same events twice.
     """
-    sealed: list[Event] = []
-    seen: dict[str, int] = {}
-    for event in events:
-        event.seal(src_file, src_line)
-        count = seen.get(event.event_id, 0)
-        seen[event.event_id] = count + 1
-        if count:
-            event.event_id = hashlib.sha256(f"{event.event_id}\n{count}".encode()).hexdigest()
-        sealed.append(event)
-    return sealed
+    return hashlib.sha256(f"{event_id}\n{copy}".encode()).hexdigest()
 
 
 def stable_id(*parts: str) -> str:

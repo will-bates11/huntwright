@@ -131,3 +131,43 @@ def test_a_broken_pool_fails_one_file_and_the_rest_load_in_process(
     assert report.files_failed == 1
     assert report.files_ingested == 1
     assert any(error["error"] == "BrokenExecutor" for error in report.errors)
+
+
+def _bucket_read(bucket: str) -> dict[str, object]:
+    return {
+        "eventVersion": "1.08",
+        "eventTime": "2026-12-07T09:00:00Z",
+        "eventSource": "s3.amazonaws.com",
+        "eventName": "GetObject",
+        "awsRegion": "us-east-1",
+        "sourceIPAddress": "198.51.100.7",
+        "userIdentity": {"type": "IAMUser", "arn": "arn:aws:iam::111122223333:user/dev", "userName": "dev"},
+        "requestParameters": {"bucketName": bucket, "key": "a.txt"},
+        "eventType": "AwsApiCall",
+        "recipientAccountId": "111122223333",
+    }
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_records_that_share_a_line_are_all_stored(tmp_path: Path, workers: int) -> None:
+    # Reads of different buckets in the same second hash alike, since the bucket is not
+    # part of the content hash. When one line held them all they used to share an id and
+    # only the first was stored. The first line is longer than one batch of records.
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    first = [_bucket_read(f"bucket-{n}") for n in range(ingest_run._BATCH_RECORDS + 5)]
+    second = [_bucket_read("bucket-0"), _bucket_read("bucket-1")]
+    (logs / "trail.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(second) + "\n", encoding="utf-8")
+    store = CaseStore(tmp_path / f"case{workers}.duckdb")
+    try:
+        report = ingest_paths(store, [logs], workers=workers)
+        rows = store.execute(
+            "SELECT src_line, count(*), count(DISTINCT target_resource) FROM events GROUP BY 1 ORDER BY 1"
+        )
+        assert rows.fetchall() == [(1, len(first), len(first)), (2, 2, 2)]
+        assert report.stored == len(first) + 2
+        # Reading the file again replaces its rows rather than adding a second copy.
+        ingest_paths(store, [logs], workers=workers)
+        assert store.execute("SELECT count(*) FROM events").fetchone() == (len(first) + 2,)
+    finally:
+        store.close()

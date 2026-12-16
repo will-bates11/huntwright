@@ -8,7 +8,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 
 | Dotted name | Column | Meaning |
 | --- | --- | --- |
-| event.id | event_id | Stable id from provider, dataset, file, line, and content hash. When one line holds several records (an OTLP export request, an audit document) and two of them have the same content hash, each later one also has its count in the line added, so neither is lost |
+| event.id | event_id | Stable id from provider, dataset, file, line, and content hash. When one line holds several records (an OTLP export request, an audit document, a JSON array) and two of them have the same content hash, each later one also has its count in the line added, so neither is lost |
 | | content_hash | Activity identity at one-second resolution. The source line is not included. |
 | @timestamp | event_time | Event time |
 | | ingested_at | When Tracewright stored the row |

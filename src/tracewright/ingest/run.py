@@ -16,6 +16,8 @@ from tracewright.files import PathRefusal, iter_log_files
 from tracewright.ingest.inventory import load_inventory_files
 from tracewright.ingest.normalize import normalize_events
 from tracewright.ingest.read import ReadError, iter_records
+from tracewright.models import line_copy_id
+from tracewright.schema import COLUMN_NAMES
 from tracewright.store import CaseStore
 
 log = logging.getLogger("tracewright.ingest")
@@ -189,6 +191,18 @@ def _normalize_batch(src: str, items: list[tuple[int, dict[str, object]]]) -> li
     return out
 
 
+_EVENT_ID = COLUMN_NAMES.index("event_id")
+
+
+def _distinct_in_line(values: tuple[object, ...], seen: dict[object, int]) -> tuple[object, ...]:
+    event_id = values[_EVENT_ID]
+    copy = seen.get(event_id, 0)
+    seen[event_id] = copy + 1
+    if not copy:
+        return values
+    return (*values[:_EVENT_ID], line_copy_id(str(event_id), copy), *values[_EVENT_ID + 1 :])
+
+
 def _load_file(
     store: CaseStore,
     path: Path,
@@ -210,8 +224,12 @@ def _load_file(
     # so outcomes are handled in the order the file holds them.
     pending: deque[tuple[list[tuple[int, dict[str, object]] | ReadError], Future[list[_Outcome]] | None]] = deque()
 
+    # Ids seen in the source line being read, so records in one line never share an id.
+    line_ids: dict[object, int] = {}
+    current_line = 0
+
     def finish(chunk: list[tuple[int, dict[str, object]] | ReadError], outcomes: list[_Outcome]) -> None:
-        nonlocal malformed, skipped, stored
+        nonlocal malformed, skipped, stored, current_line
         results = iter(outcomes)
         for item in chunk:
             report.records += 1
@@ -228,7 +246,10 @@ def _load_file(
                 report.skip_reasons["no_timestamp_no_action"] = report.skip_reasons.get("no_timestamp_no_action", 0) + 1
             else:
                 providers[provider] = providers.get(provider, 0) + len(row)
-                rows.extend(row)
+                if line_no != current_line:
+                    line_ids.clear()
+                    current_line = line_no
+                rows.extend(_distinct_in_line(values, line_ids) for values in row)
         if len(rows) >= _INSERT_ROWS:
             stored += store.insert_rows(rows)
             rows.clear()

@@ -24,7 +24,7 @@ from tracewright.ingest.read import parse_event_xml
 from tracewright.ingest.saas import github_audit_extra, k8s_audit_extra, k8s_target, opencanary_code, saas_event
 from tracewright.ingest.syslog import MESSAGE_CHARS, SYSLOG_KEY, split_tag, syslog_event
 from tracewright.jsonutil import dumps, loads
-from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event, seal_line
+from tracewright.models import COMMAND_LINE_LIMIT, EXTRA_VALUE_LIMIT, Event
 from tracewright.schema import SIGMA_EXTRA_FIELDS, positional_fields, windows_service
 from tracewright.timeutil import parse_time
 
@@ -171,11 +171,11 @@ def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[E
         return [collected.seal(str(path), line_no)]
     agent = agent_events(merged)
     if agent is not None:
-        return seal_line((event for event in agent if event.event_time is not None), str(path), line_no)
+        return [event.seal(str(path), line_no) for event in agent if event.event_time is not None]
     if _is_elastic(merged, path) and is_elastic_audit(merged):
         audits = _elastic_audit_events(merged, path)
         if audits:
-            return seal_line(audits, str(path), line_no)
+            return [event.seal(str(path), line_no) for event in audits]
     event = saas_event(merged)
     if event is None:
         entry = json_entry(merged)
