@@ -62,7 +62,9 @@ def _bash(when: datetime, session: str, user: str, command: str) -> dict[str, ob
         user,
         tool_name="Bash",
         success="true",
-        tool_parameters=json.dumps({"bash_command": command, "full_command": command}),
+        # Claude Code names only the program in bash_command; full_command has the whole line.
+        tool_parameters=json.dumps({"bash_command": command.split()[0], "full_command": command}),
+        tool_input=json.dumps({"command": command, "description": "Run a command"}),
     )
 
 

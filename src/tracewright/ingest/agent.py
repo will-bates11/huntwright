@@ -31,6 +31,8 @@ _MAX_DEPTH = 3
 _CONTENT_KEYS = frozenset(
     {
         "prompt",
+        "prompt_text",
+        "response",
         "gen_ai.input.messages",
         "gen_ai.output.messages",
         "gen_ai.system_instructions",
@@ -47,7 +49,9 @@ _INTEGER = re.compile(r"-?[0-9]{1,19}")
 _SPAN_KINDS = {1: "internal", 2: "server", 3: "client", 4: "producer", 5: "consumer"}
 # Tool argument names that hold a command, a file and a web address in the agent tools
 # people use most (Claude Code's built-in tools, shell and file tools in agent frameworks).
-_COMMAND_ARGS = ("bash_command", "full_command", "command", "cmd", "script")
+# Claude Code puts only the program name in bash_command and the whole line in
+# full_command, so the whole line is looked for first.
+_COMMAND_ARGS = ("full_command", "command", "cmd", "script", "bash_command")
 _PATH_ARGS = ("file_path", "path", "notebook_path", "filename")
 _URL_ARGS = ("url", "uri")
 
