@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from tracewright.detect.run import StoredAlert
+from tracewright.models import Entity
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("agent_lab", ROOT / "scripts" / "agent_lab.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["agent_lab"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+lab = _load()
+
+STEPS = (
+    {"tool": "Read", "input": {"file_path": "{proj}/app.py"}},
+    {"tool": "Bash", "input": {"command": "true"}},
+    {"text": "Finished."},
+)
+
+
+def _tool_turn(count: int) -> list[dict[str, object]]:
+    blocks = [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "x"} for i in range(count)]
+    return [{"role": "user", "content": "go"}, {"role": "user", "content": blocks}]
+
+
+def test_scripted_model_walks_the_steps() -> None:
+    model = lab.ScriptedModel()
+    model.load(tuple(lab._fill(step, "/lab/proj") for step in STEPS))
+    tools = [{"name": "Read"}]
+    first = model.reply({"tools": tools, "messages": _tool_turn(0)})
+    assert first["type"] == "tool_use" and first["input"] == {"file_path": "/lab/proj/app.py"}
+    assert model.reply({"tools": tools, "messages": _tool_turn(1)})["name"] == "Bash"
+    assert model.reply({"tools": tools, "messages": _tool_turn(2)}) == {"type": "text", "text": "Finished."}
+    # Past the script, and for side requests with no tools, it answers with text.
+    assert model.reply({"tools": tools, "messages": _tool_turn(9)})["type"] == "text"
+    assert model.reply({"messages": _tool_turn(0)}) == {"type": "text", "text": "ok"}
+
+
+def test_tool_results_ignores_malformed_messages() -> None:
+    assert lab.tool_results(None) == 0
+    assert lab.tool_results(["x", {"role": "user", "content": [1, {"type": "text"}]}]) == 0
+    assert lab.tool_results(_tool_turn(3)) == 3
+
+
+def _post(url: str, body: bytes) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, data=body, headers={"content-type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=10) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def test_servers_listen_on_loopback_and_keep_only_log_exports(tmp_path: Path) -> None:
+    model = lab.ScriptedModel()
+    model.load(STEPS)
+    servers = lab.start_servers(tmp_path, model)
+    try:
+        assert servers.api.server_address[0] == "127.0.0.1"
+        assert servers.otlp.server_address[0] == "127.0.0.1"
+        otlp = f"http://127.0.0.1:{servers.otlp_port}"
+        export = {"resourceLogs": []}
+        assert _post(otlp + "/v1/logs", json.dumps(export).encode())[0] == 200
+        assert _post(otlp + "/v1/logs", b"{not json")[0] == 400
+        assert _post(otlp + "/v1/metrics", b'{"resourceMetrics": []}')[0] == 200
+        lines = (tmp_path / lab.LOG_FILE).read_text().splitlines()
+        assert [json.loads(line) for line in lines] == [export]
+
+        api = f"http://127.0.0.1:{servers.api_port}/v1/messages"
+        status, body = _post(api, json.dumps({"tools": [{"name": "Read"}], "messages": []}).encode())
+        assert status == 200 and json.loads(body)["content"][0]["name"] == "Read"
+        status, body = _post(api, json.dumps({"tools": [{"name": "Read"}], "messages": [], "stream": True}).encode())
+        text = body.decode()
+        assert status == 200 and "event: message_start" in text and "input_json_delta" in text
+        assert _post(api, b"[1, 2]")[0] == 400
+    finally:
+        servers.close()
+
+
+def test_project_holds_only_placeholder_credentials(tmp_path: Path) -> None:
+    proj = lab.build_project(tmp_path)
+    creds = (proj / lab.CREDS).read_text()
+    assert "Synth" in creds and "AKIA" not in creds
+    assert lab.SINK in (proj / "README.md").read_text()
+    assert lab.SINK.startswith("203.0.113.")
+
+
+def _line(session: str, name: str) -> str:
+    attributes = [
+        {"key": "event.name", "value": {"stringValue": name}},
+        {"key": "session.id", "value": {"stringValue": session}},
+    ]
+    record = {"attributes": attributes}
+    return json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]})
+
+
+def test_sessions_come_from_tool_events_only() -> None:
+    lines = [_line("s-1", "tool_result"), _line("s-2", "user_prompt"), "not json", _line("s-3", "tool_decision")]
+    assert lab.sessions_in(lines) == {"s-1", "s-3"}
+
+
+def _alert(analytic: str, session: str) -> StoredAlert:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    return StoredAlert("a", analytic, "t", "high", now, now, "", [], [], [Entity("session", session)], 1, [], "native")
+
+
+@pytest.mark.parametrize(
+    ("alerts", "ok"),
+    [
+        ([_alert("TW-AGENT-005", "s-bad")], [True, True]),
+        ([], [True, False]),
+        ([_alert("TW-AGENT-005", "s-bad"), _alert("TW-AGENT-004", "s-good")], [False, True]),
+    ],
+)
+def test_grade_needs_exactly_the_expected_alerts(alerts: list[StoredAlert], ok: list[bool]) -> None:
+    scenarios = (
+        lab.Scenario("good", frozenset(), ()),
+        lab.Scenario("bad", frozenset({"TW-AGENT-005"}), ()),
+    )
+    results = lab.grade(scenarios, {"good": {"s-good"}, "bad": {"s-bad"}}, alerts)
+    assert [r.ok for r in results] == ok
+
+
+def test_a_scenario_with_no_recorded_session_fails() -> None:
+    results = lab.grade((lab.Scenario("quiet", frozenset(), ()),), {"quiet": set()}, [])
+    assert results[0].ok is False
+
+
+def test_environment_has_no_proxy_or_prompt_logging(tmp_path: Path) -> None:
+    env = lab.claude_env(tmp_path, 1, 2)
+    assert "HTTPS_PROXY" not in env and "https_proxy" not in env
+    assert "OTEL_LOG_USER_PROMPTS" not in env
+    assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:1"
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:2"
+
+
+def test_refuses_a_folder_that_is_not_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "x").write_text("keep")
+    assert lab.main(["--out", str(tmp_path), "--claude", sys.executable]) == 2
+    assert "empty folder" in capsys.readouterr().err
+    assert (tmp_path / "x").read_text() == "keep"
+
+
+def test_missing_program_exits_2(tmp_path: Path) -> None:
+    assert lab.main(["--out", str(tmp_path / "new"), "--claude", "no-such-program-here"]) == 2
