@@ -66,8 +66,10 @@ Snapshots are stored beside events. They are not a timeline.
 | inventory_principals | object_id | User, group, service principal, or mailbox. `privileged` is true when a stored role assignment grants a privileged role. |
 | inventory_roles | object_id | Role assignment or directory role, the role name, and up to 200 member ids. |
 | inventory_applications | object_id | Application id and display name. |
+| inventory_ca_policies | object_id | Microsoft Graph Conditional Access policy: name, state, included and excluded users, groups, roles, applications and named locations, client app types, the grant operator and controls (built-in controls, an authentication strength by name, terms of use), the names of session controls that are set, and when it was last changed. Lists are JSON arrays of up to 200 ids. |
+| inventory_resources | object_id | Azure resource from Resource Graph (`az graph query` output, its `data` rows) or Resource Manager lists: the lowercased resource id, name, type, kind, location, resource group, subscription, tenant, SKU name, managed identity type and principal ids, and `managedBy`. Properties and tags are not kept. |
 
-A record that matches none of those shapes is counted and not stored. Re-ingesting a snapshot file replaces the rows from that file.
+A record that matches none of those shapes is counted and not stored. Re-ingesting a snapshot file replaces the rows from that file. Names and ids are redacted before they are stored. Hunt queries can read every inventory table.
 
 ## Deduped rows
 

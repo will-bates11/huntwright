@@ -22,6 +22,7 @@ _PRIVILEGED_ROLES = (
 )
 _EXACT_PRIVILEGED = {"owner", "user access administrator"}
 _MEMBER_CAP = 200
+_RESOURCE_ID_CAP = 2048
 
 
 def load_inventory_files(store: CaseStore, paths: list[Path]) -> tuple[int, int, int]:
@@ -37,25 +38,33 @@ def load_inventory_files(store: CaseStore, paths: list[Path]) -> tuple[int, int,
             if isinstance(item, ReadError):
                 malformed += 1
                 continue
-            _line, record = item
-            if not isinstance(record, dict):
+            _line, outer = item
+            if not isinstance(outer, dict):
                 malformed += 1
                 continue
-            kind = _kind(record, path)
-            if kind is None:
-                unrecognized += 1
-                continue
-            try:
-                if kind == "principal":
-                    _upsert_principal(store, record, path, when, src)
-                elif kind == "role":
-                    _upsert_role(store, record, when, src)
-                else:
-                    _upsert_application(store, record, when, src)
-            except (TypeError, ValueError):
-                unrecognized += 1
-                continue
-            stored += 1
+            for record in _graph_rows(outer):
+                if not isinstance(record, dict):
+                    unrecognized += 1
+                    continue
+                kind = _kind(record, path)
+                if kind is None:
+                    unrecognized += 1
+                    continue
+                try:
+                    if kind == "principal":
+                        _upsert_principal(store, record, path, when, src)
+                    elif kind == "role":
+                        _upsert_role(store, record, when, src)
+                    elif kind == "ca_policy":
+                        _upsert_ca_policy(store, record, when, src)
+                    elif kind == "resource":
+                        _upsert_resource(store, record, when, src)
+                    else:
+                        _upsert_application(store, record, when, src)
+                except (TypeError, ValueError):
+                    unrecognized += 1
+                    continue
+                stored += 1
     _recompute_privileged(store)
     return stored, unrecognized, malformed
 
@@ -91,8 +100,37 @@ def annotate_alerts(store: CaseStore, alerts: list[Any]) -> None:
         alert.description = description + note
 
 
+_TABLES = (
+    "inventory_principals",
+    "inventory_roles",
+    "inventory_applications",
+    "inventory_ca_policies",
+    "inventory_resources",
+)
+# The envelope `az graph query -o json` and the Resource Graph REST API put around rows.
+_GRAPH_ENVELOPE = {
+    "count",
+    "data",
+    "skip_token",
+    "total_records",
+    "totalrecords",
+    "$skiptoken",
+    "resulttruncated",
+    "facets",
+}
+
+
+def _graph_rows(record: dict[str, object]) -> list[object]:
+    """Unwrap a Resource Graph result into its rows; any other record is itself."""
+    data = record.get("data")
+    keys = {str(key).lower() for key in record}
+    if isinstance(data, list) and keys <= _GRAPH_ENVELOPE:
+        return list(data)
+    return [record]
+
+
 def _delete_source(store: CaseStore, src: str) -> None:
-    for table in ("inventory_principals", "inventory_roles", "inventory_applications"):
+    for table in _TABLES:
         store.execute(f"DELETE FROM {table} WHERE src_file = ?", [src])
 
 
@@ -106,6 +144,12 @@ def _kind(record: dict[str, object], path: Path) -> str | None:
     name = path.name.lower()
     if "principalid" in keys and ("roledefinitionname" in keys or "roledefinitionid" in keys or "rolename" in keys):
         return "role"
+    # Microsoft Graph conditionalAccessPolicy: conditions plus grant or session controls.
+    if "conditions" in keys and ("grantcontrols" in keys or "sessioncontrols" in keys):
+        return "ca_policy" if _text(record, "id") else None
+    # Azure Resource Manager and Resource Graph documents.
+    if "type" in keys and _text(record, "id").lower().startswith("/subscriptions/"):
+        return "resource"
     if "appid" in keys or name.startswith("application"):
         return "application" if _text(record, "id", "appId", "objectId") else None
     if "userprincipalname" in keys or "primarysmtpaddress" in keys or "user" in name or "mailbox" in name:
@@ -186,6 +230,178 @@ def _upsert_application(store: CaseStore, record: dict[str, object], when: datet
         """,
         [object_id, _redact(_text(record, "displayName", "DisplayName")), _text(record, "appId"), when, src],
     )
+
+
+def _upsert_ca_policy(store: CaseStore, record: dict[str, object], when: datetime, src: str) -> None:
+    object_id = _text(record, "id")
+    if not object_id:
+        raise ValueError("missing id")
+    conditions = _object(record, "conditions")
+    users = _object(conditions, "users")
+    apps = _object(conditions, "applications")
+    locations = _object(conditions, "locations")
+    grant = _object(record, "grantControls")
+    session = _object(record, "sessionControls")
+    controls = _names(grant.get("builtInControls"))
+    strength = _object(grant, "authenticationStrength")
+    if strength:
+        name = _text(strength, "displayName", "id")
+        controls.append(f"authenticationStrength:{name}" if name else "authenticationStrength")
+    terms = _names(grant.get("termsOfUse"))
+    if terms:
+        controls.append("termsOfUse")
+    session_names = sorted(str(key)[:60] for key, value in session.items() if value not in (None, False, "", [], {}))
+    store.execute(
+        """
+        INSERT INTO inventory_ca_policies (
+            object_id, display_name, state, include_users, exclude_users, include_groups, exclude_groups,
+            include_roles, exclude_roles, include_applications, exclude_applications, client_app_types,
+            include_locations, exclude_locations, grant_operator, grant_controls, session_controls,
+            modified_time, snapshot_time, src_file
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (object_id) DO UPDATE SET
+            display_name = excluded.display_name,
+            state = excluded.state,
+            include_users = excluded.include_users,
+            exclude_users = excluded.exclude_users,
+            include_groups = excluded.include_groups,
+            exclude_groups = excluded.exclude_groups,
+            include_roles = excluded.include_roles,
+            exclude_roles = excluded.exclude_roles,
+            include_applications = excluded.include_applications,
+            exclude_applications = excluded.exclude_applications,
+            client_app_types = excluded.client_app_types,
+            include_locations = excluded.include_locations,
+            exclude_locations = excluded.exclude_locations,
+            grant_operator = excluded.grant_operator,
+            grant_controls = excluded.grant_controls,
+            session_controls = excluded.session_controls,
+            modified_time = excluded.modified_time,
+            snapshot_time = excluded.snapshot_time,
+            src_file = excluded.src_file
+        """,
+        [
+            object_id,
+            _redact(_text(record, "displayName")),
+            _text(record, "state"),
+            _json_names(users.get("includeUsers")),
+            _json_names(users.get("excludeUsers")),
+            _json_names(users.get("includeGroups")),
+            _json_names(users.get("excludeGroups")),
+            _json_names(users.get("includeRoles")),
+            _json_names(users.get("excludeRoles")),
+            _json_names(apps.get("includeApplications")),
+            _json_names(apps.get("excludeApplications")),
+            _json_names(conditions.get("clientAppTypes")),
+            _json_names(locations.get("includeLocations")),
+            _json_names(locations.get("excludeLocations")),
+            _text(grant, "operator"),
+            json.dumps(controls[:_MEMBER_CAP]),
+            json.dumps(session_names[:_MEMBER_CAP]),
+            _when(_text(record, "modifiedDateTime", "createdDateTime")),
+            when,
+            src,
+        ],
+    )
+
+
+def _upsert_resource(store: CaseStore, record: dict[str, object], when: datetime, src: str) -> None:
+    # ARM ids are case-insensitive, and exports differ in case, so the key is lowercased.
+    # They can run past the 200 characters other fields keep, so they get a longer cap.
+    raw_id = record.get("id")
+    object_id = raw_id.strip().lower()[:_RESOURCE_ID_CAP] if isinstance(raw_id, str) else ""
+    if not object_id:
+        raise ValueError("missing id")
+    identity = _object(record, "identity")
+    principals = [_text(identity, "principalId")]
+    assigned = identity.get("userAssignedIdentities")
+    if isinstance(assigned, dict):
+        principals.extend(_text(value, "principalId") for value in assigned.values() if isinstance(value, dict))
+    sku = record.get("sku")
+    sku_name = _text(sku, "name") if isinstance(sku, dict) else ""
+    # properties and tags are not kept: they are free-form and can hold connection strings.
+    store.execute(
+        """
+        INSERT INTO inventory_resources (
+            object_id, name, resource_type, kind, location, resource_group, subscription_id, tenant_id,
+            sku, identity_type, identity_principal_ids, managed_by, snapshot_time, src_file
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (object_id) DO UPDATE SET
+            name = excluded.name,
+            resource_type = excluded.resource_type,
+            kind = excluded.kind,
+            location = excluded.location,
+            resource_group = excluded.resource_group,
+            subscription_id = excluded.subscription_id,
+            tenant_id = excluded.tenant_id,
+            sku = excluded.sku,
+            identity_type = excluded.identity_type,
+            identity_principal_ids = excluded.identity_principal_ids,
+            managed_by = excluded.managed_by,
+            snapshot_time = excluded.snapshot_time,
+            src_file = excluded.src_file
+        """,
+        [
+            _redact(object_id),
+            _redact(_text(record, "name")),
+            _text(record, "type").lower(),
+            _text(record, "kind"),
+            _text(record, "location"),
+            _redact(_text(record, "resourceGroup")),
+            _text(record, "subscriptionId"),
+            _text(record, "tenantId"),
+            sku_name,
+            _text(identity, "type"),
+            _json_names([value for value in principals if value]),
+            _redact(_text(record, "managedBy")),
+            when,
+            src,
+        ],
+    )
+
+
+def _object(record: dict[str, object], name: str) -> dict[str, object]:
+    value = record.get(name)
+    if value is None:
+        lowered = {str(key).lower(): item for key, item in record.items()}
+        value = lowered.get(name.lower())
+    return value if isinstance(value, dict) else {}
+
+
+def _names(value: object) -> list[str]:
+    """String items of a list, trimmed, redacted and capped; anything else is empty."""
+    if not isinstance(value, list):
+        return []
+    found: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            text = _text(item, "id", "displayName")
+        elif isinstance(item, (str, int)) and not isinstance(item, bool):
+            text = str(item).strip()[:200]
+        else:
+            text = ""
+        text = _redact(text)
+        if text and text not in found:
+            found.append(text)
+        if len(found) >= _MEMBER_CAP:
+            break
+    return found
+
+
+def _json_names(value: object) -> str:
+    return json.dumps(_names(value))
+
+
+def _when(text: str) -> datetime | None:
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    return parsed
 
 
 def _members(record: dict[str, object]) -> list[str]:

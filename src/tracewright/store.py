@@ -174,6 +174,53 @@ class CaseStore:
             )
             """
         )
+        # List columns hold JSON arrays of ids or names, each capped at 200 items.
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory_ca_policies (
+                object_id VARCHAR PRIMARY KEY,
+                display_name VARCHAR,
+                state VARCHAR,
+                include_users VARCHAR,
+                exclude_users VARCHAR,
+                include_groups VARCHAR,
+                exclude_groups VARCHAR,
+                include_roles VARCHAR,
+                exclude_roles VARCHAR,
+                include_applications VARCHAR,
+                exclude_applications VARCHAR,
+                client_app_types VARCHAR,
+                include_locations VARCHAR,
+                exclude_locations VARCHAR,
+                grant_operator VARCHAR,
+                grant_controls VARCHAR,
+                session_controls VARCHAR,
+                modified_time TIMESTAMP,
+                snapshot_time TIMESTAMP,
+                src_file VARCHAR
+            )
+            """
+        )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory_resources (
+                object_id VARCHAR PRIMARY KEY,
+                name VARCHAR,
+                resource_type VARCHAR,
+                kind VARCHAR,
+                location VARCHAR,
+                resource_group VARCHAR,
+                subscription_id VARCHAR,
+                tenant_id VARCHAR,
+                sku VARCHAR,
+                identity_type VARCHAR,
+                identity_principal_ids VARCHAR,
+                managed_by VARCHAR,
+                snapshot_time TIMESTAMP,
+                src_file VARCHAR
+            )
+            """
+        )
 
     def insert_events(self, events: Iterable[Event], batch_size: int = 20_000) -> int:
         return self.insert_rows((event.as_tuple() for event in events), batch_size)

@@ -35,7 +35,7 @@ Records are classified from file name and fields into a provider (`sentinel`, `d
 
 The UI and the default report list a page of chains and alerts. `tracewright report --full` writes every chain and alert. Entity graph labels are stacked on separate rows so a chain with many entities does not draw them on top of each other.
 
-Directory snapshots (folders named `entra-state` or `azure-state`, optionally with a label between such as `entra-contoso-state`, and `mailboxes.json`) load into `inventory_principals`, `inventory_roles`, and `inventory_applications`. They are not inserted into `events`. Strings are redacted before those rows are stored. A role-assignment alert notes when one of its principals was already privileged in the snapshot, and the entity panel shows that flag.
+Directory snapshots (folders named `entra-state` or `azure-state`, optionally with a label between such as `entra-contoso-state`, and `mailboxes.json`) load into `inventory_principals`, `inventory_roles`, `inventory_applications`, `inventory_ca_policies` and `inventory_resources`. They are not inserted into `events`. Strings are redacted before those rows are stored. A role-assignment alert notes when one of its principals was already privileged in the snapshot, and the entity panel shows that flag.
 
 ## Detect
 

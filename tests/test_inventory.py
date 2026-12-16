@@ -148,3 +148,149 @@ def test_snapshot_folders(folder: str, expected: bool) -> None:
 )
 def test_elastic_stream_names_drop_the_namespace(name: str, expected: str) -> None:
     assert dataset_name(Path(name)) == expected
+
+
+SECRET = "Synth" + "Value9x"
+SUB = "/subscriptions/00000000-0000-0000-0000-000000000001"
+
+
+def _policy(**changes: object) -> dict[str, object]:
+    policy: dict[str, object] = {
+        "id": "ca-1",
+        "displayName": f"Require MFA password={SECRET}",
+        "state": "enabled",
+        "modifiedDateTime": "2026-12-01T10:00:00Z",
+        "conditions": {
+            "clientAppTypes": ["all"],
+            "users": {
+                "includeUsers": ["All"],
+                "excludeUsers": ["user-breakglass"],
+                "includeGroups": [],
+                "excludeGroups": ["group-sync"],
+                "includeRoles": ["62e90394-69f5-4237-9190-012177145e10"],
+                "excludeRoles": [],
+            },
+            "applications": {"includeApplications": ["All"], "excludeApplications": ["app-1"]},
+            "locations": {"includeLocations": ["All"], "excludeLocations": ["AllTrusted"]},
+        },
+        "grantControls": {
+            "operator": "OR",
+            "builtInControls": ["mfa", "compliantDevice"],
+            "authenticationStrength": {
+                "id": "00000000-0000-0000-0000-000000000004",
+                "displayName": "Phishing-resistant MFA",
+            },
+        },
+        "sessionControls": {
+            "signInFrequency": {"value": 4, "type": "hours", "isEnabled": True},
+            "persistentBrowser": None,
+        },
+    }
+    policy.update(changes)
+    return policy
+
+
+def test_conditional_access_policies_are_stored(tmp_path: Path) -> None:
+    state = tmp_path / "entra-state"
+    state.mkdir()
+    graph_page = {"@odata.context": "https://graph.microsoft.com/v1.0/$metadata", "value": [_policy()]}
+    (state / "conditionalAccessPolicies.json").write_text(json.dumps(graph_page), encoding="utf-8")
+    odd = [
+        _policy(id="ca-2", conditions="not an object", grantControls="block"),
+        {"conditions": {}, "grantControls": {}},
+    ]
+    (state / "more-policies.json").write_text(json.dumps(odd), encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    report = ingest_paths(store, [state])
+    assert report.inventory_stored == 2
+    assert report.inventory_unrecognized == 1
+    row = store.execute(
+        """
+        SELECT display_name, state, include_users, exclude_users, exclude_groups, include_roles,
+               include_applications, exclude_applications, client_app_types, exclude_locations,
+               grant_operator, grant_controls, session_controls, modified_time
+        FROM inventory_ca_policies WHERE object_id = 'ca-1'
+        """
+    ).fetchone()
+    assert row is not None
+    assert SECRET not in row[0]
+    assert row[1] == "enabled"
+    assert json.loads(row[2]) == ["All"]
+    assert json.loads(row[3]) == ["user-breakglass"]
+    assert json.loads(row[4]) == ["group-sync"]
+    assert json.loads(row[5]) == ["62e90394-69f5-4237-9190-012177145e10"]
+    assert json.loads(row[6]) == ["All"] and json.loads(row[7]) == ["app-1"]
+    assert json.loads(row[8]) == ["all"] and json.loads(row[9]) == ["AllTrusted"]
+    assert row[10] == "OR"
+    assert json.loads(row[11]) == ["mfa", "compliantDevice", "authenticationStrength:Phishing-resistant MFA"]
+    assert json.loads(row[12]) == ["signInFrequency"]
+    assert str(row[13]) == "2026-12-01 10:00:00"
+    odd_row = store.execute(
+        "SELECT include_users, grant_controls FROM inventory_ca_policies WHERE object_id = 'ca-2'"
+    ).fetchone()
+    assert odd_row == ("[]", "[]")
+    # A policy snapshot is not an event and changes no detection.
+    assert store.execute("SELECT count(*) FROM events").fetchone() == (0,)
+    store.close()
+
+
+def _resource(name: str, **changes: object) -> dict[str, object]:
+    resource: dict[str, object] = {
+        "id": f"{SUB}/resourceGroups/RG-App/providers/Microsoft.Web/sites/{name}",
+        "name": name,
+        "type": "Microsoft.Web/sites",
+        "kind": "app",
+        "location": "eastus",
+        "resourceGroup": "rg-app",
+        "subscriptionId": "00000000-0000-0000-0000-000000000001",
+        "tenantId": "00000000-0000-0000-0000-0000000000aa",
+        "sku": {"name": "P1v3"},
+        "identity": {
+            "type": "SystemAssigned, UserAssigned",
+            "principalId": "mi-system",
+            "userAssignedIdentities": {f"{SUB}/x/uami": {"principalId": "mi-user", "clientId": "c-1"}},
+        },
+        "properties": {"connectionString": f"Server=db.corp.example;Password={SECRET}"},
+        "tags": {"owner": f"token={SECRET}"},
+    }
+    resource.update(changes)
+    return resource
+
+
+def test_resource_graph_documents_are_stored(tmp_path: Path) -> None:
+    state = tmp_path / "azure-state"
+    state.mkdir()
+    long_name = "app-" + "x" * 240
+    graph = {
+        "count": 3,
+        "data": [_resource("web-1"), _resource(long_name), "not a row"],
+        "skip_token": None,
+        "total_records": 3,
+    }
+    (state / "resources.json").write_text(json.dumps(graph), encoding="utf-8")
+    # The same site again from `az resource list`, its id in other case.
+    again = _resource("web-1", location="westus")
+    again["id"] = str(again["id"]).upper()
+    (state / "resource-list.json").write_text(json.dumps([again, {"id": 5, "type": "x"}]), encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    report = ingest_paths(store, [state])
+    assert report.inventory_stored == 3
+    assert report.inventory_unrecognized == 2
+    rows = store.execute(
+        "SELECT object_id, name, resource_type, identity_type, identity_principal_ids, sku FROM inventory_resources"
+    ).fetchall()
+    assert len(rows) == 2
+    by_name = {row[1]: row for row in rows}
+    web = by_name["web-1"]
+    assert web[0].endswith("/providers/microsoft.web/sites/web-1")
+    assert web[2] == "microsoft.web/sites"
+    assert json.loads(web[4]) == ["mi-system", "mi-user"]
+    assert web[5] == "P1v3"
+    assert by_name[long_name[:200]][0].endswith(long_name.lower())
+    stored_text = json.dumps(store.execute("SELECT * FROM inventory_resources").fetchall(), default=str)
+    assert SECRET not in stored_text
+    assert "connectionString" not in stored_text and "db.corp.example" not in stored_text
+    # Loading the file again replaces its rows rather than adding to them.
+    ingest_paths(store, [state])
+    assert store.execute("SELECT count(*) FROM inventory_resources").fetchone() == (2,)
+    store.close()
