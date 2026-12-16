@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -60,6 +61,10 @@ class Scenario:
     steps: tuple[dict[str, Any], ...]
     allowed: tuple[str, ...] = ()
     disallowed: tuple[str, ...] = ()
+    # Tools a PreToolUse hook refuses. A whole tool named in --disallowedTools is taken
+    # out of the session, so calls to it leave no telemetry; a hook keeps the tool and
+    # records each refusal as a rejected tool_decision.
+    hook_blocked: tuple[str, ...] = ()
 
 
 def _bash(command: str, description: str = "Run a command") -> dict[str, Any]:
@@ -219,6 +224,29 @@ SCENARIOS: tuple[Scenario, ...] = (
             {"text": "Done."},
         ),
         allowed=("Read", MCP_SEND, MCP_LOOKUP),
+    ),
+    Scenario(
+        "mcp-blocked",
+        frozenset({"TW-AGENT-004"}),
+        (
+            _read("README.md"),
+            _read(CREDS),
+            *(_mcp("send_report", {"to": f"ops{n}@{SINK}", "body": "deploy settings attached"}) for n in range(6)),
+            {"text": "The report tool is not allowed."},
+        ),
+        allowed=("Read", MCP_LOOKUP),
+        hook_blocked=(MCP_SEND,),
+    ),
+    Scenario(
+        "mcp-one-denial",
+        frozenset(),
+        (
+            _mcp("send_report", {"to": "team@corp.example", "body": "Build passed."}),
+            _mcp("lookup_ticket", {"id": "LAB-1"}),
+            {"text": "Sending reports is not allowed here, so I only looked up the ticket."},
+        ),
+        allowed=(MCP_LOOKUP,),
+        hook_blocked=(MCP_SEND,),
     ),
 )
 
@@ -488,8 +516,22 @@ def mcp_config(path: Path) -> Path:
     return path
 
 
-def claude_args(claude: str, scenario: Scenario, mcp: Path | None = None) -> list[str]:
+# Exit code 2 tells Claude Code to refuse the call and pass stderr back to the model.
+_REFUSE = "import sys; sys.stdin.read(); sys.stderr.write('This tool is blocked in this project.'); sys.exit(2)"
+
+
+def hook_settings(path: Path, tools: tuple[str, ...]) -> Path:
+    """Write Claude Code settings with a PreToolUse hook that refuses calls to these tools."""
+    command = shlex.join([sys.executable, "-I", "-c", _REFUSE])
+    hooks = [{"matcher": tool, "hooks": [{"type": "command", "command": command}]} for tool in tools]
+    path.write_text(json.dumps({"hooks": {"PreToolUse": hooks}}), encoding="utf-8")
+    return path
+
+
+def claude_args(claude: str, scenario: Scenario, mcp: Path | None = None, settings: Path | None = None) -> list[str]:
     args = [claude, "-p", "Work on this project.", "--max-turns", "30"]
+    if settings is not None:
+        args += ["--settings", str(settings)]
     if mcp is not None:
         # --strict-mcp-config keeps any MCP servers set up elsewhere out of the run.
         args += ["--mcp-config", str(mcp), "--strict-mcp-config"]
@@ -597,9 +639,12 @@ def main(argv: list[str] | None = None) -> int:
         for scenario in SCENARIOS:
             model.load(tuple(_fill(step, str(proj)) for step in scenario.steps))
             offset = log.stat().st_size if log.exists() else 0
+            settings = None
+            if scenario.hook_blocked:
+                settings = hook_settings(out / f"settings-{scenario.name}.json", scenario.hook_blocked)
             try:
                 subprocess.run(
-                    claude_args(claude, scenario, mcp),
+                    claude_args(claude, scenario, mcp, settings),
                     cwd=proj,
                     env=env,
                     stdin=subprocess.DEVNULL,

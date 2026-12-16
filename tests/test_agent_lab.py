@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -215,3 +216,26 @@ def test_mcp_config_starts_the_lab_server_alone(tmp_path: Path) -> None:
     assert args[args.index("--mcp-config") + 1] == str(path)
     assert "--strict-mcp-config" in args
     assert "--dangerously-skip-permissions" not in args
+
+
+def test_hook_settings_refuse_only_the_named_tool(tmp_path: Path) -> None:
+    path = lab.hook_settings(tmp_path / "settings.json", (lab.MCP_SEND,))
+    entries = json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert [entry["matcher"] for entry in entries] == [lab.MCP_SEND]
+    command = entries[0]["hooks"][0]["command"]
+    # Exit code 2 is what makes Claude Code refuse the call; any other code lets it run.
+    done = subprocess.run(command, shell=True, input='{"tool_name": "x"}', capture_output=True, text=True)
+    assert done.returncode == 2
+    assert done.stderr == "This tool is blocked in this project."
+
+
+def test_denied_mcp_scenarios_use_a_hook_and_keep_the_tool() -> None:
+    for name in ("mcp-blocked", "mcp-one-denial"):
+        scenario = next(s for s in lab.SCENARIOS if s.name == name)
+        assert scenario.hook_blocked == (lab.MCP_SEND,)
+        # A tool listed in --disallowedTools is removed, so its calls would leave no events.
+        assert lab.MCP_SEND not in scenario.disallowed
+        args = lab.claude_args("claude", scenario, None, Path("settings.json"))
+        assert args[args.index("--settings") + 1] == "settings.json"
+    plain = next(s for s in lab.SCENARIOS if s.name == "mcp-lookup")
+    assert "--settings" not in lab.claude_args("claude", plain)
