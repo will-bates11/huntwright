@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -293,4 +294,206 @@ def test_resource_graph_documents_are_stored(tmp_path: Path) -> None:
     # Loading the file again replaces its rows rather than adding to them.
     ingest_paths(store, [state])
     assert store.execute("SELECT count(*) FROM inventory_resources").fetchone() == (2,)
+    store.close()
+
+
+POLICY_ID = "6f1c1a2e-0b5d-4c1e-9a3b-2d4e5f60718a"
+VM_ID = f"{SUB}/resourceGroups/rg-ops/providers/Microsoft.Compute/virtualMachines/vm-ops1"
+
+
+def _snapshot_case(tmp_path: Path) -> CaseStore:
+    """A case with a Conditional Access policy, two Azure resources and a privileged identity."""
+    state = tmp_path / "export" / "entra-state"
+    state.mkdir(parents=True)
+    policies = [
+        _policy(id=POLICY_ID, displayName="Require MFA for staff"),
+        _policy(id="0a0a0a0a-1111-2222-3333-444444444444", displayName="Block legacy sign-in", state="disabled"),
+    ]
+    (state / "conditionalAccessPolicies.json").write_text(json.dumps({"value": policies}), encoding="utf-8")
+    vm = _resource("vm-ops1", id=VM_ID, type="Microsoft.Compute/virtualMachines", resourceGroup="rg-ops")
+    vm["identity"] = {"type": "SystemAssigned", "principalId": "mi-vm-ops1"}
+    plain = _resource("site-plain")
+    plain.pop("identity")
+    (state / "resources.json").write_text(json.dumps({"count": 2, "data": [vm, plain]}), encoding="utf-8")
+    (state / "roleAssignments.jsonl").write_text(
+        json.dumps({"id": "ra-9", "principalId": "mi-vm-ops1", "roleDefinitionName": "Owner"}) + "\n",
+        encoding="utf-8",
+    )
+    store = CaseStore(tmp_path / "case.duckdb")
+    report = ingest_paths(store, [state])
+    assert report.stored == 0
+    return store
+
+
+def _ca_audit(when: str, action: str, name: str, policy_id: str) -> dict[str, object]:
+    return {
+        "activityDateTime": when,
+        "activityDisplayName": action,
+        "result": "success",
+        "initiatedBy": {"user": {"userPrincipalName": "ops@example.com", "ipAddress": "203.0.113.7"}},
+        "targetResources": [{"type": "Policy", "displayName": name, "id": policy_id}],
+    }
+
+
+def test_alerts_on_a_policy_say_what_the_snapshot_shows(tmp_path: Path) -> None:
+    store = _snapshot_case(tmp_path)
+    audits = tmp_path / "export" / "entra-audit"
+    audits.mkdir()
+    rows = [
+        _ca_audit("2026-12-06T19:05:00Z", "Delete conditional access policy", "Require MFA for staff", POLICY_ID),
+        # Matched by name alone: the id in this record is not the snapshot's.
+        _ca_audit(
+            "2026-12-06T19:06:00Z",
+            "Delete conditional access policy",
+            "Block legacy sign-in",
+            "99999999-9999-9999-9999-999999999999",
+        ),
+        # A policy the snapshot never held.
+        _ca_audit(
+            "2026-12-06T19:07:00Z",
+            "Delete conditional access policy",
+            "Old test policy",
+            "88888888-8888-8888-8888-888888888888",
+        ),
+    ]
+    (audits / "directoryAudits.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    ingest_paths(store, [audits])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    deleted = [alert for alert in alerts if alert.analytic_id == "sigma:tw-entra-ca-policy-deleted"]
+    assert deleted
+    text = " ".join(alert.description for alert in deleted)
+    assert 'Conditional Access policy "Require MFA for staff" in the inventory snapshot of' in text
+    assert "enabled; grant requires mfa or compliantDevice or authenticationStrength:Phishing-resistant MFA" in text
+    assert "applies to all users; excludes 1 user, 1 group." in text
+    assert '"Block legacy sign-in" in the inventory snapshot of' in text and ": disabled;" in text
+    assert "Old test policy" not in text
+    stored = store.execute(
+        "SELECT description FROM alerts WHERE analytic_id = 'sigma:tw-entra-ca-policy-deleted'"
+    ).fetchall()
+    assert any("Require MFA for staff" in row[0] for row in stored)
+    # Detecting again does not add the note twice.
+    _report, again = run_detections(store, packaged_rules_dir())
+    for alert in again:
+        assert alert.description.count("in the inventory snapshot of") == len(
+            set(re.findall(r'"[^"]+" in the inventory snapshot', alert.description))
+        )
+    store.close()
+
+
+def test_a_user_named_like_a_policy_gets_no_policy_note(tmp_path: Path) -> None:
+    store = _snapshot_case(tmp_path)
+    audits = tmp_path / "export" / "entra-audit"
+    audits.mkdir()
+    row = {
+        "activityDateTime": "2026-12-06T19:05:00Z",
+        "activityDisplayName": "Add member to role",
+        "result": "success",
+        "initiatedBy": {"user": {"userPrincipalName": "ops@example.com"}},
+        "targetResources": [
+            {"type": "User", "userPrincipalName": "Block legacy sign-in"},
+            {"type": "Role", "displayName": "Global Administrator"},
+        ],
+    }
+    (audits / "directoryAudits.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    ingest_paths(store, [audits])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    assert alerts
+    assert all("Conditional Access policy" not in alert.description for alert in alerts)
+    store.close()
+
+
+def test_alerts_on_a_resource_say_what_the_snapshot_shows(tmp_path: Path) -> None:
+    store = _snapshot_case(tmp_path)
+    logs = tmp_path / "export" / "azure-activity"
+    logs.mkdir()
+
+    def activity(when: str, operation: str, resource_id: str) -> dict[str, object]:
+        return {
+            "TimeGenerated": when,
+            "OperationName": operation,
+            "ActivityStatusValue": "Success",
+            "Caller": "ops@example.com",
+            "CallerIpAddress": "203.0.113.7",
+            "ResourceId": resource_id,
+        }
+
+    rows = [
+        activity("2026-12-06T18:55:00Z", "Microsoft.Compute/virtualMachines/runCommand/action", VM_ID.upper()),
+        # A role assignment's id sits under the resource it grants access to.
+        activity(
+            "2026-12-06T18:58:00Z",
+            "Microsoft.Authorization/roleAssignments/write",
+            f"{SUB}/resourceGroups/RG-App/providers/Microsoft.Web/sites/site-plain"
+            "/providers/Microsoft.Authorization/roleAssignments/11111111-2222-3333-4444-555555555555",
+        ),
+        # A resource group alone is not named, and an unknown resource gets no note.
+        activity(
+            "2026-12-06T19:01:00Z",
+            "Microsoft.Compute/virtualMachines/runCommand/action",
+            f"{SUB}/resourceGroups/rg-ops/providers/Microsoft.Compute/virtualMachines/vm-unknown",
+        ),
+    ]
+    (logs / "AzureActivity.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    ingest_paths(store, [logs])
+    _report, alerts = run_detections(store, packaged_rules_dir())
+    run_command = [alert for alert in alerts if alert.analytic_id == "sigma:tw-azure-run-command"]
+    assigned = [alert for alert in alerts if alert.analytic_id == "sigma:tw-azure-role-assignment"]
+    assert run_command and assigned
+    text = " ".join(alert.description for alert in run_command)
+    assert (
+        'Azure resource "vm-ops1" (microsoft.compute/virtualmachines) in resource group rg-ops in the inventory '
+        "snapshot of"
+    ) in text
+    assert "managed identity (SystemAssigned) that is privileged in the snapshot." in text
+    assert "vm-unknown" not in text
+    assert "rg-ops in the inventory" in text and "rg-ops: " not in text
+    assigned_text = " ".join(alert.description for alert in assigned)
+    assert 'Azure resource "site-plain" (microsoft.web/sites) in resource group rg-app' in assigned_text
+    assert assigned_text.rstrip().endswith("no managed identity.")
+    store.close()
+
+
+def test_snapshot_notes_are_capped(tmp_path: Path) -> None:
+    from tracewright.detect.inventory_context import annotate_targets
+    from tracewright.detect.run import StoredAlert
+
+    store = _snapshot_case(tmp_path)
+    store.execute(
+        """
+        INSERT INTO events (event_id, content_hash, event_action, target_resource, extra)
+        VALUES ('ev-1', 'h-1', 'Update conditional access policy', ?, '{"TargetResources": "Policy x ' || ? || '"}')
+        """,
+        [VM_ID, POLICY_ID],
+    )
+    for number in range(4):
+        store.execute(
+            "INSERT INTO inventory_resources (object_id, name, resource_type) VALUES (?, ?, 'Microsoft.Web/sites')",
+            [f"{SUB.lower()}/resourcegroups/rg/providers/microsoft.web/sites/extra{number}", f"extra{number}"],
+        )
+        store.execute(
+            "INSERT INTO events (event_id, content_hash, event_action, target_resource) VALUES (?, ?, 'write', ?)",
+            [f"ev-r{number}", f"h-r{number}", f"{SUB}/resourceGroups/rg/providers/Microsoft.Web/sites/extra{number}"],
+        )
+    alert = StoredAlert(
+        alert_id="a",
+        analytic_id="x",
+        title="t",
+        severity="low",
+        event_time=None,
+        end_time=None,
+        description="Base.",
+        tactics=[],
+        techniques=[],
+        entities=[],
+        evidence_count=5,
+        evidence_ids=["ev-1", "ev-r0", "ev-r1", "ev-r2", "ev-r3", "missing"],
+        source="sigma",
+    )
+    silent = StoredAlert(**{**alert.__dict__, "alert_id": "b", "evidence_ids": [], "description": "Quiet."})
+    annotate_targets(store, [alert, silent])
+    assert alert.description.startswith("Base. ")
+    assert alert.description.count("Azure resource ") == 2
+    assert "3 more Azure resources from the snapshot match this alert." in alert.description
+    assert alert.description.count("Conditional Access policy ") == 1
+    assert silent.description == "Quiet."
     store.close()

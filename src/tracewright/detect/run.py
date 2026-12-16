@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from tracewright.correlate import build_chains, chain_rows
+from tracewright.detect.inventory_context import annotate_targets
 from tracewright.detect.native import (
     admin_policy_sql,
     agent_blocked_sql,
@@ -167,6 +168,7 @@ def run_detections(
     store.meta_set("tuning_report", json.dumps(report.tuning) if report.tuning else "")
     alerts = collapse_recurring(alerts)
     annotate_alerts(store, alerts)
+    annotate_targets(store, alerts)
     _insert_alerts(store, alerts)
     chains = build_chains(alerts, link_key=_link_key(resolver))
     rows = chain_rows(chains)
@@ -528,6 +530,14 @@ def _remote_sign_ins(store: CaseStore, found: list[StoredAlert]) -> list[StoredA
     return alerts
 
 
+def _matched_ids(event_ids: object) -> list[str]:
+    """The first events a Sigma rule matched in a group, earliest first. Evidence lines and
+    inventory notes read these, so a group of several matches shows more than its first."""
+    if not isinstance(event_ids, list):
+        return []
+    return [str(item) for item in event_ids if item]
+
+
 def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
     if rule.timeframe is not None:
         return _sigma_count_hits(store, rule)
@@ -580,7 +590,7 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
             count(*) AS n,
             any_value(target_user_name) AS target_user,
             any_value(target_resource) AS target_resource,
-            arg_min(event_id, (event_time, src_file, src_line, event_id)) AS event_id
+            arg_min(event_id, (event_time, src_file, src_line, event_id), 8) AS event_ids
         FROM sess
         GROUP BY user_name, source_ip, host_name, grp
         ORDER BY t0
@@ -592,7 +602,7 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
         # A bad rule should not abort the rest of the run.
         raise RuleFailureError(rule.title, type(exc).__name__) from exc
     found: list[StoredAlert] = []
-    for user_name, source_ip, host, t0, t1, count, target_user, target_resource, event_id in rows:
+    for user_name, source_ip, host, t0, t1, count, target_user, target_resource, event_ids in rows:
         start = _as_dt(t0)
         entity_key = "|".join(
             [
@@ -623,7 +633,7 @@ def _sigma_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]:
                     target_user,
                 ),
                 evidence_count=int(count),
-                evidence_ids=[event_id] if event_id else [],
+                evidence_ids=_matched_ids(event_ids),
                 source="sigma",
                 entity_key=str(entity_key),
             )
@@ -645,7 +655,7 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
             count(*) AS n,
             any_value(target_user_name) AS target_user,
             any_value(target_resource) AS target_resource,
-            arg_min(event_id, (event_time, src_file, src_line, event_id)) AS event_id
+            arg_min(event_id, (event_time, src_file, src_line, event_id), 8) AS event_ids
         FROM events_deduped
         WHERE {rule.where_sql}
           AND event_time IS NOT NULL
@@ -659,7 +669,7 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
     except Exception as exc:
         raise RuleFailureError(rule.title, type(exc).__name__) from exc
     found: list[StoredAlert] = []
-    for user_name, source_ip, host, t0, t1, count, target_user, target_resource, event_id in rows:
+    for user_name, source_ip, host, t0, t1, count, target_user, target_resource, event_ids in rows:
         start = _as_dt(t0)
         entity_key = "|".join(
             [
@@ -689,7 +699,7 @@ def _sigma_count_hits(store: CaseStore, rule: CompiledRule) -> list[StoredAlert]
                     target_user,
                 ),
                 evidence_count=int(count),
-                evidence_ids=[event_id] if event_id else [],
+                evidence_ids=_matched_ids(event_ids),
                 source="sigma",
                 entity_key=entity_key,
             )

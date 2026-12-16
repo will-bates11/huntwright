@@ -255,8 +255,9 @@ def test_separate_arguments_are_masked_as_one_command() -> None:
 
 
 def test_evidence_for_records_of_one_event_is_the_first_line(tmp_path: Path) -> None:
-    # Records of one audit event share a time to the millisecond; the alert's evidence is
-    # the earliest line, whichever order the store returns them in.
+    # Records of one audit event share a time to the millisecond; the alert's evidence
+    # starts at the earliest line and follows file order, whichever order the store
+    # returns them in.
     lines = [
         f'type=PATH msg=audit(1796670000.222:900): item={index} name="/etc/ld.so.preload" nametype=CREATE'
         for index in range(6)
@@ -276,9 +277,9 @@ def test_evidence_for_records_of_one_event_is_the_first_line(tmp_path: Path) -> 
     )
     alerts = _sigma_hits(store, rule)
     assert len(alerts) == 1
-    first = store.execute("SELECT event_id FROM events WHERE src_line = 1").fetchone()
-    assert first is not None
-    assert alerts[0].evidence_ids == [first[0]]
+    in_order = [row[0] for row in store.execute("SELECT event_id FROM events ORDER BY src_line").fetchall()]
+    assert len(in_order) == 6
+    assert alerts[0].evidence_ids == in_order
 
 
 def _ingest(tmp_path: Path, lines: list[str]) -> CaseStore:
