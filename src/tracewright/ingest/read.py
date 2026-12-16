@@ -330,6 +330,22 @@ def _iter_lines(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object
             yield from _parse_line(line_no, bytes(buf))
 
 
+def _line_records(obj: dict[str, object]) -> list[object] | None:
+    """The record list of a line that is a whole CloudTrail log file or Azure export.
+
+    CloudTrail log files hold their records under Records, and Azure diagnostic exports
+    under records; joining such files puts one per line. Only an object whose single key
+    is that list is unwrapped, so an event that carries a records field of its own is
+    still read as one event.
+    """
+    if len(obj) != 1:
+        return None
+    key, value = next(iter(obj.items()))
+    if key.lower() != "records" or not isinstance(value, list):
+        return None
+    return value
+
+
 def _parse_line(line_no: int, raw: bytes) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
     stripped = raw.strip()
     if not stripped or stripped.startswith(b"#"):
@@ -342,8 +358,11 @@ def _parse_line(line_no: int, raw: bytes) -> Iterator[tuple[int, dict[str, objec
         yield ReadError(line_no, "json")
         return
     if isinstance(obj, dict):
-        yield line_no, obj
-        return
+        records = _line_records(obj)
+        if records is None:
+            yield line_no, obj
+            return
+        obj = records
     if isinstance(obj, list):
         for _index, item in enumerate(obj, start=1):
             if isinstance(item, dict):
@@ -384,18 +403,13 @@ def _iter_tsv(path: Path) -> Iterator[tuple[int, dict[str, object]] | ReadError]
 
 def _iter_document(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
     scanner = _DocumentScanner()
-    trailing = False
     for chunk in chunks:
-        used = scanner.feed(chunk)
-        if scanner.done and scanner.mode == "done":
-            # Anything after the document (often more objects, one per line) would be
-            # dropped without a word. Report it so the loss shows in the ingest summary.
-            if scanner.closed_top_level:
-                trailing = bool(chunk[used:].strip()) or any(rest.strip() for rest in chunks)
+        scanner.feed(chunk)
+        yield from scanner.out
+        scanner.out.clear()
+        if scanner.done:
             break
     yield from scanner.finish()
-    if trailing:
-        yield ReadError(scanner.index + 1, "trailing_data")
 
 
 # Only these keys hold a list of records (CloudTrail and Azure exports use Records or
@@ -411,22 +425,24 @@ class _DocumentScanner:
 
     The scanner only understands enough structure to slice values. Each slice is parsed
     as JSON. A bad slice becomes a ReadError and scanning continues when the braces
-    still balance.
+    still balance. Several top-level values one after another, such as CloudTrail log
+    files joined into one file, are each read in turn; anything else after a value is
+    reported as trailing data.
     """
 
     def __init__(self) -> None:
         self.depth = 0
         self.in_str = False
         self.esc = False
-        self.mode = "seek"  # seek, wrapper, array, capture, done
+        self.mode = "seek"  # seek, wrapper, array, capture, tail, done
         self.array_depth = 0
         self.buf = bytearray()
         self.index = 0
         self.out: list[tuple[int, dict[str, object]] | ReadError] = []
         self.done = False
-        # True once the outermost value has ended. Only then is later content unread.
-        # A wrapper object stops at the end of its records array, before its own close.
-        self.closed_top_level = False
+        # Top-level values read so far, and the record count when the current one began.
+        self.values = 0
+        self.value_index = 0
 
     def feed(self, chunk: bytes) -> int:
         """Scan a chunk and return how many of its bytes were consumed."""
@@ -441,8 +457,8 @@ class _DocumentScanner:
             self.out.append(ReadError(self.index + 1, "truncated"))
         elif self.mode == "wrapper" and self.depth == 0 and self.buf:
             self._emit()
-        elif self.mode in {"wrapper", "array"} and self.depth != 0 and not self.out:
-            self.out.append(ReadError(1, "truncated"))
+        elif self.mode in {"wrapper", "array"} and self.depth != 0 and self.index == self.value_index:
+            self.out.append(ReadError(self.index + 1, "truncated"))
         self.done = True
         self.mode = "done"
         return self.out
@@ -500,6 +516,7 @@ class _DocumentScanner:
         if self.mode == "seek":
             if byte in (0x20, 9, 10, 13):
                 return
+            self.value_index = self.index
             if byte == 0x5B:
                 self.mode = "array"
                 self.depth = 1
@@ -510,7 +527,7 @@ class _DocumentScanner:
                 self.depth = 1
                 self.buf = bytearray(b"{")
                 return
-            self.out.append(ReadError(1, "not_json"))
+            self.out.append(ReadError(self.index + 1, "trailing_data" if self.values else "not_json"))
             self.done = True
             self.mode = "done"
             return
@@ -520,9 +537,7 @@ class _DocumentScanner:
             return
         if self.mode == "array":
             if byte == 0x5D and self.depth == self.array_depth:
-                self.mode = "done"
-                self.done = True
-                self.closed_top_level = self.array_depth == 1
+                self._array_closed()
                 return
             if byte == 0x2C:
                 return
@@ -539,9 +554,7 @@ class _DocumentScanner:
                 self.mode = "array"
                 return
             if byte == 0x5D and self.depth == self.array_depth:
-                self.mode = "done"
-                self.done = True
-                self.closed_top_level = self.array_depth == 1
+                self._array_closed()
             return
         if self.mode == "wrapper":
             if not self._append(byte):
@@ -557,12 +570,32 @@ class _DocumentScanner:
                 self.depth -= 1
                 if self.depth == 0:
                     self._emit()
-                    self.mode = "done"
-                    self.done = True
-                    self.closed_top_level = True
+                    self._value_closed()
+            return
+        if self.mode == "tail":
+            # The rest of a wrapper object after its records array.
+            if byte in (0x7B, 0x5B):
+                self.depth += 1
+            elif byte in (0x7D, 0x5D):
+                self.depth -= 1
+                if self.depth == 0:
+                    self._value_closed()
             return
         if self.mode == "capture":
             self._capture(byte)
+
+    def _array_closed(self) -> None:
+        if self.array_depth == 1:
+            self._value_closed()
+        else:
+            self.mode = "tail"
+            self.depth = self.array_depth - 1
+
+    def _value_closed(self) -> None:
+        self.values += 1
+        self.mode = "seek"
+        self.depth = 0
+        self.array_depth = 0
 
     def _capture(self, byte: int) -> None:
         if not self._append(byte):

@@ -171,3 +171,18 @@ def test_records_that_share_a_line_are_all_stored(tmp_path: Path, workers: int) 
         assert store.execute("SELECT count(*) FROM events").fetchone() == (len(first) + 2,)
     finally:
         store.close()
+
+
+def test_joined_cloudtrail_files_are_stored(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    lines = [{"Records": [_bucket_read("bucket-a"), _bucket_read("bucket-b")]}, {"Records": [_bucket_read("bucket-c")]}]
+    (logs / "trail.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    store = CaseStore(tmp_path / "case.duckdb")
+    try:
+        report = ingest_paths(store, [logs], workers=0)
+        rows = store.execute("SELECT event_provider, src_line, target_resource FROM events ORDER BY target_resource")
+        assert rows.fetchall() == [("aws", 1, "bucket-a"), ("aws", 1, "bucket-b"), ("aws", 2, "bucket-c")]
+        assert report.stored == 3
+    finally:
+        store.close()

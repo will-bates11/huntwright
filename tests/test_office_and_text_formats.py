@@ -186,12 +186,22 @@ def test_line_delimited_json_after_blank_lines(tmp_path: Path) -> None:
     assert errors == []
 
 
-def test_content_after_a_json_array_is_reported(tmp_path: Path) -> None:
+def test_json_values_after_a_json_array_are_read(tmp_path: Path) -> None:
+    # This used to read only the array and report the object after it as trailing data.
+    # Values one after another are now each read, so joined exports lose nothing.
     path = tmp_path / "events.json"
     path.write_text('[{"a": 1}]\n{"a": 2}\n', encoding="utf-8")
     records, errors = _read(path)
-    assert [item["a"] for item in records] == [1]
-    assert [error.error for error in errors] == ["trailing_data"]
+    assert [item["a"] for item in records] == [1, 2]
+    assert errors == []
+
+
+def test_content_after_a_json_value_that_is_not_json_is_reported(tmp_path: Path) -> None:
+    path = tmp_path / "events.json"
+    path.write_text('[{"a": 1}]\n{"Records": [{"a": 2}]}\nnot json\n{"a": 3}\n', encoding="utf-8")
+    records, errors = _read(path)
+    assert [item["a"] for item in records] == [1, 2]
+    assert [(error.line_no, error.error) for error in errors] == [(3, "trailing_data")]
 
 
 def test_splunk_text_ticket_fields(tmp_path: Path) -> None:
