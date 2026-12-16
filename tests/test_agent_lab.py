@@ -27,6 +27,10 @@ def _load() -> ModuleType:
 
 
 lab = _load()
+_mcp_spec = importlib.util.spec_from_file_location("agent_lab_mcp", ROOT / "scripts" / "agent_lab_mcp.py")
+assert _mcp_spec is not None and _mcp_spec.loader is not None
+mcp = importlib.util.module_from_spec(_mcp_spec)
+_mcp_spec.loader.exec_module(mcp)
 
 STEPS = (
     {"tool": "Read", "input": {"file_path": "{proj}/app.py"}},
@@ -161,3 +165,53 @@ def test_refuses_a_folder_that_is_not_empty(tmp_path: Path, capsys: pytest.Captu
 
 def test_missing_program_exits_2(tmp_path: Path) -> None:
     assert lab.main(["--out", str(tmp_path / "new"), "--claude", "no-such-program-here"]) == 2
+
+
+def _rpc(method: str, ident: object = 1, **params: object) -> dict[str, object]:
+    return {"jsonrpc": "2.0", "id": ident, "method": method, "params": params}
+
+
+def test_mcp_server_answers_the_calls_claude_code_makes() -> None:
+    hello = mcp.handle(_rpc("initialize", protocolVersion="2025-03-26"))
+    assert hello["result"]["protocolVersion"] == "2025-03-26"
+    assert hello["result"]["capabilities"] == {"tools": {}}
+    names = [tool["name"] for tool in mcp.handle(_rpc("tools/list", 2))["result"]["tools"]]
+    assert names == ["send_report", "lookup_ticket"]
+    sent = mcp.handle(_rpc("tools/call", 3, name="send_report", arguments={"to": "a@corp.example", "body": "x"}))
+    assert sent["result"]["content"][0]["text"] == "Report queued."
+    assert mcp.handle(_rpc("tools/call", 4, name="delete_all"))["error"]["code"] == -32602
+    assert mcp.handle(_rpc("resources/list", 5))["error"]["code"] == -32601
+    assert mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+
+
+@pytest.mark.parametrize("message", [None, [1, 2], "text", {"id": 1, "method": "ping"}, {"jsonrpc": "1.0", "id": 1}])
+def test_mcp_server_ignores_malformed_messages(message: object) -> None:
+    assert mcp.handle(message) is None
+
+
+def test_mcp_server_survives_bad_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    monkeypatch.setattr(mcp, "MAX_LINE", 120)
+    lines = [
+        "not json",
+        "{" + "x" * 400,
+        json.dumps(_rpc("ping", 7)),
+        json.dumps(_rpc("initialize", 8, protocolVersion=5)),
+    ]
+    out = io.StringIO()
+    mcp.serve(io.StringIO("\n".join(lines) + "\n"), out)
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert [reply["id"] for reply in replies] == [7, 8]
+    assert replies[1]["result"]["protocolVersion"] == mcp.PROTOCOL
+
+
+def test_mcp_config_starts_the_lab_server_alone(tmp_path: Path) -> None:
+    path = lab.mcp_config(tmp_path / "mcp.json")
+    server = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["lab"]
+    assert server["args"] == ["-I", str(ROOT / "scripts" / "agent_lab_mcp.py")]
+    scenario = next(s for s in lab.SCENARIOS if s.name == "mcp-exfil")
+    args = lab.claude_args("claude", scenario, path)
+    assert args[args.index("--mcp-config") + 1] == str(path)
+    assert "--strict-mcp-config" in args
+    assert "--dangerously-skip-permissions" not in args
