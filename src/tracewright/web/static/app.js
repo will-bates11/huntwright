@@ -11,6 +11,10 @@ const huntTable = document.querySelector("#hunt-table");
 
 async function getJson(url) {
   const response = await fetch(url);
+  if (response.status === 401) {
+    window.location.assign("/login");
+    throw new Error("signed out");
+  }
   if (!response.ok) {
     throw new Error("request failed");
   }
@@ -239,6 +243,7 @@ async function loadAlerts() {
 async function init() {
   const summary = await getJson("/api/summary");
   renderStats(summary);
+  document.querySelector("#sign-out").hidden = !summary.sign_in;
   if (summary.selected) {
     renderTimeline(summary.selected);
     renderGraph(summary.graph || { nodes: [], edges: [] });
@@ -270,6 +275,11 @@ document.querySelector("#alerts-next").addEventListener("click", () => {
     alertState.offset += alertState.limit;
     loadAlerts();
   }
+});
+
+document.querySelector("#sign-out").addEventListener("click", async () => {
+  await fetch("/logout", { method: "POST", headers: { "X-Tracewright-Client": "local" } });
+  window.location.assign("/login");
 });
 
 document.querySelector("#hunt-form").addEventListener("submit", async (event) => {

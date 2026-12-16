@@ -1,13 +1,17 @@
-"""Local HTTP UI. Binds to loopback unless the operator explicitly allows a remote bind."""
+"""Local HTTP UI. Binds to loopback unless the operator explicitly allows a remote bind.
+
+A remote bind always needs sign-in with an access token, and can serve TLS.
+"""
 
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import ParseResult, parse_qs, unquote, urlparse
+from urllib.parse import ParseResult, parse_qs, unquote, urlparse, urlsplit
 
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.ingest.inventory import privileged_names
@@ -20,6 +24,7 @@ from tracewright.report import (
     load_ingest,
 )
 from tracewright.store import CaseStore
+from tracewright.web.access import Access, AccessError, bearer_from, new_token, read_token, session_from
 
 _CHAIN_PAGE = 50
 _ALERT_PAGE = 50
@@ -34,23 +39,88 @@ _FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+_LOGIN_BODY = 4096
+
+_LOGIN_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tracewright sign-in</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <section class="panel signin">
+    <p class="eyebrow">Tracewright</p>
+    <h1>Sign in</h1>
+    <p class="error">{message}</p>
+    <form method="post" action="/login">
+      <label for="token">Access token</label>
+      <input id="token" name="token" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+    </form>
+  </section>
+</body>
+</html>
+"""
 
 
 class RemoteBindError(ValueError):
     pass
 
 
-def serve(store: CaseStore, case: str, host: str, port: int, *, allow_remote: bool = False) -> None:
-    if host not in _LOOPBACK and not allow_remote:
+def tls_context(cert: Path, key: Path) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        context.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    except (OSError, ssl.SSLError) as exc:
+        raise RemoteBindError(f"cannot load the TLS certificate and key: {exc.__class__.__name__}") from None
+    return context
+
+
+def serve(
+    store: CaseStore,
+    case: str,
+    host: str,
+    port: int,
+    *,
+    allow_remote: bool = False,
+    token_file: Path | None = None,
+    tls_cert: Path | None = None,
+    tls_key: Path | None = None,
+) -> None:
+    remote = host not in _LOOPBACK
+    if remote and not allow_remote:
         raise RemoteBindError("refusing to bind outside loopback without --allow-remote")
-    if allow_remote and host not in _LOOPBACK:
-        print(
-            "warning: --allow-remote exposes this case on the network with no authentication",
-            flush=True,
-        )
-    handler = _handler_factory(store, case)
+    if (tls_cert is None) != (tls_key is None):
+        raise RemoteBindError("--tls-cert and --tls-key go together")
+    tls = tls_context(tls_cert, tls_key) if tls_cert is not None and tls_key is not None else None
+    access = None
+    token_printed = None
+    if remote:
+        try:
+            token = read_token(token_file) if token_file is not None else new_token()
+        except AccessError as exc:
+            raise RemoteBindError(str(exc)) from None
+        access = Access(token, secure_cookie=tls is not None)
+        if token_file is None:
+            token_printed = token
+        if tls is None:
+            print(
+                "warning: the UI is served without TLS, so the access token and session cookie cross the "
+                "network in the clear; use --tls-cert and --tls-key or a TLS proxy",
+                flush=True,
+            )
+    handler = _handler_factory(store, case, access=access, tls=tls is not None)
     server = ThreadingHTTPServer((host, port), handler)
-    print(f"tracewright UI at http://{host}:{server.server_address[1]}/", flush=True)
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    scheme = "https" if tls is not None else "http"
+    print(f"tracewright UI at {scheme}://{host}:{server.server_address[1]}/", flush=True)
+    if token_printed is not None:
+        # Shown once on the operator's own terminal; it is not written anywhere else.
+        print(f"access token: {token_printed}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -59,7 +129,9 @@ def serve(store: CaseStore, case: str, host: str, port: int, *, allow_remote: bo
         server.server_close()
 
 
-def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler]:
+def _handler_factory(
+    store: CaseStore, case: str, *, access: Access | None = None, tls: bool = False
+) -> type[BaseHTTPRequestHandler]:
     # Requests run on their own threads but share one DuckDB connection, which is not
     # safe to use from two threads at once.
     store_lock = threading.Lock()
@@ -73,6 +145,16 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if access is not None:
+                if parsed.path == "/login":
+                    self._login_page(200, "")
+                    return
+                if parsed.path != "/style.css" and not self._signed_in():
+                    if parsed.path.startswith("/api/"):
+                        self._error(401, "sign in first")
+                    else:
+                        self._bytes(303, b"", "text/plain; charset=utf-8", {"Location": "/login"})
+                    return
             if parsed.path in _FILES:
                 self._static(parsed.path)
                 return
@@ -81,7 +163,7 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
 
         def _get_api(self, parsed: ParseResult, query: dict[str, list[str]]) -> None:
             if parsed.path == "/api/summary":
-                self._json({"case": case, **_summary(store)})
+                self._json({"case": case, "sign_in": access is not None, **_summary(store)})
                 return
             if parsed.path == "/api/chains":
                 limit, offset = _page_args(query, _CHAIN_PAGE)
@@ -125,12 +207,29 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
             if length > 100_000:
                 self._error(400, "query is too large")
                 return
+            if self.path == "/login" and access is not None and length > _LOGIN_BODY:
+                self._error(400, "sign-in form is too large")
+                return
             raw = self.rfile.read(length) if length else b""
-            if self.path != "/api/hunt":
+            if self.path == "/login" and access is not None:
+                self._login(access, raw)
+                return
+            if access is not None and not self._signed_in():
+                self._error(401, "sign in first")
+                return
+            if self.path not in ("/api/hunt", "/logout"):
                 self._error(404, "not found")
                 return
+            # A cross-site form cannot set this header, so it also stops request forgery.
             if self.headers.get("X-Tracewright-Client") != "local":
                 self._error(403, "missing local client header")
+                return
+            if self.path == "/logout":
+                if access is not None:
+                    access.end(session_from(self.headers.get("Cookie")))
+                    self._bytes(200, b"{}", "application/json; charset=utf-8", {"Set-Cookie": access.cleared_cookie()})
+                else:
+                    self._json({})
                 return
             try:
                 payload = json.loads(raw or b"{}")
@@ -150,6 +249,48 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
                 return
             self._json(result)
 
+        def _signed_in(self) -> bool:
+            if access is None:
+                return True
+            if access.valid(session_from(self.headers.get("Cookie"))):
+                return True
+            token = bearer_from(self.headers.get("Authorization"))
+            if token is None or access.throttled():
+                return False
+            if access.token_matches(token):
+                return True
+            access.failed()
+            return False
+
+        def _login(self, access: Access, raw: bytes) -> None:
+            origin = self.headers.get("Origin")
+            if origin is not None and origin != "null":
+                # A browser names the page a form came from; only this server's own page may sign in.
+                parts = urlsplit(origin)
+                expected = "https" if tls else "http"
+                if parts.scheme != expected or parts.netloc != (self.headers.get("Host") or ""):
+                    self._error(403, "sign-in from another site")
+                    return
+            if access.throttled():
+                self._login_page(429, "Too many failed sign-ins. Wait a minute and try again.")
+                return
+            try:
+                form = parse_qs(raw.decode("utf-8", "replace"), max_num_fields=4)
+            except ValueError:
+                form = {}
+            token = (form.get("token") or [""])[0]
+            if not token or not access.token_matches(token):
+                access.failed()
+                self._login_page(401, "That token is not right.")
+                return
+            session = access.start()
+            self._bytes(303, b"", "text/plain; charset=utf-8", {"Location": "/", "Set-Cookie": access.cookie(session)})
+
+        def _login_page(self, status: int, message: str) -> None:
+            # message is one of the fixed strings above, never request data.
+            body = _LOGIN_PAGE.replace("{message}", message).encode()
+            self._bytes(status, body, "text/html; charset=utf-8")
+
         def _static(self, route: str) -> None:
             name, content_type = _FILES[route]
             body = (_STATIC / name).read_bytes()
@@ -163,8 +304,10 @@ def _handler_factory(store: CaseStore, case: str) -> type[BaseHTTPRequestHandler
             body = json.dumps({"error": message}).encode()
             self._bytes(status, body, "application/json; charset=utf-8")
 
-        def _bytes(self, status: int, body: bytes, content_type: str) -> None:
+        def _bytes(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
             self.send_response(status)
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")

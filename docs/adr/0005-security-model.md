@@ -11,7 +11,7 @@ Exports contain passwords, tokens, cookies, and session material. An investigati
 
 - Replace secret-shaped substrings before insert. The marker records the type and the original span. A 16 character SHA-256 prefix is stored in `token_hash` when a secret was removed.
 - Redact again when writing reports, hunt results, and API responses.
-- Bind the UI to loopback unless the operator passes `--allow-remote`. There is no login.
+- Bind the UI to loopback unless the operator passes `--allow-remote`. On loopback there is no login. A remote bind needs sign-in with an access token (see Amendment).
 - Hunt is a single read-only statement and cannot call file readers.
 - Ingest refuses memory dumps, disk images, triage collections, and packet captures by directory name.
 - Do not retain a reversible copy of the secret in the case file.
@@ -29,3 +29,7 @@ An analyst cannot recover a token from Tracewright after ingest. Correlation of 
 ## Confirmation
 
 The owner confirmed option 1 on 2026-12-09. Secrets are redacted before storage. The case file does not keep a reversible copy, and there is no opt-in retention mode. Options 2 and 3 were not selected. The default is covered by the redaction test that plants a password and a JWT and asserts they are absent from the stored case.
+
+## Amendment, 2026-12-16: sign-in for a remote bind
+
+The owner asked for sign-in on a remote bind. `serve --allow-remote` with a host outside loopback now requires an access token of at least 32 characters, read from `--token-file` or made with `secrets.token_urlsafe(32)` and printed once on the operator's terminal. Signing in at `/login` starts a random session kept in the server's memory for 12 hours and sent as an HttpOnly, SameSite=Strict cookie (Secure under TLS). Scripts may send the token as a bearer header. The token is compared as a SHA-256 digest with a constant-time comparison. Ten wrong tokens in a minute pause sign-in, which also means a flood of wrong tokens can lock operators out while it lasts. A sign-in form posted from another origin is refused, and writes still need the `X-Tracewright-Client` header. `--tls-cert` and `--tls-key` serve TLS 1.2 or later with the standard library; without them the server warns that the token crosses the network in the clear. There is one shared token and no per-user accounts, so the case file does not record who did what.

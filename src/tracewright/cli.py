@@ -104,7 +104,18 @@ def main(argv: list[str] | None = None) -> int:
     serve_parser.add_argument("--case", required=True)
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8765)
-    serve_parser.add_argument("--allow-remote", action="store_true")
+    serve_parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a bind outside loopback; the UI then asks for an access token",
+    )
+    serve_parser.add_argument(
+        "--token-file",
+        type=Path,
+        help="read the access token for a remote bind from this file (otherwise one is made and printed)",
+    )
+    serve_parser.add_argument("--tls-cert", type=Path, help="PEM certificate to serve the UI over TLS")
+    serve_parser.add_argument("--tls-key", type=Path, help="PEM private key for --tls-cert")
 
     evaluate = sub.add_parser(
         "eval", parents=[pre], allow_abbrev=False, help="score alerts against a label file when one exists"
@@ -245,7 +256,16 @@ def _report(args: argparse.Namespace) -> int:
 def _serve(args: argparse.Namespace) -> int:
     with _open(args) as store:
         store.rebuild_deduped()
-        serve(store, args.case, args.host, args.port, allow_remote=args.allow_remote)
+        serve(
+            store,
+            args.case,
+            args.host,
+            args.port,
+            allow_remote=args.allow_remote,
+            token_file=args.token_file,
+            tls_cert=args.tls_cert,
+            tls_key=args.tls_key,
+        )
     return 0
 
 

@@ -148,3 +148,24 @@ canvas {
 .evidence { margin: 6px 0 0; padding-left: 18px; }
 .evidence li { margin: 4px 0; }
 .evidence code { white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+
+.header-side {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.signin {
+  max-width: 420px;
+  margin: 64px auto;
+}
+
+.signin input {
+  display: block;
+  width: 100%;
+  margin: 8px 0 16px;
+  padding: 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
