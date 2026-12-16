@@ -10,6 +10,7 @@ from typing import Any
 from tracewright.evidence import evidence_for_row, format_line
 from tracewright.redact import redact_text
 from tracewright.store import CaseStore
+from tracewright.triage import OPEN_STATUSES, STATUSES
 
 DEFAULT_CHAIN_LIMIT = 50
 DEFAULT_ALERT_LIMIT = 200
@@ -149,9 +150,22 @@ def chain_by_id(store: CaseStore, chain_id: str) -> dict[str, Any] | None:
 
 
 _ALERT_COLUMNS = """
-    alert_id, analytic_id, title, severity, event_time, end_time, description,
-    tactics, techniques, entities, evidence_count, source, evidence_ids
+    a.alert_id, a.analytic_id, a.title, a.severity, a.event_time, a.end_time, a.description,
+    a.tactics, a.techniques, a.entities, a.evidence_count, a.source, a.evidence_ids,
+    coalesce(t.status, 'new')
 """
+_ALERT_FROM = "alerts a LEFT JOIN alert_triage t ON t.alert_id = a.alert_id"
+
+
+def _status_filter(status: str | None) -> tuple[str, list[Any]]:
+    """A WHERE clause for a triage status, "open" for the statuses still being worked."""
+    if not status:
+        return "", []
+    if status == "open":
+        return f" WHERE coalesce(t.status, 'new') IN ({', '.join('?' for _ in OPEN_STATUSES)})", list(OPEN_STATUSES)
+    if status not in STATUSES:
+        raise ValueError(f"status must be open or one of: {', '.join(STATUSES)}")
+    return " WHERE coalesce(t.status, 'new') = ?", [status]
 
 
 def list_alerts(
@@ -160,15 +174,17 @@ def list_alerts(
     limit: int | None,
     offset: int = 0,
     evidence: bool = False,
+    status: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """A page of alerts. ``evidence`` adds the events behind each one; see evidence.py."""
-    total = _count(store, "alerts")
+    """A page of alerts, optionally of one triage status. ``evidence`` adds the events behind each one."""
+    where, params = _status_filter(status)
+    counted = store.execute(f"SELECT count(*) FROM {_ALERT_FROM}{where}", params).fetchone()
+    total = 0 if counted is None else int(counted[0])
     limit, offset = _clamp_page(limit, offset)
-    sql = f"SELECT {_ALERT_COLUMNS} FROM alerts ORDER BY event_time, severity, alert_id"
-    params: list[Any] = []
+    sql = f"SELECT {_ALERT_COLUMNS} FROM {_ALERT_FROM}{where} ORDER BY a.event_time, a.severity, a.alert_id"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
-        params = [limit, offset]
+        params = [*params, limit, offset]
     if evidence:
         store.rebuild_deduped()
     alerts = [_alert_item(store, row, evidence) for row in store.execute(sql, params).fetchall()]
@@ -183,7 +199,7 @@ def alert_by_id(store: CaseStore, alert_id: str, *, evidence: bool = True) -> di
         return None
     if evidence:
         store.rebuild_deduped()
-    row = store.execute(f"SELECT {_ALERT_COLUMNS} FROM alerts WHERE alert_id = ?", [alert_id]).fetchone()
+    row = store.execute(f"SELECT {_ALERT_COLUMNS} FROM {_ALERT_FROM} WHERE a.alert_id = ?", [alert_id]).fetchone()
     if row is None:
         return None
     redacted = _redact(_alert_item(store, row, evidence))
@@ -205,6 +221,7 @@ def _alert_item(store: CaseStore, row: tuple[Any, ...], evidence: bool) -> dict[
         "entities": _load(row[9]),
         "evidence_count": row[10],
         "source": row[11],
+        "status": row[13],
     }
     if evidence:
         item["evidence"] = evidence_for_row(

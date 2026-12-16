@@ -14,7 +14,13 @@
     </div>
     <div class="header-side">
       <p class="muted" id="span"></p>
-      <button type="button" id="sign-out" hidden>Sign out</button>
+      <div class="header-controls">
+        <label class="case-pick" id="case-pick-label" hidden>Case
+          <select id="case-pick"></select>
+        </label>
+        <button type="button" id="sign-out" hidden>Sign out</button>
+      </div>
+      <p class="error" id="case-error"></p>
     </div>
   </header>
   <section class="stats" id="stats"></section>
@@ -40,13 +46,24 @@
   <section class="panel">
     <h2>Alerts</h2>
     <div class="pager">
+      <label for="alert-status">Show</label>
+      <select id="alert-status">
+        <option value="">All alerts</option>
+        <option value="open">Open (new, investigating, escalated)</option>
+        <option value="new">New</option>
+        <option value="investigating">Investigating</option>
+        <option value="escalated">Escalated</option>
+        <option value="false_positive">False positive</option>
+        <option value="benign">Benign</option>
+        <option value="resolved">Resolved</option>
+      </select>
       <button type="button" id="alerts-prev">Previous</button>
       <span id="alerts-page" class="muted"></span>
       <button type="button" id="alerts-next">Next</button>
     </div>
     <table>
       <thead>
-        <tr><th>Time</th><th>Severity</th><th>Analytic</th><th>Title</th></tr>
+        <tr><th>Time</th><th>Severity</th><th>Analytic</th><th>Title</th><th>Status</th></tr>
       </thead>
       <tbody id="alerts"></tbody>
     </table>

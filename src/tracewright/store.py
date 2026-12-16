@@ -137,6 +137,26 @@ class CaseStore:
             )
             """
         )
+        # Operator triage. Kept apart from alerts, which detect clears and writes again.
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_triage (
+                alert_id VARCHAR PRIMARY KEY,
+                status VARCHAR,
+                updated_at TIMESTAMP
+            )
+            """
+        )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_notes (
+                note_id VARCHAR PRIMARY KEY,
+                alert_id VARCHAR,
+                created_at TIMESTAMP,
+                text VARCHAR
+            )
+            """
+        )
         # Snapshots are not events. They are replaced per source file on ingest.
         self.con.execute(
             """

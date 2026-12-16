@@ -33,6 +33,8 @@ Records are classified from file name and fields into a provider (`sentinel`, `d
 
 `events` is the system of record. Inserts go through the DuckDB appender into a fixed staging table, then a merge that names only schema columns. `events_deduped` collapses a second export of the same activity. Rows are grouped by the content hash plus the session or correlation id, when there is one. From each group, every row in the file that holds the most copies is kept, including repeated requests that share a one-second timestamp, and the other files add nothing. The hash includes the command line, message, process, and file fields, so different endpoint events in the same second stay separate. The source line is not part of the hash. Volume analytics read `events`. See [ADR 0001](adr/0001-storage-duckdb.md) and [ADR 0002](adr/0002-schema-ecs.md).
 
+Operator triage (`alert_triage`, `alert_notes`) lives in the case file beside the alerts but in its own tables, because detect clears and rewrites `alerts` on every run. Reports and the UI join the status in by alert id. A server started with `serve` can switch to another case in the same case folder; the case it was started with stays open, and a case opened by a switch is closed when the UI moves on or the server stops.
+
 The UI and the default report list a page of chains and alerts. `tracewright report --full` writes every chain and alert. Entity graph labels are stacked on separate rows so a chain with many entities does not draw them on top of each other.
 
 Directory snapshots (folders named `entra-state` or `azure-state`, optionally with a label between such as `entra-contoso-state`, and `mailboxes.json`) load into `inventory_principals`, `inventory_roles`, `inventory_applications`, `inventory_ca_policies` and `inventory_resources`. They are not inserted into `events`. Strings are redacted before those rows are stored. A role-assignment alert notes when one of its principals was already privileged in the snapshot, and the entity panel shows that flag.
@@ -47,7 +49,7 @@ Alerts that share a user, host, address, session, or token fingerprint, and whos
 
 ## Interfaces
 
-The CLI opens the case, runs one command, and exits. `serve` binds a small HTTP server. Static files are a fixed map. The hunt endpoint requires the header `X-Tracewright-Client: local` and reads the request body before it decides, so a keep-alive connection cannot desynchronize. See [ADR 0005](adr/0005-security-model.md).
+The CLI opens the case, runs one command, and exits. `serve` binds a small HTTP server. Static files are a fixed map. Every POST endpoint (hunt, triage status, notes, case switch and sign-out) requires the header `X-Tracewright-Client: local`, those that take data accept only a JSON object, and the server reads the request body before it decides, so a keep-alive connection cannot desynchronize. See [ADR 0005](adr/0005-security-model.md).
 
 ## Evaluate
 

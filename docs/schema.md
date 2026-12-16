@@ -184,4 +184,6 @@ Azure OpenAI and AI Services request logs (`RequestResponse`) name no caller whe
 
 `alerts` stores one row per analytic group: id, title, severity, time span, description, comma-separated tactics and techniques, a JSON entity list, an evidence count, and a JSON list of up to 8 ids of the events a rule matched. Volume and sequence analytics store an empty list.
 
+`alert_triage` stores one status per alert (`alert_id`, `status`, `updated_at`), and `alert_notes` the notes on an alert (`note_id`, `alert_id`, `created_at`, `text`, at most 2,000 characters and 200 notes an alert, redacted before storage). Detect does not clear them. Alert ids are a hash of the analytic, the entity and the start time, so a status follows the same alert across detect runs; rows whose alert a later run did not raise stay and are counted as stale. An alert with no `alert_triage` row is `new`.
+
 `chains` stores the correlated timeline as JSON. Scores prefer critical alerts and technique coverage. A chain title is "Web foothold to cloud privilege escalation" when analytic `TW-FOOTHOLD-001` is a member.

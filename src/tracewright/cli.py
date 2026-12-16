@@ -18,9 +18,10 @@ from tracewright.export import iter_ecs, iter_ocsf, write_ndjson
 from tracewright.files import PathRefusal, case_db_path
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.ingest.run import MAX_WORKERS_ALLOWED, ingest_paths
-from tracewright.report import build_navigator_layer, build_report, render_markdown
+from tracewright.report import alert_by_id, build_navigator_layer, build_report, render_markdown
 from tracewright.store import CaseStore
 from tracewright.timeutil import parse_time, parse_zone
+from tracewright.triage import STATUSES, add_note, clean_note, list_cases, notes_for, set_status
 from tracewright.tuning import load_tuning
 from tracewright.web.server import serve
 
@@ -129,6 +130,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     demo.add_argument("--case", default="demo")
 
+    sub.add_parser("cases", parents=[pre], allow_abbrev=False, help="list cases with their alert and open alert counts")
+
+    triage = sub.add_parser(
+        "triage", parents=[pre], allow_abbrev=False, help="set an alert's triage status or add a note, or show both"
+    )
+    triage.add_argument("--case", required=True)
+    triage.add_argument("--alert", required=True, help="alert id, as shown by report or the UI")
+    triage.add_argument("--status", choices=STATUSES)
+    triage.add_argument("--note", help="note text; secrets in it are redacted before it is stored")
+
     args = parser.parse_args(remaining)
     args.case_dir = pre_args.case_dir
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -147,6 +158,10 @@ def main(argv: list[str] | None = None) -> int:
             return _eval(args)
         if args.command == "demo":
             return _demo(args)
+        if args.command == "cases":
+            return _cases(args)
+        if args.command == "triage":
+            return _triage(args)
     except (HuntError, PathRefusal, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -265,7 +280,30 @@ def _serve(args: argparse.Namespace) -> int:
             token_file=args.token_file,
             tls_cert=args.tls_cert,
             tls_key=args.tls_key,
+            case_root=Path(args.case_dir),
         )
+    return 0
+
+
+def _cases(args: argparse.Namespace) -> int:
+    print(json.dumps({"cases": list_cases(Path(args.case_dir))}, indent=2))
+    return 0
+
+
+def _triage(args: argparse.Namespace) -> int:
+    if args.note is not None:
+        # Check the note before changing anything, so a bad note leaves the status as it was.
+        clean_note(args.note)
+    with _open(args) as store:
+        if args.status:
+            set_status(store, args.alert, args.status)
+        if args.note is not None:
+            add_note(store, args.alert, args.note)
+        alert = alert_by_id(store, args.alert, evidence=False)
+        if alert is None:
+            raise ValueError("no alert with that id in this case")
+        shown = {"alert_id": args.alert, "title": alert["title"], "status": alert["status"]}
+        print(json.dumps({**shown, "notes": notes_for(store, args.alert)}, indent=2))
     return 0
 
 

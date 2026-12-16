@@ -169,3 +169,44 @@ canvas {
   color: var(--text);
   border: 1px solid var(--line);
 }
+
+.header-controls {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.case-pick select,
+select.status,
+#alert-status {
+  background: #0f1724;
+  color: #e8eef6;
+  border: 1px solid #3d516b;
+  border-radius: 4px;
+  padding: 0.2rem 0.4rem;
+}
+
+.notes {
+  margin-top: 0.75rem;
+}
+
+.notes ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.25rem 0;
+}
+
+.note-text {
+  white-space: pre-wrap;
+}
+
+.note-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+.note-form textarea {
+  flex: 1;
+}

@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import ParseResult, parse_qs, unquote, urlparse, urlsplit
 
+import duckdb
+
+from tracewright.files import case_db_path
 from tracewright.hunt import HuntError, run_hunt
 from tracewright.ingest.inventory import privileged_names
 from tracewright.report import (
@@ -24,6 +27,7 @@ from tracewright.report import (
     load_ingest,
 )
 from tracewright.store import CaseStore
+from tracewright.triage import add_note, list_cases, notes_for, set_status, stale_count, status_counts
 from tracewright.web.access import Access, AccessError, bearer_from, new_token, read_token, session_from
 
 _CHAIN_PAGE = 50
@@ -39,6 +43,7 @@ _FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+_POSTS = {"/api/hunt", "/api/triage", "/api/notes", "/api/case", "/logout"}
 _LOGIN_BODY = 4096
 
 _LOGIN_PAGE = """<!DOCTYPE html>
@@ -89,6 +94,7 @@ def serve(
     token_file: Path | None = None,
     tls_cert: Path | None = None,
     tls_key: Path | None = None,
+    case_root: Path | None = None,
 ) -> None:
     remote = host not in _LOOPBACK
     if remote and not allow_remote:
@@ -112,7 +118,8 @@ def serve(
                 "network in the clear; use --tls-cert and --tls-key or a TLS proxy",
                 flush=True,
             )
-    handler = _handler_factory(store, case, access=access, tls=tls is not None)
+    current = Current(store, case, case_root)
+    handler = _handler_factory(store, case, access=access, tls=tls is not None, current=current)
     server = ThreadingHTTPServer((host, port), handler)
     if tls is not None:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
@@ -127,14 +134,63 @@ def serve(
         pass
     finally:
         server.server_close()
+        current.close()
+
+
+class Current:
+    """The case the UI shows. Switching opens another case in the same case folder.
+
+    The store the server started with belongs to its caller, who closes it; stores opened
+    by a switch are closed here.
+    """
+
+    def __init__(self, store: CaseStore, case: str, root: Path | None) -> None:
+        self.store = store
+        self.case = case
+        self.root = root
+        self._original = store
+        self._original_case = case
+
+    def switch(self, case: str) -> None:
+        if self.root is None:
+            raise ValueError("this server shows one case")
+        if case == self.case:
+            return
+        if case == self._original_case:
+            opened = self._original
+        else:
+            try:
+                path = case_db_path(case, self.root, create=False)
+            except ValueError:
+                # The underlying message names the server's case folder; a remote viewer gets less.
+                raise ValueError("no case with that name") from None
+            try:
+                opened = CaseStore(path)
+            except duckdb.Error:
+                raise ValueError("that case is in use by another program") from None
+            opened.rebuild_deduped()
+        if self.store is not self._original:
+            self.store.close()
+        self.store = opened
+        self.case = case
+
+    def close(self) -> None:
+        if self.store is not self._original:
+            self.store.close()
 
 
 def _handler_factory(
-    store: CaseStore, case: str, *, access: Access | None = None, tls: bool = False
+    store: CaseStore,
+    case: str,
+    *,
+    access: Access | None = None,
+    tls: bool = False,
+    current: Current | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     # Requests run on their own threads but share one DuckDB connection, which is not
-    # safe to use from two threads at once.
+    # safe to use from two threads at once. The lock also covers switching cases.
     store_lock = threading.Lock()
+    shown = current if current is not None else Current(store, case, None)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -162,8 +218,20 @@ def _handler_factory(
                 self._get_api(parsed, parse_qs(parsed.query))
 
         def _get_api(self, parsed: ParseResult, query: dict[str, list[str]]) -> None:
+            store = shown.store
             if parsed.path == "/api/summary":
-                self._json({"case": case, "sign_in": access is not None, **_summary(store)})
+                self._json(
+                    {
+                        "case": shown.case,
+                        "sign_in": access is not None,
+                        "can_switch": shown.root is not None,
+                        **_summary(store),
+                    }
+                )
+                return
+            if parsed.path == "/api/cases":
+                cases = list_cases(shown.root, shown.case, store) if shown.root is not None else []
+                self._json({"case": shown.case, "cases": cases})
                 return
             if parsed.path == "/api/chains":
                 limit, offset = _page_args(query, _CHAIN_PAGE)
@@ -180,15 +248,21 @@ def _handler_factory(
                 return
             if parsed.path == "/api/alerts":
                 limit, offset = _page_args(query, _ALERT_PAGE)
-                alerts, total = list_alerts(store, limit=limit, offset=offset)
-                self._json({"alerts": alerts, "total": total, "limit": limit, "offset": offset})
+                status = (query.get("status") or [""])[0] or None
+                try:
+                    alerts, total = list_alerts(store, limit=limit, offset=offset, status=status)
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                self._json({"alerts": alerts, "total": total, "limit": limit, "offset": offset, "status": status})
                 return
             if parsed.path.startswith("/api/alerts/"):
-                alert = alert_by_id(store, unquote(parsed.path.removeprefix("/api/alerts/")))
+                alert_id = unquote(parsed.path.removeprefix("/api/alerts/"))
+                alert = alert_by_id(store, alert_id)
                 if alert is None:
                     self._error(404, "alert not found")
                     return
-                self._json(alert)
+                self._json({**alert, "notes": notes_for(store, alert_id)})
                 return
             if parsed.path == "/api/graph":
                 chain_id = (query.get("chain") or [""])[0]
@@ -217,7 +291,7 @@ def _handler_factory(
             if access is not None and not self._signed_in():
                 self._error(401, "sign in first")
                 return
-            if self.path not in ("/api/hunt", "/logout"):
+            if self.path not in _POSTS:
                 self._error(404, "not found")
                 return
             # A cross-site form cannot set this header, so it also stops request forgery.
@@ -233,21 +307,41 @@ def _handler_factory(
                 return
             try:
                 payload = json.loads(raw or b"{}")
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 self._error(400, "expected JSON")
                 return
-            sql = str(payload.get("sql") or "")
-            try:
-                limit = int(payload.get("limit") or 100)
-            except (TypeError, ValueError):
-                limit = 100
-            try:
-                with store_lock:
-                    result = run_hunt(store, sql, limit)
-            except HuntError as exc:
-                self._error(400, str(exc))
+            if not isinstance(payload, dict):
+                self._error(400, "expected a JSON object")
                 return
-            self._json(result)
+            with store_lock:
+                self._post_api(payload)
+
+        def _post_api(self, payload: dict[str, Any]) -> None:
+            store = shown.store
+            if self.path == "/api/hunt":
+                sql = str(payload.get("sql") or "")
+                try:
+                    limit = int(payload.get("limit") or 100)
+                except (TypeError, ValueError):
+                    limit = 100
+                try:
+                    result = run_hunt(store, sql, limit)
+                except HuntError as exc:
+                    self._error(400, str(exc))
+                    return
+                self._json(result)
+                return
+            try:
+                if self.path == "/api/triage":
+                    self._json(set_status(store, _field(payload, "alert_id"), _field(payload, "status")))
+                elif self.path == "/api/notes":
+                    self._json(add_note(store, _field(payload, "alert_id"), _field(payload, "text")))
+                else:
+                    shown.switch(_field(payload, "case"))
+                    self._json({"case": shown.case})
+            except ValueError as exc:
+                # TriageError and case-name or switching errors carry their own messages.
+                self._error(400, str(exc))
 
         def _signed_in(self) -> bool:
             if access is None:
@@ -326,6 +420,13 @@ def _handler_factory(
     return Handler
 
 
+def _field(payload: dict[str, Any], name: str) -> str:
+    value = payload.get(name)
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be text")
+    return value
+
+
 def _page_args(query: dict[str, list[str]], default_limit: int) -> tuple[int, int]:
     try:
         limit = int((query.get("limit") or [str(default_limit)])[0])
@@ -348,7 +449,7 @@ def _page_args(query: dict[str, list[str]], default_limit: int) -> tuple[int, in
 
 def _summary(store: CaseStore) -> dict[str, Any]:
     store.rebuild_deduped()
-    counts = case_counts(store)
+    counts = {**case_counts(store), "triage": status_counts(store), "stale_triage": stale_count(store)}
     selected_rows, _total = list_chains(store, limit=1, offset=0, include_timeline=True)
     selected = selected_rows[0] if selected_rows else None
     return {

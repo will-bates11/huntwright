@@ -1,6 +1,6 @@
 # Alert export: ECS and OCSF
 
-`tracewright report --format ecs` and `--format ocsf` write every alert in the case, one JSON object per line (NDJSON). Text goes through the same secret redaction as the JSON report. The case's events are not exported, only the alerts and a few redacted lines from the events behind each one (see Evidence below).
+`tracewright report --format ecs` and `--format ocsf` write every alert in the case, one JSON object per line (NDJSON). Text goes through the same secret redaction as the JSON report. The case's events are not exported, only the alerts and a few redacted lines from the events behind each one (see Evidence below). The triage status and notes are not exported; the JSON report gives each alert's status.
 
 ## Elastic Common Schema
 

@@ -28,6 +28,45 @@ function esc(value) {
 
 const SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
 
+const STATUS_LABELS = {
+  new: "New",
+  investigating: "Investigating",
+  escalated: "Escalated",
+  false_positive: "False positive",
+  benign: "Benign",
+  resolved: "Resolved",
+};
+
+async function postJson(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Tracewright-Client": "local" },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 401) {
+    window.location.assign("/login");
+    throw new Error("signed out");
+  }
+  let payload = {};
+  try {
+    payload = await response.json();
+  } catch {
+    payload = {};
+  }
+  if (!response.ok) {
+    throw new Error(payload.error || "request failed");
+  }
+  return payload;
+}
+
+function statusSelect(current) {
+  const chosen = Object.hasOwn(STATUS_LABELS, current) ? current : "new";
+  const options = Object.entries(STATUS_LABELS)
+    .map(([value, label]) => `<option value="${esc(value)}"${value === chosen ? " selected" : ""}>${esc(label)}</option>`)
+    .join("");
+  return `<select class="status" aria-label="Triage status" data-saved="${esc(chosen)}">${options}</select>`;
+}
+
 function severity(value) {
   const level = SEVERITIES.has(value) ? value : "low";
   return `<span class="sev ${level}">${esc(value)}</span>`;
@@ -36,12 +75,16 @@ function severity(value) {
 function renderStats(summary) {
   document.querySelector("#case-name").textContent = summary.case || "Case";
   document.querySelector("#span").textContent = `${summary.first_event || ""} to ${summary.last_event || ""}`;
+  const triage = summary.triage || {};
+  const open = (triage.new || 0) + (triage.investigating || 0) + (triage.escalated || 0);
   const cards = [
     ["Events", summary.events],
     ["Deduped", summary.deduped_events],
     ["Alerts", summary.alerts],
+    ["Open alerts", open],
     ["Chains", summary.chains],
   ];
+  if (summary.stale_triage) cards.push(["Triage on removed alerts", summary.stale_triage]);
   statsEl.innerHTML = cards
     .map(([label, value]) => `<div class="stat"><span>${esc(label)}</span><strong>${esc(value ?? 0)}</strong></div>`)
     .join("");
@@ -52,10 +95,15 @@ function renderAlerts(alerts) {
     .map(
       (alert) =>
         `<tr class="alert-row" data-id="${esc(alert.alert_id)}" tabindex="0" title="Show the events behind this alert">` +
-        `<td>${esc(alert.start)}</td><td>${severity(alert.severity)}</td><td>${esc(alert.analytic_id)}</td><td>${esc(alert.title)}</td></tr>`,
+        `<td>${esc(alert.start)}</td><td>${severity(alert.severity)}</td><td>${esc(alert.analytic_id)}</td><td>${esc(alert.title)}</td>` +
+        `<td>${statusSelect(alert.status)}</td></tr>`,
     )
     .join("");
   alertsEl.querySelectorAll("tr.alert-row").forEach((row) => {
+    const select = row.querySelector("select.status");
+    select.addEventListener("click", (event) => event.stopPropagation());
+    select.addEventListener("keydown", (event) => event.stopPropagation());
+    select.addEventListener("change", () => changeStatus(row, select));
     row.addEventListener("click", () => toggleEvidence(row));
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -64,6 +112,22 @@ function renderAlerts(alerts) {
       }
     });
   });
+}
+
+async function changeStatus(row, select) {
+  const previous = select.dataset.saved || "new";
+  select.disabled = true;
+  try {
+    const saved = await postJson("/api/triage", { alert_id: row.dataset.id, status: select.value });
+    select.dataset.saved = saved.status;
+    await refreshSummary();
+    if (alertState.status) await loadAlerts();
+  } catch (error) {
+    select.value = previous;
+    window.alert(`Could not change the status: ${error.message}`);
+  } finally {
+    select.disabled = false;
+  }
 }
 
 const EVIDENCE_HEADINGS = {
@@ -80,6 +144,58 @@ function evidenceText(line) {
   else if (line.process) parts.push(`process=${line.process}`);
   if (line.file) parts.push(`from ${line.file}${line.line ? `:${line.line}` : ""}`);
   return parts.join(" ");
+}
+
+function noteItem(note) {
+  const item = document.createElement("li");
+  const when = document.createElement("span");
+  when.className = "muted";
+  when.textContent = `${note.created_at || ""} `;
+  const text = document.createElement("span");
+  text.className = "note-text";
+  text.textContent = note.text || "";
+  item.append(when, text);
+  return item;
+}
+
+function renderNotes(cell, alertId, notes) {
+  const box = document.createElement("div");
+  box.className = "notes";
+  const heading = document.createElement("div");
+  heading.className = "muted";
+  heading.textContent = "Notes (secrets in a note are redacted before it is saved):";
+  const list = document.createElement("ul");
+  for (const note of notes || []) list.append(noteItem(note));
+  const form = document.createElement("form");
+  form.className = "note-form";
+  const input = document.createElement("textarea");
+  input.rows = 2;
+  input.maxLength = 2000;
+  input.setAttribute("aria-label", "New note");
+  const button = document.createElement("button");
+  button.type = "submit";
+  button.textContent = "Add note";
+  const error = document.createElement("p");
+  error.className = "error";
+  form.append(input, button, error);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    error.textContent = "";
+    button.disabled = true;
+    try {
+      const saved = await postJson("/api/notes", { alert_id: alertId, text: input.value });
+      list.append(noteItem(saved));
+      input.value = "";
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  // Keys typed in the note box must not reach the row's open and close handler.
+  form.addEventListener("keydown", (event) => event.stopPropagation());
+  box.append(heading, list, form);
+  cell.append(box);
 }
 
 function renderEvidence(cell, evidence) {
@@ -117,7 +233,7 @@ async function toggleEvidence(row) {
   const detail = document.createElement("tr");
   detail.className = "evidence-row";
   const cell = document.createElement("td");
-  cell.colSpan = 4;
+  cell.colSpan = 5;
   cell.textContent = "Loading events...";
   detail.append(cell);
   row.after(detail);
@@ -125,6 +241,7 @@ async function toggleEvidence(row) {
   try {
     const alert = await getJson(`/api/alerts/${encodeURIComponent(row.dataset.id)}`);
     renderEvidence(cell, alert.evidence);
+    renderNotes(cell, row.dataset.id, alert.notes);
   } catch {
     cell.textContent = "Could not load the events for this alert.";
   }
@@ -213,7 +330,7 @@ function fillChains(chains) {
 }
 
 const chainState = { offset: 0, limit: 50, total: 0 };
-const alertState = { offset: 0, limit: 50, total: 0 };
+const alertState = { offset: 0, limit: 50, total: 0, status: "" };
 
 function pageText(state) {
   if (!state.total) return "0";
@@ -232,7 +349,8 @@ async function loadChains() {
 }
 
 async function loadAlerts() {
-  const payload = await getJson(`/api/alerts?limit=${alertState.limit}&offset=${alertState.offset}`);
+  const filter = alertState.status ? `&status=${encodeURIComponent(alertState.status)}` : "";
+  const payload = await getJson(`/api/alerts?limit=${alertState.limit}&offset=${alertState.offset}${filter}`);
   alertState.total = payload.total || 0;
   renderAlerts(payload.alerts || []);
   document.querySelector("#alerts-page").textContent = pageText(alertState);
@@ -240,10 +358,29 @@ async function loadAlerts() {
   document.querySelector("#alerts-next").disabled = alertState.offset + alertState.limit >= alertState.total;
 }
 
-async function init() {
+async function refreshSummary() {
   const summary = await getJson("/api/summary");
   renderStats(summary);
+  return summary;
+}
+
+async function loadCases(current) {
+  const picker = document.querySelector("#case-pick");
+  const payload = await getJson("/api/cases");
+  picker.innerHTML = (payload.cases || [])
+    .map((item) => {
+      const counts = item.unavailable ? "could not be opened" : `${item.open_alerts ?? 0} open of ${item.alerts ?? 0}`;
+      const chosen = item.case === current ? " selected" : "";
+      return `<option value="${esc(item.case)}"${chosen}>${esc(item.case)} (${esc(counts)})</option>`;
+    })
+    .join("");
+  document.querySelector("#case-pick-label").hidden = false;
+}
+
+async function init() {
+  const summary = await refreshSummary();
   document.querySelector("#sign-out").hidden = !summary.sign_in;
+  if (summary.can_switch) await loadCases(summary.case);
   if (summary.selected) {
     renderTimeline(summary.selected);
     renderGraph(summary.graph || { nodes: [], edges: [] });
@@ -274,6 +411,24 @@ document.querySelector("#alerts-next").addEventListener("click", () => {
   if (alertState.offset + alertState.limit < alertState.total) {
     alertState.offset += alertState.limit;
     loadAlerts();
+  }
+});
+
+document.querySelector("#alert-status").addEventListener("change", (event) => {
+  alertState.status = event.target.value;
+  alertState.offset = 0;
+  loadAlerts();
+});
+
+document.querySelector("#case-pick").addEventListener("change", async (event) => {
+  const caseError = document.querySelector("#case-error");
+  caseError.textContent = "";
+  try {
+    await postJson("/api/case", { case: event.target.value });
+    window.location.reload();
+  } catch (error) {
+    caseError.textContent = error.message;
+    await loadCases(document.querySelector("#case-name").textContent);
   }
 });
 
