@@ -13,8 +13,10 @@ from pathlib import Path
 from tracewright.correlate import build_chains, chain_rows
 from tracewright.detect.native import (
     admin_policy_sql,
+    agent_blocked_sql,
     agent_on_server_sql,
     agent_paced_sql,
+    agent_secret_upload_sql,
     alternating_address_sql,
     app_new_address_sql,
     assume_role_denied_sql,
@@ -1191,6 +1193,22 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
             ["T1059", "T1543"],
             "high",
         ),
+        (
+            agent_blocked_sql(),
+            "TW-AGENT-004",
+            "Agent kept trying tool calls its guards blocked",
+            ["execution"],
+            ["T1059"],
+            "medium",
+        ),
+        (
+            agent_secret_upload_sql(),
+            "TW-AGENT-005",
+            "Agent read credentials, then sent data out",
+            ["credential-access", "exfiltration"],
+            ["T1552", "T1567"],
+            "high",
+        ),
     ):
         for entity, count, t0, t1, user_name, source_ip, host, detail in store.execute(sql).fetchall():
             # Deployment pipelines add federated credentials and create service principals as
@@ -1207,7 +1225,9 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                     description=f"{title}: {detail}.",
                     tactics=tactics,
                     techniques=techniques,
-                    entities=entities_for(user=user_name, ip=source_ip, host=host),
+                    entities=entities_for(
+                        user=user_name, ip=source_ip, host=host, session=_agent_session(analytic, entity)
+                    ),
                     evidence_count=int(count),
                     evidence_ids=[],
                     source="native",
@@ -1661,6 +1681,15 @@ def _identity_key(alert: StoredAlert) -> str:
         return "ip:" + ips[0]
     hosts = sorted(e.value.lower() for e in alert.entities if e.type == "host")
     return "host:" + (hosts[0] if hosts else "")
+
+
+def _agent_session(analytic: str, entity: object) -> str | None:
+    """The agent session an agent check grouped on, when the telemetry named one. Without a
+    session id the check groups on the user or host and the day, which is no session."""
+    if analytic not in {"TW-AGENT-004", "TW-AGENT-005"}:
+        return None
+    key = str(entity).removeprefix("agent|")
+    return key if key and "|" not in key else None
 
 
 _INTERNAL_NETS = tuple(

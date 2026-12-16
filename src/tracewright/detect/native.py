@@ -2184,6 +2184,167 @@ def agent_on_server_sql() -> str:
     """
 
 
+# Agent tool calls as their own telemetry records them: Claude Code's tool results, and
+# OpenTelemetry MCP calls and GenAI tool runs. A Claude Code tool decision is the approval,
+# not the run, and is left out of what the agent did.
+_AGENT_ACTIONS = """(
+  (log_product = 'claude_code' AND event_action = 'tool_result')
+  OR (log_product = 'opentelemetry' AND log_service IN ('mcp', 'gen_ai')
+      AND event_action IN ('tools/call', 'resources/read', 'execute_tool'))
+)"""
+# One agent session. Without a session id, the user or host's day stands in.
+_AGENT_SESSION = (
+    "coalesce(nullif(session_id, ''), coalesce(user_name, host_name, 'unknown') || '|' "
+    "|| CAST(CAST(event_time AS DATE) AS VARCHAR))"
+)
+_AGENT_TEXT = "lower(replace(coalesce(process_command_line, '') || ' ' || coalesce(file_path, ''), '\\', '/'))"
+# Files and commands that hold or print credentials: cloud, SSH, package registry, git and
+# container credentials, .env files, the shadow file, wallets, keychains and process
+# environments. Example and template .env files are left out. Prompt-injected and
+# hijacked agents have gone after exactly these (the 2025 Nx package attack drove installed
+# coding agents to collect them).
+_AGENT_SECRET = (
+    "'(^|[^a-z0-9_.-])([.]aws/credentials|[.]ssh/id_(rsa|dsa|ecdsa|ed25519)([^a-z0-9_.]|$)"
+    "|[.]env([.](local|prod|production|dev|development|staging|test))?([^a-z0-9_.-]|$)"
+    "|[.]netrc|[.]npmrc|[.]pypirc|[.]git-credentials|[.]docker/config[.]json|[.]kube/config([^a-z0-9_.-]|$)"
+    "|gcloud/(application_default_credentials[.]json|credentials[.]db|access_tokens[.]db)"
+    "|[.]azure/(accesstokens[.]json|msal_token_cache)|/etc/shadow|[.]config/gh/hosts[.]yml"
+    "|wallet[.]dat|/keystore/|/proc/[^/ ]+/environ)"
+    "|security[ ]+(find-generic-password|find-internet-password|dump-keychain)|gh[ ]+auth[ ]+token"
+    "|aws[ ]+configure[ ]+export-credentials|gcloud[ ]+auth[ ]+(application-default[ ]+)?print-access-token"
+    "|az[ ]+account[ ]+get-access-token'"
+)
+# Commands that send data to another machine. Matched on the command as written, because
+# curl's -d, -F and -T send while -D and -f do not.
+_AGENT_UPLOAD = (
+    "'(?i:curl)\\b[^|;&]*?\\s(-[a-zA-Z]*[dFT]([\\s=@]|$)"
+    "|--(data|data-binary|data-raw|data-urlencode|form|upload-file|json)([\\s=]|$)|-X\\s*(?i:post|put))"
+    "|(?i:wget)\\b[^|;&]*?\\s--post-(data|file)"
+    "|(^|[\\s|;&(])(?i:nc|ncat|netcat|socat|scp|sftp)\\s"
+    "|(^|[\\s|;&(])(?i:rsync)\\s[^|;&]*[a-zA-Z0-9.-]+:"
+    "|(?i:aws)\\s+s3\\s+(cp|sync|mv)\\s[^|;&]*(?i:s3://)"
+    "|(?i:gh)\\s+gist\\s+create'"
+)
+_LOOPBACK_URL = "'https?://(localhost|127[.]0[.]0[.]1|\\[::1\\])([:/]|$|\\s)'"
+# MCP and framework tools named for sending something out.
+_AGENT_SEND_TOOL = "'(^|[/_.:-])(send|post|upload|email|mail|webhook|gist)([/_.:-]|$)'"
+# A fetched web address with this much query can carry what was read.
+AGENT_QUERY_CHARS = 100
+
+
+def agent_secret_upload_sql(window_minutes: int = 60) -> str:
+    """An agent read credentials, then sent data to another machine in the same session
+    (T1552, T1567).
+
+    A read is a file tool, an MCP resource read or a command that touches a credential file
+    or prints a token. A send is an upload command (curl with data, wget posting, netcat,
+    scp, rsync to a host, an S3 copy, a gist), an MCP or framework tool named for sending,
+    or a fetched web address with a long query. It fires when a send comes within
+    window_minutes after the first read. This is the shape of an agent turned by a prompt
+    injection or a poisoned tool. It needs the tool's arguments in the telemetry (Claude
+    Code's OTEL_LOG_TOOL_DETAILS, GenAI's opt-in tool arguments); without them only the
+    tool names are seen. Command lines are not copied into the detail.
+    """
+    command = "coalesce(process_command_line, '')"
+    # A developer posting to a service on their own machine sends nothing out. Only a
+    # command whose every web address is the machine itself is left out, so an address
+    # without a scheme or a second address still counts.
+    local_only = (
+        f"(len(regexp_extract_all({command}, 'https?://')) > 0 AND len(regexp_extract_all({command}, 'https?://')) "
+        f"= len(regexp_extract_all({command}, {_LOOPBACK_URL})))"
+    )
+    upload = (
+        f"CASE WHEN regexp_matches({command}, {_AGENT_UPLOAD}) AND NOT {local_only} "
+        f"THEN regexp_extract(lower(trim(regexp_extract(process_command_line, {_AGENT_UPLOAD}), ' |;&(')), "
+        "'^[a-z0-9]+') "
+        f"WHEN process_command_line IS NULL AND regexp_matches(lower(coalesce(target_resource, '')), "
+        f"{_AGENT_SEND_TOOL}) THEN 'tool ' || target_resource "
+        "WHEN TRY_CAST(json_extract_string(extra, '$.url_query_length') AS INTEGER) "
+        f">= {AGENT_QUERY_CHARS} THEN 'a web address with a long query to ' "
+        "|| coalesce(json_extract_string(extra, '$.url_host'), 'a host') END"
+    )
+    return f"""
+    WITH acts AS (
+        SELECT {_AGENT_SESSION} AS sess, event_time, user_name, host_name, source_ip,
+            CASE WHEN event_outcome <> 'failure' AND regexp_matches({_AGENT_TEXT}, {_AGENT_SECRET})
+                 THEN trim(regexp_extract({_AGENT_TEXT}, {_AGENT_SECRET}), ' /@=:') END AS secret,
+            {upload} AS sent
+        FROM events_deduped
+        WHERE event_time IS NOT NULL AND {_AGENT_ACTIONS}
+    ),
+    -- Claude Code reports the permission mode on its decisions, not on the tool results.
+    guards AS (
+        SELECT {_AGENT_SESSION} AS sess,
+            bool_or(lower(coalesce(json_extract_string(extra, '$.permission_mode'), '')) = 'bypasspermissions'
+                    OR json_extract_string(extra, '$.sandbox_disabled') = 'true') AS unguarded
+        FROM events_deduped
+        WHERE log_product = 'claude_code' AND event_time IS NOT NULL
+        GROUP BY 1
+    ),
+    reads AS (
+        SELECT sess, min(event_time) AS first_read FROM acts WHERE secret IS NOT NULL GROUP BY sess
+    ),
+    linked AS (
+        SELECT acts.*, reads.first_read,
+            sent IS NOT NULL AND event_time >= first_read
+                AND event_time <= first_read + INTERVAL {int(window_minutes)} MINUTE AS sent_after
+        FROM acts JOIN reads USING (sess)
+    )
+    SELECT 'agent|' || sess AS entity,
+        count(*) FILTER (WHERE secret IS NOT NULL OR sent_after) AS n,
+        min(first_read) AS t0, max(event_time) FILTER (WHERE sent_after) AS t1,
+        max(user_name) AS user_name, max(source_ip) AS source_ip, max(host_name) AS host_name,
+        'read ' || string_agg(DISTINCT secret, ', ' ORDER BY secret) || ', then sent data out with '
+        || string_agg(DISTINCT sent, ', ' ORDER BY sent) FILTER (WHERE sent_after)
+        || CASE WHEN bool_or(guards.unguarded) THEN ', with approvals or the sandbox turned off' ELSE '' END
+            AS detail
+    FROM linked LEFT JOIN guards USING (sess)
+    GROUP BY sess
+    HAVING bool_or(sent_after)
+    """
+
+
+# Blocks by the agent's own guards: a deny rule in its settings, a hook, or the safety
+# classifier. A person turning a tool call down is ordinary use and is not counted.
+AGENT_BLOCKS = 5
+
+
+def agent_blocked_sql(minimum: int = AGENT_BLOCKS) -> str:
+    """An agent session kept trying tool calls its guards blocked (T1059).
+
+    Claude Code reports each permission decision and who made it. It fires on a session
+    with `minimum` or more calls blocked by a settings rule, a hook or the safety
+    classifier, or on one classifier block whose category names exfiltration, credentials
+    or secrets. An agent working for its user rarely runs into its own deny rules again
+    and again; one steered by injected instructions does.
+    """
+    return f"""
+    WITH blocked AS (
+        SELECT {_AGENT_SESSION} AS sess, event_time, user_name, host_name,
+            coalesce(target_resource, 'a tool') AS tool,
+            json_extract_string(extra, '$.classifier_verdict') = 'block' AS by_classifier,
+            lower(coalesce(json_extract_string(extra, '$.decision_source'), '')) AS by_whom,
+            lower(coalesce(json_extract_string(extra, '$.classifier_category'), '')) AS category
+        FROM events_deduped
+        WHERE log_product = 'claude_code' AND event_action = 'tool_decision' AND event_outcome = 'failure'
+          AND event_time IS NOT NULL
+          AND (json_extract_string(extra, '$.classifier_verdict') = 'block'
+               OR lower(coalesce(json_extract_string(extra, '$.decision_source'), '')) IN ('config', 'hook'))
+    )
+    SELECT 'agent|' || sess AS entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1,
+        max(user_name) AS user_name, NULL AS source_ip, max(host_name) AS host_name,
+        count(*) || ' tool call(s) blocked by '
+        || string_agg(DISTINCT CASE WHEN by_classifier THEN 'the safety classifier'
+                                    WHEN by_whom = 'hook' THEN 'a hook' ELSE 'a settings rule' END, ', ')
+        || ' (' || string_agg(DISTINCT tool, ', ' ORDER BY tool) || ')'
+        || coalesce(', category ' || string_agg(DISTINCT nullif(category, ''), ', '), '') AS detail
+    FROM blocked
+    GROUP BY sess
+    HAVING count(*) >= {int(minimum)}
+        OR bool_or(by_classifier AND regexp_matches(category, 'exfil|credential|secret'))
+    """
+
+
 # Command lines that name another machine to run on: PsExec's \\host, PowerShell remoting's
 # -ComputerName and Enter-PSSession, WMI's /node:, and scripts that take an address.
 _REMOTE_HINTS = (

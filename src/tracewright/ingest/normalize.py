@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tracewright.files import dataset_name
+from tracewright.ingest.agent import agent_events
 from tracewright.ingest.applog import APPLOG_KEY, applog_event, json_entry
 from tracewright.ingest.auditd import AUDITD_KEY, auditd_event
 from tracewright.ingest.elastic_auditd import audit_records, is_elastic_audit
@@ -168,6 +169,9 @@ def normalize_events(record: dict[str, Any], path: Path, line_no: int) -> list[E
     collected = _collected_syslog(merged)
     if collected is not None:
         return [collected.seal(str(path), line_no)]
+    agent = agent_events(merged)
+    if agent is not None:
+        return [event.seal(str(path), line_no) for event in agent if event.event_time is not None]
     if _is_elastic(merged, path) and is_elastic_audit(merged):
         audits = _elastic_audit_events(merged, path)
         if audits:
