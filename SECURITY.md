@@ -8,7 +8,7 @@ Report vulnerabilities privately to william.bates11@outlook.com. Please include 
 
 Tracewright is a local investigation tool. The person who can read the case file and the process can see the investigation.
 
-- The UI binds to loopback unless `--allow-remote` is passed. Remote mode has no authentication and should not be exposed beyond a trusted network.
+- The UI binds to loopback, with no sign-in, unless `--allow-remote` is passed. A remote bind needs one access token, which every operator shares, and sends it in the clear unless `--tls-cert` and `--tls-key` are given. It is not built to face the internet; keep it on a trusted network.
 - Hunt accepts one `SELECT` or `WITH` statement. Writes and readers that open other files are rejected.
 - Ingest refuses paths whose components are memory dumps, disk images, triage collections, or packet captures.
 - Secret-shaped values (JWTs, bearer tokens, password assignments, cookies, SAS signatures, private key banners, cloud access keys) are replaced before they are written to DuckDB. Reports and API responses are redacted again.
