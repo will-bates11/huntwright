@@ -1,4 +1,4 @@
-"""TW-CA-001: an enabled Conditional Access policy updated so that it protects less."""
+"""HW-CA-001: an enabled Conditional Access policy updated so that it protects less."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.ingest.capolicy import policy_weakening
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.ingest.capolicy import policy_weakening
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 POLICY_ID = "6f1c1a2e-0b5d-4c1e-9a3b-2d4e5f60718a"
 BREAK_GLASS = "11111111-aaaa-bbbb-cccc-000000000001"
@@ -216,7 +216,7 @@ def test_a_weakened_policy_raises_an_alert_with_what_changed(tmp_path: Path) -> 
     ]
     store = _case(tmp_path, rows, with_snapshot=True)
     _report, alerts = run_detections(store, packaged_rules_dir())
-    found = sorted((a for a in alerts if a.analytic_id == "TW-CA-001"), key=lambda a: str(a.event_time))
+    found = sorted((a for a in alerts if a.analytic_id == "HW-CA-001"), key=lambda a: str(a.event_time))
     assert [a.severity for a in found] == ["high", "medium"]
     assert 'Conditional Access policy "Require MFA for staff" was weakened while enabled: set to report-only.' in (
         found[0].description
@@ -246,7 +246,7 @@ def test_sentinel_audit_logs_with_text_target_resources(tmp_path: Path) -> None:
     }
     store = _case(tmp_path, [row])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    found = [a for a in alerts if a.analytic_id == "TW-CA-001"]
+    found = [a for a in alerts if a.analytic_id == "HW-CA-001"]
     assert len(found) == 1
     assert found[0].severity == "high"
     assert found[0].description.endswith("turned off.")

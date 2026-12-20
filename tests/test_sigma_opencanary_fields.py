@@ -8,9 +8,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0)
 SECRET = "Synth" + "Value9x"
@@ -85,7 +85,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 def _sources(store: CaseStore, detection: dict[str, object]) -> list[str]:
     raw = {
         "title": "opencanary sample",
-        "id": "tw-test-opencanary",
+        "id": "hw-test-opencanary",
         "level": "high",
         "logsource": {"category": "application", "product": "opencanary"},
         "detection": detection,

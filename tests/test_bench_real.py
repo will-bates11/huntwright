@@ -31,7 +31,7 @@ def _entry(path: str = "T1000/sample/a.log", body: bytes = b"x", **extra: Any) -
         "path": path,
         "sha256": hashlib.sha256(body).hexdigest(),
         "bytes": len(body),
-        "expect": ["TW-X-001"],
+        "expect": ["HW-X-001"],
     }
     entry.update(extra)
     return entry
@@ -61,7 +61,7 @@ def test_shipped_manifest_is_valid() -> None:
         ({"sha256": "abc"}, "bad sha256"),
         ({"bytes": 0}, "bad size"),
         ({"bytes": True}, "bad size"),
-        ({"expect": "TW-X-001"}, "bad expect"),
+        ({"expect": "HW-X-001"}, "bad expect"),
         ({"expect": ["bad name; drop"]}, "bad expect"),
         ({"known_miss": True}, "known miss but expects"),
     ],
@@ -84,16 +84,16 @@ def test_duplicate_and_empty_manifests_are_refused(tmp_path: Path) -> None:
 
 
 def test_judge_outcomes() -> None:
-    expect = bench.Recording("a/b/c.log", "0" * 64, 1, ("TW-A", "TW-B"))
-    assert bench.judge(expect, {"TW-A": 1, "TW-B": 2}).status == "caught"
-    outcome = bench.judge(expect, {"TW-A": 1})
-    assert outcome.status == "regressed" and outcome.missing == ["TW-B"]
+    expect = bench.Recording("a/b/c.log", "0" * 64, 1, ("HW-A", "HW-B"))
+    assert bench.judge(expect, {"HW-A": 1, "HW-B": 2}).status == "caught"
+    outcome = bench.judge(expect, {"HW-A": 1})
+    assert outcome.status == "regressed" and outcome.missing == ["HW-B"]
     quiet = bench.Recording("a/b/c.log", "0" * 64, 1, ())
     assert bench.judge(quiet, {}).status == "quiet"
-    assert bench.judge(quiet, {"TW-A": 1}).status == "false alarm"
+    assert bench.judge(quiet, {"HW-A": 1}).status == "false alarm"
     miss = bench.Recording("a/b/c.log", "0" * 64, 1, (), known_miss=True)
     assert bench.judge(miss, {}).status == "known miss"
-    assert bench.judge(miss, {"TW-A": 1}).status == "improved"
+    assert bench.judge(miss, {"HW-A": 1}).status == "improved"
 
 
 def test_verify_refuses_missing_and_changed_files(tmp_path: Path) -> None:
@@ -157,6 +157,6 @@ def test_run_end_to_end_on_a_quiet_file(tmp_path: Path) -> None:
     outcomes = bench.run(bench.load_manifest(_manifest(tmp_path, entries)), data)
     assert [o.status for o in outcomes] == ["quiet"]
     assert bench.main(["--manifest", str(_manifest(tmp_path, entries)), "--data", str(data)]) == 0
-    entries[0]["expect"] = ["TW-NEVER-001"]
+    entries[0]["expect"] = ["HW-NEVER-001"]
     assert bench.main(["--manifest", str(_manifest(tmp_path, entries)), "--data", str(data)]) == 1
     assert bench.main(["--manifest", str(_manifest(tmp_path, entries)), "--data", str(tmp_path / "none")]) == 2

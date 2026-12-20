@@ -5,7 +5,7 @@ Date: 2026-12-10
 
 ## Context
 
-Tracewright needs a local analytical store for tens of millions of normalized events, SQL hunt, and repeatable detection queries. The store has to run without a separate database service.
+Huntwright needs a local analytical store for tens of millions of normalized events, SQL hunt, and repeatable detection queries. The store has to run without a separate database service.
 
 ## Decision
 
@@ -21,7 +21,7 @@ DuckDB 2.0.1 is the pinned runtime. It is MIT licensed.
 
 ## Consequences
 
-Cases are not trivially diffable. Schema changes need a migration or a rebuild from exports. Duplicate-export collapse is a Tracewright table, not a property of the raw files.
+Cases are not trivially diffable. Schema changes need a migration or a rebuild from exports. Duplicate-export collapse is a Huntwright table, not a property of the raw files.
 
 ## Confirmation
 

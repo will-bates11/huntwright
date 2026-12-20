@@ -1,0 +1,43 @@
+title: Entra privileged directory role assigned
+id: hw-entra-privileged-role
+description: A directory role with tenant-wide control was assigned.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection_action:
+    event.action|contains:
+      - Add member to role
+      - Add eligible member to role
+  selection_role:
+    target.resource|contains:
+      - Global Administrator
+      # Older names the Unified Audit Log still records for the same roles.
+      - Company Administrator
+      - Exchange Service Administrator
+      - SharePoint Service Administrator
+      - Privileged Role Administrator
+      - Privileged Authentication Administrator
+      - Exchange Administrator
+      - SharePoint Administrator
+      - Application Administrator
+      - Cloud Application Administrator
+      - Intune Administrator
+      - Conditional Access Administrator
+      - Authentication Administrator
+      - User Administrator
+      - Hybrid Identity Administrator
+      - Security Administrator
+      - Password Administrator
+      - Helpdesk Administrator
+      - Cloud Device Administrator
+      - Domain Name Administrator
+      - External Identity Provider Administrator
+      - Partner Tier2 Support
+  condition: selection_action and selection_role
+level: critical
+tags:
+  - attack.privilege_escalation
+  - attack.persistence
+  - attack.t1098.003

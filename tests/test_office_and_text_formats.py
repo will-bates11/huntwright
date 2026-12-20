@@ -16,13 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.cli import main as cli_main
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
-from tracewright.timeutil import parse_zone
+from huntwright.cli import main as cli_main
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
+from huntwright.timeutil import parse_zone
 
 DAY = datetime(2026, 12, 8, 0, 0, 0)
 START = DAY + timedelta(hours=9)
@@ -171,7 +171,7 @@ def test_value_wrapper_still_lists_records(tmp_path: Path) -> None:
 
 def test_unrecognized_log_file_is_reported_not_parsed(tmp_path: Path) -> None:
     path = tmp_path / "app.log"
-    # Text with no time and level on its lines is in no format Tracewright reads.
+    # Text with no time and level on its lines is in no format Huntwright reads.
     path.write_text("worker started\nworker ready\n", encoding="utf-8")
     records, errors = _read(path)
     assert records == []
@@ -551,52 +551,52 @@ def _values(alert: StoredAlert, kind: str) -> set[str]:
 
 
 def test_legacy_global_admin_name(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "sigma:tw-entra-privileged-role")
+    found = _by(detected, "sigma:hw-entra-privileged-role")
     assert len(found) == 1
     assert _values(found[0], "user") >= {"attacker@example.com"}
 
 
 def test_every_mailbox_permission(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "sigma:tw-mailbox-app-permission")
+    found = _by(detected, "sigma:hw-mailbox-app-permission")
     assert len(found) == 1
     assert found[0].severity == "high"
 
 
 def test_domain_added_and_federated(detected: list[StoredAlert]) -> None:
-    assert [alert.severity for alert in _by(detected, "sigma:tw-domain-added")] == ["medium"]
-    assert [alert.severity for alert in _by(detected, "sigma:tw-domain-federation")] == ["high"]
+    assert [alert.severity for alert in _by(detected, "sigma:hw-domain-added")] == ["medium"]
+    assert [alert.severity for alert in _by(detected, "sigma:hw-domain-federation")] == ["high"]
 
 
 def test_owner_added_by_another_account(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-OWNER-001")
+    found = _by(detected, "HW-OWNER-001")
     assert len(found) == 1
     assert _values(found[0], "user") >= {"attacker@example.com"}
     assert "helper@example.com" in found[0].description
 
 
 def test_anchor_change_outside_sync(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-ANCHOR-001")
+    found = _by(detected, "HW-ANCHOR-001")
     assert len(found) == 1
     assert _values(found[0], "user") >= {"attacker@example.com"}
     assert "ceo@example.com" in found[0].description
 
 
 def test_mailbox_forwarding_on_not_off(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "sigma:tw-mailbox-forwarding")
+    found = _by(detected, "sigma:hw-mailbox-forwarding")
     assert len(found) == 1
     assert _values(found[0], "user") >= {"attacker@example.com"}
 
 
 def test_transport_rule_that_copies_mail(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "sigma:tw-transport-rule-forwarding")
+    found = _by(detected, "sigma:hw-transport-rule-forwarding")
     assert len(found) == 1
     assert _values(found[0], "user") >= {"attacker@example.com"}
 
 
 def test_inbox_rules_split_by_forwarding(detected: list[StoredAlert]) -> None:
-    forwarding = _by(detected, "sigma:tw-inbox-rule-forwarding")
-    plain = _by(detected, "sigma:tw-inbox-rule")
-    hiding = _by(detected, "sigma:tw-inbox-rule-hiding")
+    forwarding = _by(detected, "sigma:hw-inbox-rule-forwarding")
+    plain = _by(detected, "sigma:hw-inbox-rule")
+    hiding = _by(detected, "sigma:hw-inbox-rule-hiding")
     assert len(forwarding) == 1 and _values(forwarding[0], "user") >= {"victim@example.com"}
     assert forwarding[0].severity == "high"
     users = set().union(*(_values(alert, "user") for alert in hiding))
@@ -651,14 +651,14 @@ def test_sentinel_office_activity_parameters_and_folder(tmp_path: Path) -> None:
 
 
 def test_one_application_reading_many_mailboxes(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-MAIL-001")
+    found = _by(detected, "HW-MAIL-001")
     assert len(found) == 1
     assert "app-sweep" in found[0].description
     assert "6 mailboxes" in found[0].description
 
 
 def test_single_rc4_ticket(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-KERB-002")
+    found = _by(detected, "HW-KERB-002")
     assert len(found) == 1
     assert found[0].severity == "medium"
     assert _values(found[0], "user") == {"roaster"}
@@ -666,13 +666,13 @@ def test_single_rc4_ticket(detected: list[StoredAlert]) -> None:
 
 
 def test_dcsync_in_text_but_not_between_domain_controllers(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "sigma:tw-dcsync")
+    found = _by(detected, "sigma:hw-dcsync")
     assert len(found) == 1
     assert _values(found[0], "user") >= {"operator"}
 
 
 def test_amsi_tampering_in_a_script_block(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "sigma:tw-powershell-amsi")
+    found = _by(detected, "sigma:hw-powershell-amsi")
     assert len(found) == 1
     assert _values(found[0], "host") == {"ws-attack"}
 

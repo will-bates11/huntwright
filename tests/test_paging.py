@@ -10,9 +10,9 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from tracewright.report import build_report, render_markdown
-from tracewright.store import CaseStore
-from tracewright.web.server import _graph, _handler_factory, _summary
+from huntwright.report import build_report, render_markdown
+from huntwright.store import CaseStore
+from huntwright.web.server import _graph, _handler_factory, _summary
 
 
 def _seed(store: CaseStore, count: int) -> None:
@@ -51,7 +51,7 @@ def _seed(store: CaseStore, count: int) -> None:
         [
             (
                 f"a{index:05d}",
-                "TW-TEST",
+                "HW-TEST",
                 f"alert {index}",
                 "low",
                 when,

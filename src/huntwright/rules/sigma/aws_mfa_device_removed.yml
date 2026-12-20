@@ -1,0 +1,23 @@
+title: AWS MFA device deactivated or deleted
+id: hw-aws-mfa-device-removed
+description: >-
+  An MFA device was deactivated or a virtual MFA device was deleted. An attacker who holds
+  a password removes MFA so the account can be used without the owner's device. Replacing
+  a lost phone does the same, so this is medium.
+status: stable
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    event.action:
+      - DeactivateMFADevice
+      - DeleteVirtualMFADevice
+  filter_failed:
+    event.outcome: failure
+  condition: selection and not filter_failed
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.persistence
+  - attack.t1556.006

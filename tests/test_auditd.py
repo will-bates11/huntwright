@@ -15,14 +15,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tracewright.detect.run import _sigma_hits
-from tracewright.detect.sigma import RuleError, compile_rule
-from tracewright.ingest import auditd
-from tracewright.ingest.applog import APPLOG_KEY
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.redact import redact_arguments
-from tracewright.store import CaseStore
+from huntwright.detect.run import _sigma_hits
+from huntwright.detect.sigma import RuleError, compile_rule
+from huntwright.ingest import auditd
+from huntwright.ingest.applog import APPLOG_KEY
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.redact import redact_arguments
+from huntwright.store import CaseStore
 
 _PASSWORD = "Synth" + "Value9x"
 _GS = "\x1d"

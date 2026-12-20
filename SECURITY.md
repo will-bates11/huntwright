@@ -2,11 +2,11 @@
 
 ## Reporting
 
-Report vulnerabilities privately, either with GitHub's [private report form](https://github.com/will-bates11/tracewright/security/advisories/new) or by mail to william.bates11@outlook.com. Do not open a public issue for one. Please include the version, the command you ran, and the impact. Do not include live secrets from a case file in the report. A redacted marker or a description of the field is enough.
+Report vulnerabilities privately, either with GitHub's [private report form](https://github.com/will-bates11/huntwright/security/advisories/new) or by mail to william.bates11@outlook.com. Do not open a public issue for one. Please include the version, the command you ran, and the impact. Do not include live secrets from a case file in the report. A redacted marker or a description of the field is enough.
 
 ## Model
 
-Tracewright is a local investigation tool. The person who can read the case file and the process can see the investigation.
+Huntwright is a local investigation tool. The person who can read the case file and the process can see the investigation.
 
 - The UI binds to loopback, with no sign-in, unless `--allow-remote` is passed. A remote bind needs one access token, which every operator shares, and sends it in the clear unless `--tls-cert` and `--tls-key` are given. It is not built to face the internet; keep it on a trusted network.
 - Hunt accepts one `SELECT` or `WITH` statement. Writes and readers that open other files are rejected.

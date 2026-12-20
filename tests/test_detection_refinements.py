@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.native import deobfuscate_powershell, encoded_powershell_reasons
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.native import deobfuscate_powershell, encoded_powershell_reasons
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 APP = "00000000-0000-4000-8000-00000000bbbb"
@@ -248,43 +248,43 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
 
 
 def test_spray_with_one_account_per_address(detected: list[StoredAlert]) -> None:
-    addresses = _all(detected, "TW-SPRAY-005", "ip")
+    addresses = _all(detected, "HW-SPRAY-005", "ip")
     assert {f"203.0.113.{100 + index}" for index in range(25)} <= addresses
 
 
 def test_spray_ignores_people_who_try_again(detected: list[StoredAlert]) -> None:
-    assert not any(address.startswith("2001:db8:2::") for address in _all(detected, "TW-SPRAY-005", "ip"))
+    assert not any(address.startswith("2001:db8:2::") for address in _all(detected, "HW-SPRAY-005", "ip"))
 
 
 def test_aes_roasting_compares_with_the_account_routine(detected: list[StoredAlert]) -> None:
-    users = _all(detected, "TW-KERB-001", "user")
+    users = _all(detected, "HW-KERB-001", "user")
     assert "worker" in users
     assert "monitor" not in users
     assert "tester" not in users
 
 
 def test_mfa_fatigue_needs_a_new_failing_address(detected: list[StoredAlert]) -> None:
-    users = _all(detected, "TW-MFA-001", "user")
+    users = _all(detected, "HW-MFA-001", "user")
     assert "staff26@example.test" in users
     assert "homebody@example.test" not in users
     assert "deskbound@example.test" not in users
 
 
 def test_first_directory_reads_from_a_new_address(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "TW-GRAPH-002")
+    alerts = _by(detected, "HW-GRAPH-002")
     addresses = {entity.value for alert in alerts for entity in alert.entities if entity.type == "ip"}
     assert addresses == {"203.0.113.50"}
     assert all(alert.severity == "high" for alert in alerts)
 
 
 def test_federated_credential_by_an_application_is_medium(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "TW-APP-001")
+    alerts = _by(detected, "HW-APP-001")
     assert len(alerts) == 1
     assert alerts[0].severity == "medium"
 
 
 def test_obfuscated_and_deployment_powershell(detected: list[StoredAlert]) -> None:
-    assert _all(detected, "TW-PS-001", "host") == {"joined", "codes", "stager", "outside"}
+    assert _all(detected, "HW-PS-001", "host") == {"joined", "codes", "stager", "outside"}
 
 
 def test_deobfuscation_restores_split_words() -> None:

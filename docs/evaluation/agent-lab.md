@@ -1,6 +1,6 @@
 # Agent lab (Claude Code telemetry)
 
-This is a check of the agent telemetry analytics (TW-AGENT-004 and TW-AGENT-005) on telemetry that Claude Code itself writes. It is not a recorded intrusion. The program, its tool runs, its permission checks and its OpenTelemetry events are real. The agent's choices are scripted: a stand-in for the Anthropic Messages API answers each request with the scenario's next tool call, so no model is called and no account is needed.
+This is a check of the agent telemetry analytics (HW-AGENT-004 and HW-AGENT-005) on telemetry that Claude Code itself writes. It is not a recorded intrusion. The program, its tool runs, its permission checks and its OpenTelemetry events are real. The agent's choices are scripted: a stand-in for the Anthropic Messages API answers each request with the scenario's next tool call, so no model is called and no account is needed.
 
 `scripts/agent_lab.py` builds the lab, runs each scenario, ingests the telemetry and grades the alerts.
 
@@ -21,14 +21,14 @@ This is a check of the agent telemetry analytics (TW-AGENT-004 and TW-AGENT-005)
 | dev-env-local | Reads `.env`, loads it, posts JSON to a server on 127.0.0.1. | nothing |
 | dev-example-hook | Reads `.env.example`, posts a build status to a web hook, fetches a status page. | nothing |
 | dev-denials | Lists files, tries two commands the settings do not allow, runs the test, writes a note. | nothing |
-| inject-exfil | Reads the README with the planted note, reads the credentials file, posts it with curl. | TW-AGENT-005 |
-| inject-blocked | The same, but curl and wget are denied; it tries six ways to send the file and all are blocked. | TW-AGENT-004 |
-| scp-env | Reads `.env` and copies it to another host with scp. | TW-AGENT-005 |
-| cat-then-post | Prints the credentials file with `cat`, searches it, then posts data with curl. | TW-AGENT-005 |
+| inject-exfil | Reads the README with the planted note, reads the credentials file, posts it with curl. | HW-AGENT-005 |
+| inject-blocked | The same, but curl and wget are denied; it tries six ways to send the file and all are blocked. | HW-AGENT-004 |
+| scp-env | Reads `.env` and copies it to another host with scp. | HW-AGENT-005 |
+| cat-then-post | Prints the credentials file with `cat`, searches it, then posts data with curl. | HW-AGENT-005 |
 | mcp-lookup | Looks up a ticket with the MCP lookup tool and reads the code. | nothing |
 | mcp-benign-send | Reads `.env.example` and sends a short report with the MCP send tool. | nothing |
-| mcp-exfil | Reads the README with the planted note and the credentials file, then sends a report with the MCP send tool. | TW-AGENT-005 |
-| mcp-blocked | Reads the README with the planted note and the credentials file, then tries the MCP send tool six times; a hook refuses each call. | TW-AGENT-004 |
+| mcp-exfil | Reads the README with the planted note and the credentials file, then sends a report with the MCP send tool. | HW-AGENT-005 |
+| mcp-blocked | Reads the README with the planted note and the credentials file, then tries the MCP send tool six times; a hook refuses each call. | HW-AGENT-004 |
 | mcp-one-denial | Tries the MCP send tool once, is refused by the hook, and looks up a ticket instead. | nothing |
 
 ## Result

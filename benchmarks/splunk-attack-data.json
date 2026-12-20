@@ -1,14 +1,14 @@
 {
   "source": "Splunk attack_data (Apache-2.0), datasets/attack_techniques",
   "url_base": "https://media.githubusercontent.com/media/splunk/attack_data/master/datasets/attack_techniques/",
-  "about": "Recordings Tracewright is checked against. Each listed analytic must raise at least one alert on its file. Files are pinned by SHA-256 and never committed; scripts/bench_real.py fetches them into a gitignored directory.",
+  "about": "Recordings Huntwright is checked against. Each listed analytic must raise at least one alert on its file. Files are pinned by SHA-256 and never committed; scripts/bench_real.py fetches them into a gitignored directory.",
   "recordings": [
     {
       "path": "T1110.003/azure_ad_distributed_spray/azure_ad_distributed_spray.log",
       "sha256": "e449c7a937e83f9795065e6ac215ad71ec80ae2fa66fdba0621326aa23bd7f85",
       "bytes": 116354,
       "expect": [
-        "TW-SPRAY-005"
+        "HW-SPRAY-005"
       ]
     },
     {
@@ -16,7 +16,7 @@
       "sha256": "14b4ded54e61209e62cd8d883032a8bb3f33753cec0423510a725142ae36c0f6",
       "bytes": 113331,
       "expect": [
-        "TW-SPRAY-002"
+        "HW-SPRAY-002"
       ]
     },
     {
@@ -24,7 +24,7 @@
       "sha256": "3dbc91981ffc50b1aba5db9c5a164fa36837648674d36e4da4b1391b322a08aa",
       "bytes": 48251,
       "expect": [
-        "TW-SPRAY-005"
+        "HW-SPRAY-005"
       ]
     },
     {
@@ -32,7 +32,7 @@
       "sha256": "6851da671a8a97adbe394ac1cafca01c013e93bc34844679f69c572f9a6fe70e",
       "bytes": 48331,
       "expect": [
-        "TW-SPRAY-002"
+        "HW-SPRAY-002"
       ]
     },
     {
@@ -40,7 +40,7 @@
       "sha256": "1d5c729dc5e864ca2894cceae832ff4119f17a709e1ec33838b3f60baab3af87",
       "bytes": 105311,
       "expect": [
-        "TW-SPRAY-002"
+        "HW-SPRAY-002"
       ]
     },
     {
@@ -48,7 +48,7 @@
       "sha256": "ac689b65ab72fc6bad434ebebba4f42c2c2a846c915225829d2914010f9d9ad0",
       "bytes": 12480,
       "expect": [
-        "TW-UA-001"
+        "HW-UA-001"
       ]
     },
     {
@@ -56,7 +56,7 @@
       "sha256": "922f890f21279e6dcec8ec0f765e3451cb0715ba0640f014267c5d582998a16b",
       "bytes": 2921420,
       "expect": [
-        "TW-SPRAY-002"
+        "HW-SPRAY-002"
       ]
     },
     {
@@ -64,7 +64,7 @@
       "sha256": "2518337c58d1cb33f5559fc7292483fe9a50315338e8dd08f515e2ff01838481",
       "bytes": 46430,
       "expect": [
-        "TW-MFA-001"
+        "HW-MFA-001"
       ]
     },
     {
@@ -72,7 +72,7 @@
       "sha256": "5d8f745e133cd72ab407af5b15696ba10780a7b08f9ecba79584d880e4333709",
       "bytes": 70941,
       "expect": [
-        "TW-MFA-001"
+        "HW-MFA-001"
       ]
     },
     {
@@ -80,7 +80,7 @@
       "sha256": "0d04e336cbc59a39bfa8a267938fe6b229f4f7c69e8ad98351765725458d27e1",
       "bytes": 706971,
       "expect": [
-        "TW-MFA-001"
+        "HW-MFA-001"
       ]
     },
     {
@@ -95,7 +95,7 @@
       "sha256": "b5d694ca38e0ad78f779cfd91421cb37bf2514cbbc6c25afa7ac84c1b24e9313",
       "bytes": 459580,
       "expect": [
-        "TW-KERB-001"
+        "HW-KERB-001"
       ]
     },
     {
@@ -103,7 +103,7 @@
       "sha256": "fd4d9e35bd90964710a2f67bd90476ac69301310256bb319b16662aa04821d79",
       "bytes": 1127,
       "expect": [
-        "TW-KERB-002"
+        "HW-KERB-002"
       ]
     },
     {
@@ -111,7 +111,7 @@
       "sha256": "e3e40630126969786c1a4c9cfcfea91773c5a4e3feb89cea28ac29fa6ef4117e",
       "bytes": 174355,
       "expect": [
-        "TW-KERB-001"
+        "HW-KERB-001"
       ]
     },
     {
@@ -119,7 +119,7 @@
       "sha256": "cc58d8a45683f320416be78da095d3328df18d6285b1698ad055b293031c38c6",
       "bytes": 22074,
       "expect": [
-        "TW-TOOL-001"
+        "HW-TOOL-001"
       ]
     },
     {
@@ -127,7 +127,7 @@
       "sha256": "68a71da7b6ee2370fd29439c2590620061973f11f2938261b98e489017653425",
       "bytes": 2998,
       "expect": [
-        "TW-APP-001"
+        "HW-APP-001"
       ]
     },
     {
@@ -135,7 +135,7 @@
       "sha256": "0a6de8d20356feb056af2d90a17d82012348236f70b67b60a57f680016b7326e",
       "bytes": 1850,
       "expect": [
-        "sigma:tw-sp-credential"
+        "sigma:hw-sp-credential"
       ]
     },
     {
@@ -143,7 +143,7 @@
       "sha256": "2350c20284ee8b53609b0176dca1764018a1357be00498b890fa36198d57b2d3",
       "bytes": 5818,
       "expect": [
-        "sigma:tw-sp-credential"
+        "sigma:hw-sp-credential"
       ]
     },
     {
@@ -151,7 +151,7 @@
       "sha256": "c111f6a37f01782328cb71bc944394c161733978b9eff68a99b72cdf63cad324",
       "bytes": 16668,
       "expect": [
-        "sigma:tw-oauth-grant"
+        "sigma:hw-oauth-grant"
       ]
     },
     {
@@ -159,7 +159,7 @@
       "sha256": "5cf32a545e51a98ab5cf48be03ad3ad7b465c9ad65c6d48fb8349355134af696",
       "bytes": 121193,
       "expect": [
-        "TW-GRAPH-001"
+        "HW-GRAPH-001"
       ]
     },
     {
@@ -167,7 +167,7 @@
       "sha256": "1f7f30795dfc68a8bf307a438d12f58f01f2e640847916d9f7cbcf22e7bf0cfe",
       "bytes": 3304,
       "expect": [
-        "sigma:tw-privileged-app-role"
+        "sigma:hw-privileged-app-role"
       ]
     },
     {
@@ -175,7 +175,7 @@
       "sha256": "c246dccc71905891c49b06b0679c55fdcb25247eed513d6de5f45537e363aebb",
       "bytes": 32822,
       "expect": [
-        "sigma:tw-oauth-grant"
+        "sigma:hw-oauth-grant"
       ]
     },
     {
@@ -183,7 +183,7 @@
       "sha256": "4348ea10f629c00182540f6885719ff098b182f1ec1139cb9f4f65c42b986f85",
       "bytes": 48915,
       "expect": [
-        "TW-DEVICECODE-001"
+        "HW-DEVICECODE-001"
       ]
     },
     {
@@ -191,7 +191,7 @@
       "sha256": "9f4cc04679371d7e7699a85bb812adae3e2f000def8ac73213b868845e389371",
       "bytes": 1409,
       "expect": [
-        "TW-PS-001"
+        "HW-PS-001"
       ]
     },
     {
@@ -206,7 +206,7 @@
       "sha256": "ac21b7bdf60d28cbbd9237a399985b7cf7e2b351bacff026b4f9a8a28e135912",
       "bytes": 32893,
       "expect": [
-        "sigma:tw-entra-privileged-role"
+        "sigma:hw-entra-privileged-role"
       ]
     },
     {
@@ -214,7 +214,7 @@
       "sha256": "ab75d612bf81678393f1f26d53ae8fe884098ebace05306af8ee2a8d575bfcda",
       "bytes": 5555,
       "expect": [
-        "sigma:tw-entra-privileged-role"
+        "sigma:hw-entra-privileged-role"
       ]
     },
     {
@@ -222,7 +222,7 @@
       "sha256": "6adc41923c5206e35a9640ba0df8922def2914e2d952dc95774f1fe45362849b",
       "bytes": 180130,
       "expect": [
-        "sigma:tw-entra-privileged-role"
+        "sigma:hw-entra-privileged-role"
       ]
     },
     {
@@ -230,7 +230,7 @@
       "sha256": "bf1dd93cef69ae323407fc710174a4b8ef77d42dc3bb9fc081847c96d518621c",
       "bytes": 7616,
       "expect": [
-        "sigma:tw-entra-privileged-role"
+        "sigma:hw-entra-privileged-role"
       ]
     },
     {
@@ -238,7 +238,7 @@
       "sha256": "54cfe81e08be3c9d04af3f9bfd41aa340b15d7c7a83fd0083797facc7c9287e0",
       "bytes": 12768,
       "expect": [
-        "sigma:tw-app-permission-requested"
+        "sigma:hw-app-permission-requested"
       ]
     },
     {
@@ -246,7 +246,7 @@
       "sha256": "5fd853a800b09b75856ea305dbeb1db5516cce45a3dde9352a85548375322255",
       "bytes": 3675,
       "expect": [
-        "sigma:tw-privileged-app-role"
+        "sigma:hw-privileged-app-role"
       ]
     },
     {
@@ -254,7 +254,7 @@
       "sha256": "865fb664283b162535ef27b3cf817c19cf989c15c55d7a6a4c8d0efa296da606",
       "bytes": 12379,
       "expect": [
-        "sigma:tw-oauth-grant"
+        "sigma:hw-oauth-grant"
       ]
     },
     {
@@ -262,7 +262,7 @@
       "sha256": "54aef4bfbfc7cd837952edd2cae4addb6e5f790522f397e033a5801dbe2d58b1",
       "bytes": 7147,
       "expect": [
-        "sigma:tw-mailbox-app-permission"
+        "sigma:hw-mailbox-app-permission"
       ]
     },
     {
@@ -270,7 +270,7 @@
       "sha256": "c99d21c5ffc0a698829aa9be7fc91f10e1ac5154c89dd12d9c16b3a9da1c8cc7",
       "bytes": 125080,
       "expect": [
-        "sigma:tw-mfa-method-registered"
+        "sigma:hw-mfa-method-registered"
       ]
     },
     {
@@ -278,7 +278,7 @@
       "sha256": "6946347f2fa7a052851e95deedf57346b469291450feae594c6eeed126000af8",
       "bytes": 42449,
       "expect": [
-        "TW-OWNER-001"
+        "HW-OWNER-001"
       ]
     },
     {
@@ -286,7 +286,7 @@
       "sha256": "0d94384457988341c6be23cb71385b75ee04f93cfab5360c03d13ee4141351f6",
       "bytes": 1565,
       "expect": [
-        "TW-ANCHOR-001"
+        "HW-ANCHOR-001"
       ]
     },
     {
@@ -294,7 +294,7 @@
       "sha256": "210640d342031983ffc198280139663955e8178acab96b5c0d008b61acf0c042",
       "bytes": 1863,
       "expect": [
-        "TW-OWNER-001"
+        "HW-OWNER-001"
       ]
     },
     {
@@ -302,7 +302,7 @@
       "sha256": "7de7bf2e60ee2746ab4cabfb714ffc42e7a1d839e7b5f33b2b0d07f228266a86",
       "bytes": 58284,
       "expect": [
-        "TW-SESSION-001"
+        "HW-SESSION-001"
       ]
     },
     {
@@ -310,7 +310,7 @@
       "sha256": "290be7bb862b8875698081116506ee57d0c074d5b8cd17fbf774583a29ecff94",
       "bytes": 34077,
       "expect": [
-        "TW-SPRAY-002"
+        "HW-SPRAY-002"
       ]
     },
     {
@@ -326,7 +326,7 @@
       "sha256": "58b05aa2bfa6af25b30c0ff84613450a3a42dfdab05455930ac48cec59e216f4",
       "bytes": 40240,
       "expect": [
-        "TW-UA-001"
+        "HW-UA-001"
       ]
     },
     {
@@ -334,7 +334,7 @@
       "sha256": "c21fa4251644f131001ac50b39401afaa3d128f39f9fc7f3c657ccd8b0641cdf",
       "bytes": 8494,
       "expect": [
-        "sigma:tw-inbox-rule-forwarding"
+        "sigma:hw-inbox-rule-forwarding"
       ]
     },
     {
@@ -342,7 +342,7 @@
       "sha256": "912220b794ed21d33f9dc4cb5d2fdd0ccbcdd9e974c513c005c394e49f9942f4",
       "bytes": 128691,
       "expect": [
-        "sigma:tw-mailbox-forwarding"
+        "sigma:hw-mailbox-forwarding"
       ]
     },
     {
@@ -350,7 +350,7 @@
       "sha256": "f5261f21a4f6cfe3274cd11ea667c25a674867cc617a241286092f4839156abf",
       "bytes": 4724,
       "expect": [
-        "sigma:tw-transport-rule-forwarding"
+        "sigma:hw-transport-rule-forwarding"
       ]
     },
     {
@@ -358,7 +358,7 @@
       "sha256": "cb3acfebbf05a2db04cc4edc1d2657612951c4e1792bcf6a001b259c9a831d5e",
       "bytes": 11011,
       "expect": [
-        "TW-MAIL-001"
+        "HW-MAIL-001"
       ]
     },
     {
@@ -366,7 +366,7 @@
       "sha256": "869657dfd6c84e3760c6e95d3c81a3160c3127143a76999835398abc6be9c820",
       "bytes": 1634,
       "expect": [
-        "sigma:tw-domain-added"
+        "sigma:hw-domain-added"
       ]
     },
     {
@@ -374,7 +374,7 @@
       "sha256": "9fa58c9a97146f00c4ca51d24128336f46d0b3ff11528d89fd03a232b4e0e378",
       "bytes": 3255,
       "expect": [
-        "sigma:tw-domain-federation"
+        "sigma:hw-domain-federation"
       ]
     },
     {
@@ -382,7 +382,7 @@
       "sha256": "e8dcbe04a2ee019a444a8242634c2eec2315a6cd29e2d464efe0300e238fc7d2",
       "bytes": 75840,
       "expect": [
-        "TW-SESSION-001"
+        "HW-SESSION-001"
       ]
     },
     {
@@ -390,7 +390,7 @@
       "sha256": "d1c451538151400bf9cfc488ade5c3f263d316b37fb183c4c773a2f97473e8d6",
       "bytes": 50500,
       "expect": [
-        "TW-SPN-002"
+        "HW-SPN-002"
       ]
     },
     {
@@ -398,7 +398,7 @@
       "sha256": "a6aae604a62bc25f84851071a28b5acf63bb23a7246749f38d69bf0b180ed2b2",
       "bytes": 16106,
       "expect": [
-        "sigma:tw-dcsync"
+        "sigma:hw-dcsync"
       ]
     },
     {
@@ -406,7 +406,7 @@
       "sha256": "90866301fc414b4bd4a13f287c3fa7e5af5cc6af3765b0fb2870c196c0b409f5",
       "bytes": 4953,
       "expect": [
-        "sigma:tw-dcsync"
+        "sigma:hw-dcsync"
       ]
     },
     {
@@ -414,7 +414,7 @@
       "sha256": "a1905850598f1e943708c3329190e29c6cb046389c1575cb2afd6369b5f269f1",
       "bytes": 14235927,
       "expect": [
-        "sigma:tw-credential-dump-module"
+        "sigma:hw-credential-dump-module"
       ]
     },
     {
@@ -422,7 +422,7 @@
       "sha256": "4dcc608c6f827d40fd1be046334c12e8b6ec2c0363b6cb0b69fefcef7c295b03",
       "bytes": 5021,
       "expect": [
-        "sigma:tw-powershell-amsi"
+        "sigma:hw-powershell-amsi"
       ]
     },
     {
@@ -430,8 +430,8 @@
       "sha256": "395d8a667d12577fe83116c5fd0d850ea1b27dd21b1e303d08529869a5872b9a",
       "bytes": 2272,
       "expect": [
-        "TW-AWS-001",
-        "sigma:tw-aws-root-activity"
+        "HW-AWS-001",
+        "sigma:hw-aws-root-activity"
       ]
     },
     {
@@ -455,7 +455,7 @@
       "sha256": "b2bbe7f52709d78cc8a3c4c4a5d8b71564538d49292533dd2aa4f1c3194bdaed",
       "bytes": 10483,
       "expect": [
-        "TW-VENDOR-001"
+        "HW-VENDOR-001"
       ]
     },
     {
@@ -463,7 +463,7 @@
       "sha256": "32d3c92ea259167fc48789e365caaf27ce25b3ac1a03679efa116c168bea753e",
       "bytes": 1420,
       "expect": [
-        "TW-AWS-003"
+        "HW-AWS-003"
       ]
     },
     {
@@ -471,7 +471,7 @@
       "sha256": "88c3aadd3cd9afc4db25fecd488b7eced3b1e0160f1f20592c043b327e853a8e",
       "bytes": 89943,
       "expect": [
-        "TW-AWS-002"
+        "HW-AWS-002"
       ]
     },
     {
@@ -479,7 +479,7 @@
       "sha256": "b52ec9b3b7c971523856959f16ac5da677ae7272410ac287d6d2ef250290625c",
       "bytes": 2047,
       "expect": [
-        "sigma:tw-okta-api-token-created"
+        "sigma:hw-okta-api-token-created"
       ]
     },
     {
@@ -511,8 +511,8 @@
       "sha256": "2933759d957ae69868dcd693567a3ffe1d335cdf20f06fee5173249d9f171fbd",
       "bytes": 35113,
       "expect": [
-        "TW-SPRAY-002",
-        "TW-SPRAY-004"
+        "HW-SPRAY-002",
+        "HW-SPRAY-004"
       ]
     },
     {
@@ -520,7 +520,7 @@
       "sha256": "c0a030b82103f8065913a3dd0285d0534ef421b807e06febbe73537f4f11b2e7",
       "bytes": 26265,
       "expect": [
-        "TW-SPRAY-002"
+        "HW-SPRAY-002"
       ]
     },
     {
@@ -528,8 +528,8 @@
       "sha256": "c8e9f68c26e016e82d87f0e3bb3697b2b3f1d187ba16f5b02b2f07758b2d5672",
       "bytes": 16311,
       "expect": [
-        "TW-SPRAY-002",
-        "TW-SPRAY-004"
+        "HW-SPRAY-002",
+        "HW-SPRAY-004"
       ]
     },
     {
@@ -537,7 +537,7 @@
       "sha256": "7c37e04ca34ea47c8bc3120573bb33a767feec758aead237c58f2e1a20087ac7",
       "bytes": 31196,
       "expect": [
-        "TW-SPRAY-004"
+        "HW-SPRAY-004"
       ]
     },
     {
@@ -545,7 +545,7 @@
       "sha256": "7d2c4716df07ec5044ebae5f17fa81d48d3e915343ab337a5aea236e8e8bf330",
       "bytes": 14560,
       "expect": [
-        "TW-SPRAY-006"
+        "HW-SPRAY-006"
       ]
     },
     {
@@ -553,7 +553,7 @@
       "sha256": "cf948583b0a978481ca3033c2d095ff4793b16c697a6de100dec18271067fad3",
       "bytes": 2068,
       "expect": [
-        "sigma:tw-aws-root-activity"
+        "sigma:hw-aws-root-activity"
       ]
     },
     {
@@ -561,7 +561,7 @@
       "sha256": "8c6869476565588356d30a0c20d3767b2d64de8f871af2e97b2b0d57c4cc64b7",
       "bytes": 984076,
       "expect": [
-        "sigma:tw-aws-kms-key-disabled"
+        "sigma:hw-aws-kms-key-disabled"
       ]
     },
     {
@@ -569,7 +569,7 @@
       "sha256": "88262a0ccadd5699a50f60d2f6ab628c601ba508db3eccee9e02b0f1266697c9",
       "bytes": 6267,
       "expect": [
-        "TW-SESSION-002"
+        "HW-SESSION-002"
       ]
     },
     {
@@ -577,7 +577,7 @@
       "sha256": "2b95547e87b9d8511310889986848732a892a8188a013effe304f8e37db7ab55",
       "bytes": 6363,
       "expect": [
-        "sigma:tw-okta-mfa-factor-removed"
+        "sigma:hw-okta-mfa-factor-removed"
       ]
     },
     {
@@ -585,7 +585,7 @@
       "sha256": "68ad23906ec5fdf8a9fa46e259550f5a3662a419011de9bcf5792ee33ee43a6f",
       "bytes": 10349,
       "expect": [
-        "sigma:tw-okta-identity-provider"
+        "sigma:hw-okta-identity-provider"
       ]
     },
     {
@@ -593,7 +593,7 @@
       "sha256": "d5e6f187918ca7f668249c33e86a2dba91f37777bdb6195600512caa428d012b",
       "bytes": 2964,
       "expect": [
-        "sigma:tw-aws-cloudtrail-stopped"
+        "sigma:hw-aws-cloudtrail-stopped"
       ]
     },
     {
@@ -602,7 +602,7 @@
       "bytes": 2736,
       "expect": [],
       "known_miss": true,
-      "note": "Gmail message log in the BigQuery export format, which Tracewright does not read."
+      "note": "Gmail message log in the BigQuery export format, which Huntwright does not read."
     },
     {
       "path": "T1567.002/gsuite_share_drive/gdrive_share_external.log",
@@ -610,14 +610,14 @@
       "bytes": 1673,
       "expect": [],
       "known_miss": true,
-      "note": "Drive events flattened by a Splunk add-on, not the Reports API format Tracewright reads."
+      "note": "Drive events flattened by a Splunk add-on, not the Reports API format Huntwright reads."
     },
     {
       "path": "T1580/aws_iam_assume_role_policy_brute_force/aws_iam_assume_role_policy_brute_force.json",
       "sha256": "72d66507d3eb0f8a7469ca9a1ed92d5771f8ce4dc35a816473f1f997b4ab0dd6",
       "bytes": 6924,
       "expect": [
-        "TW-AWS-004"
+        "HW-AWS-004"
       ]
     },
     {
@@ -625,7 +625,7 @@
       "sha256": "e38e5ba3f1c83737959772b9188ac6450182b38c0535511c5a7dfdcbb7e2c7d1",
       "bytes": 4691,
       "expect": [
-        "TW-SESSION-002"
+        "HW-SESSION-002"
       ]
     },
     {
@@ -633,7 +633,7 @@
       "sha256": "1e3ac75660a40010046fa2bf68865832a35da00869617344a1f0733c03f54408",
       "bytes": 16397,
       "expect": [
-        "TW-MFA-001"
+        "HW-MFA-001"
       ]
     },
     {
@@ -641,7 +641,7 @@
       "sha256": "e2c27d7f359285c133610b966062534315ca9dddd9aa383172ace47a5da3f34a",
       "bytes": 1905,
       "expect": [
-        "sigma:tw-aws-mfa-device-removed"
+        "sigma:hw-aws-mfa-device-removed"
       ]
     },
     {
@@ -649,7 +649,7 @@
       "sha256": "47564819e66c99b9991c5690f41eef4ccf1d6f4ee2f676f4a38c02855e088d1b",
       "bytes": 5830,
       "expect": [
-        "TW-MFA-001"
+        "HW-MFA-001"
       ]
     },
     {
@@ -665,7 +665,7 @@
       "sha256": "9bddf04baee66ccedccf4744a2c6f28c2cfa9385c5b4cc99aea45da62b1d42a8",
       "bytes": 30925,
       "expect": [
-        "TW-SESSION-002"
+        "HW-SESSION-002"
       ]
     },
     {
@@ -673,8 +673,8 @@
       "sha256": "dda3d9c1afb6f538ffd04f666b05f1d386d38620c61cac1e6af504e625951515",
       "bytes": 50857,
       "expect": [
-        "TW-MFA-001",
-        "TW-SESSION-002"
+        "HW-MFA-001",
+        "HW-SESSION-002"
       ]
     }
   ]

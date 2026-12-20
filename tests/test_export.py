@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
-from tracewright.cli import main as cli_main
-from tracewright.export import ecs_document, iter_ecs, iter_ocsf, ocsf_finding
-from tracewright.files import case_db_path
-from tracewright.store import CaseStore
+from huntwright.cli import main as cli_main
+from huntwright.export import ecs_document, iter_ecs, iter_ocsf, ocsf_finding
+from huntwright.files import case_db_path
+from huntwright.store import CaseStore
 
 SECRET = "password=" + "SyntheticValue123"
 
@@ -20,7 +20,7 @@ SECRET = "password=" + "SyntheticValue123"
 def _insert(store: CaseStore, **values: Any) -> None:
     row = {
         "alert_id": "a1",
-        "analytic_id": "sigma:tw-test",
+        "analytic_id": "sigma:hw-test",
         "title": "Test alert",
         "severity": "high",
         "event_time": datetime(2026, 1, 2, 3, 4, 5, 678000),
@@ -60,7 +60,7 @@ def test_ecs_document(store: CaseStore) -> None:
     assert doc["event"]["severity"] == 4
     assert doc["event"]["end"] == "2026-01-02T03:09:00.000Z"
     assert doc["rule"] == {
-        "id": "sigma:tw-test",
+        "id": "sigma:hw-test",
         "name": "Test alert",
         "ruleset": "sigma",
         "description": "A synthetic alert.",
@@ -74,7 +74,7 @@ def test_ecs_document(store: CaseStore) -> None:
     assert threat["technique"]["subtechnique"]["reference"] == ["https://attack.mitre.org/techniques/T1003/001/"]
     assert doc["host"] == {"name": "ws01.example.test"} and doc["user"] == {"name": "alex"}
     assert doc["related"] == {"hosts": ["ws01.example.test"], "user": ["alex"], "ip": ["192.0.2.10"]}
-    assert doc["tracewright"]["resources"] == ["C:\\Windows\\System32\\lsass.exe"]
+    assert doc["huntwright"]["resources"] == ["C:\\Windows\\System32\\lsass.exe"]
 
 
 def test_ocsf_finding(store: CaseStore) -> None:
@@ -85,10 +85,10 @@ def test_ocsf_finding(store: CaseStore) -> None:
     assert finding["time"] == 1767323045678
     assert finding["end_time"] == 1767323340000
     assert finding["metadata"]["version"] == "1.5.0"
-    assert finding["metadata"]["product"]["vendor_name"] == "Tracewright"
+    assert finding["metadata"]["product"]["vendor_name"] == "Huntwright"
     info = finding["finding_info"]
     assert info["uid"] == "a1" and info["title"] == "Test alert"
-    assert info["analytic"]["uid"] == "sigma:tw-test" and info["analytic"]["type_id"] == 1
+    assert info["analytic"]["uid"] == "sigma:hw-test" and info["analytic"]["type_id"] == 1
     assert info["attacks"] == [
         {
             "technique": {"uid": "T1003", "src_url": "https://attack.mitre.org/techniques/T1003/"},
@@ -111,7 +111,7 @@ def test_ocsf_finding(store: CaseStore) -> None:
 def test_tactics_without_a_single_pairing_are_listed_apart() -> None:
     alert = {
         "alert_id": "a2",
-        "analytic_id": "TW-X",
+        "analytic_id": "HW-X",
         "title": "x",
         "severity": "medium",
         "start": datetime(2026, 1, 1),
@@ -150,7 +150,7 @@ def test_bad_entities_do_not_break_the_export(tmp_path: Path) -> None:
     first = next(doc for doc in ecs if doc["event"]["id"] == "b1")
     # An address that does not parse never reaches an ECS ip field.
     assert "related" not in first
-    assert first["tracewright"]["addresses"] == ["999.1.1.1"]
+    assert first["huntwright"]["addresses"] == ["999.1.1.1"]
     assert first["event"]["severity"] == 0 and "threat" not in first
     finding = next(doc for doc in ocsf if doc["finding_info"]["uid"] == "b1")
     assert finding["severity_id"] == 0 and finding["severity"] == "Unknown"
@@ -184,7 +184,7 @@ def test_report_cli_writes_one_alert_per_line(tmp_path: Path, fmt: str) -> None:
 
 
 def test_exports_carry_redacted_evidence(tmp_path: Path) -> None:
-    from tracewright.models import Event
+    from huntwright.models import Event
 
     password = "Synth" + "Value9x"
     case = CaseStore(tmp_path / "case.duckdb")
@@ -207,7 +207,7 @@ def test_exports_carry_redacted_evidence(tmp_path: Path) -> None:
     (doc,) = list(iter_ecs(case))
     (finding,) = list(iter_ocsf(case))
     assert password not in json.dumps(doc) and password not in json.dumps(finding)
-    (line,) = doc["tracewright"]["evidence"]["events"]
+    (line,) = doc["huntwright"]["evidence"]["events"]
     assert line["host"] == "ws01.example.test" and "[REDACTED:password@" in line["command_line"]
     (entry,) = finding["evidences"]
     assert entry["name"] == "Matched event"
@@ -221,5 +221,5 @@ def test_exports_carry_redacted_evidence(tmp_path: Path) -> None:
 def test_alerts_without_events_export_no_evidence(store: CaseStore) -> None:
     (doc,) = list(iter_ecs(store))
     (finding,) = list(iter_ocsf(store))
-    assert "evidence" not in doc["tracewright"]
+    assert "evidence" not in doc["huntwright"]
     assert "evidences" not in finding

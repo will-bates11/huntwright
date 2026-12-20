@@ -1,0 +1,22 @@
+title: Application asks for a privileged application permission
+id: hw-app-permission-requested
+description: >-
+  An application's list of required permissions gained a Graph or Exchange application
+  permission that can take over the directory or read every mailbox or file. Nothing is
+  granted until someone consents, so this is medium; a grant that follows is reported by
+  hw-privileged-app-role or hw-mailbox-app-permission.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection_action:
+    event.action|contains: Update application
+  selection_permission:
+    target.resource|startswith: 'Requested application permissions added:'
+  condition: selection_action and selection_permission
+level: medium
+tags:
+  - attack.persistence
+  - attack.privilege_escalation
+  - attack.t1098.003

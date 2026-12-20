@@ -1,0 +1,15 @@
+title: Storage user delegation key requested
+id: hw-storage-delegation-key
+description: A caller requested a user delegation key, which can sign storage access without the account key.
+status: stable
+logsource:
+  product: azure
+  service: storage
+detection:
+  selection:
+    event.action|contains: GetUserDelegationKey
+  condition: selection
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1530

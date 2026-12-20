@@ -7,10 +7,10 @@ import json
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.run import ingest_paths
-from tracewright.schema import positional_fields
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.run import ingest_paths
+from huntwright.schema import positional_fields
+from huntwright.store import CaseStore
 
 DRSUAPI = "e3514235-4b06-11d1-ab04-00c04fc2dcd2"
 EFSRPC = "df1941c5-fe89-4e79-bf10-463657acf44d"
@@ -119,7 +119,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 def _hosts(store: CaseStore, detection: dict[str, object]) -> list[str]:
     raw = {
         "title": "rpc firewall sample",
-        "id": "tw-test-rpcfw",
+        "id": "hw-test-rpcfw",
         "level": "high",
         "logsource": {"category": "application", "product": "rpc_firewall"},
         "detection": detection,

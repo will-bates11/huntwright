@@ -14,11 +14,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from tracewright.detect.native import remote_command
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.native import remote_command
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 9, 0, 0)
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
@@ -141,7 +141,7 @@ def test_lsass_read_is_flagged_but_windows_own_access_is_not(tmp_path: Path) -> 
             GrantedAccess="0x1000",
         ),
     ]
-    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:tw-lsass-access"]
+    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:hw-lsass-access"]
     assert len(hits) == 1
     assert hits[0].evidence_count == 1
 
@@ -164,7 +164,7 @@ def test_script_run_key_flagged_but_vendor_run_key_is_not(tmp_path: Path) -> Non
             Message="Details: C:\\Program Files\\Teams\\Update.exe --processStart Teams.exe",
         ),
     ]
-    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:tw-run-key-script"]
+    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:hw-run-key-script"]
     assert len(hits) == 1
 
 
@@ -186,7 +186,7 @@ def test_startup_file_from_script_flagged_but_installer_file_is_not(tmp_path: Pa
             User="CORP\\alee",
         ),
     ]
-    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:tw-startup-folder"]
+    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:hw-startup-folder"]
     assert len(hits) == 1
 
 
@@ -207,7 +207,7 @@ def test_wmi_subscription_flagged_but_builtin_binding_is_not(tmp_path: Path) -> 
             Message='Consumer: NTEventLogEventConsumer.Name="SCM Event Log Consumer"',
         ),
     ]
-    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:tw-wmi-subscription"]
+    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "sigma:hw-wmi-subscription"]
     assert len(hits) == 1
 
 
@@ -240,8 +240,8 @@ def test_service_install_by_person_flagged_but_machine_account_is_not(tmp_path: 
         ),
     ]
     found = _detect(tmp_path, rows)
-    assert len([a for a in found if a.analytic_id == "sigma:tw-service-installed-by-user"]) == 1
-    assert len([a for a in found if a.analytic_id == "sigma:tw-psexec-service"]) == 1
+    assert len([a for a in found if a.analytic_id == "sigma:hw-service-installed-by-user"]) == 1
+    assert len([a for a in found if a.analytic_id == "sigma:hw-psexec-service"]) == 1
 
 
 def test_attack_commands_flagged_and_their_look_alikes_are_not(tmp_path: Path) -> None:
@@ -266,12 +266,12 @@ def test_attack_commands_flagged_and_their_look_alikes_are_not(tmp_path: Path) -
     ]
     found = _ids(_detect(tmp_path, rows))
     assert {
-        "sigma:tw-kerberos-ticket-forged",
-        "sigma:tw-account-created",
-        "sigma:tw-net-use-web-storage",
-        "sigma:tw-secure-delete",
-        "sigma:tw-uac-bypass-registry",
-        "sigma:tw-rtlo-file-name",
+        "sigma:hw-kerberos-ticket-forged",
+        "sigma:hw-account-created",
+        "sigma:hw-net-use-web-storage",
+        "sigma:hw-secure-delete",
+        "sigma:hw-uac-bypass-registry",
+        "sigma:hw-rtlo-file-name",
     } <= found
 
 
@@ -284,10 +284,10 @@ def test_quiet_commands_raise_nothing_new(tmp_path: Path) -> None:
     ]
     found = _ids(_detect(tmp_path, rows))
     assert not found & {
-        "sigma:tw-account-created",
-        "sigma:tw-net-use-web-storage",
-        "sigma:tw-rtlo-file-name",
-        "TW-LATERAL-001",
+        "sigma:hw-account-created",
+        "sigma:hw-net-use-web-storage",
+        "sigma:hw-rtlo-file-name",
+        "HW-LATERAL-001",
     }
 
 
@@ -324,7 +324,7 @@ def test_remote_command_with_password_is_flagged(tmp_path: Path) -> None:
     rows = [
         _start(DAY, "C:\\Tools\\PsExec64.exe", "PsExec64.exe \\\\FS02 -u CORP\\svc_backup -p Secret1 cmd"),
     ]
-    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "TW-LATERAL-001"]
+    hits = [a for a in _detect(tmp_path, rows) if a.analytic_id == "HW-LATERAL-001"]
     assert len(hits) == 1
     values = {(e.type, e.value) for e in hits[0].entities}
     assert ("host", HOST) in values
@@ -336,7 +336,7 @@ def test_remote_command_with_password_is_flagged(tmp_path: Path) -> None:
 def test_admin_remote_command_alone_is_not_flagged(tmp_path: Path) -> None:
     ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
     rows = [_start(DAY, ps, "Invoke-Command -ComputerName FS02 -ScriptBlock { Get-Service }")]
-    assert "TW-LATERAL-001" not in _ids(_detect(tmp_path, rows))
+    assert "HW-LATERAL-001" not in _ids(_detect(tmp_path, rows))
 
 
 def test_remote_command_from_alerted_host_is_flagged(tmp_path: Path) -> None:
@@ -345,7 +345,7 @@ def test_remote_command_from_alerted_host_is_flagged(tmp_path: Path) -> None:
         _start(DAY, ps, "powershell Invoke-Mimikatz -Command '\"kerberos::golden /user:x /ptt\"'"),
         _start(DAY + timedelta(hours=1), ps, "Invoke-Command -ComputerName FS02 -ScriptBlock { hostname }"),
     ]
-    assert "TW-LATERAL-001" in _ids(_detect(tmp_path, rows))
+    assert "HW-LATERAL-001" in _ids(_detect(tmp_path, rows))
 
 
 def test_computer_account_domain_sign_ins_do_not_count_as_cadence(tmp_path: Path) -> None:
@@ -361,7 +361,7 @@ def test_computer_account_domain_sign_ins_do_not_count_as_cadence(tmp_path: Path
         )
         for index in range(120)
     ]
-    assert "TW-CADENCE-001" not in _ids(_detect(tmp_path, rows))
+    assert "HW-CADENCE-001" not in _ids(_detect(tmp_path, rows))
 
 
 POWERSHELL = "Microsoft-Windows-PowerShell/Operational"
@@ -373,44 +373,44 @@ def _script(text: str, when: datetime = DAY) -> dict:
 
 POWERSHELL_CASES = [
     (
-        "sigma:tw-powershell-screen-capture",
+        "sigma:hw-powershell-screen-capture",
         "$g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)",
         "$bmp = New-Object Drawing.Bitmap 10, 10; $bmp.Save('C:\\Reports\\chart.png')",
     ),
     (
-        "sigma:tw-powershell-keylogger",
+        "sigma:hw-powershell-keylogger",
         "$state = [Win32.User32]::GetAsyncKeyState($code); if ($state -eq -32767) { $log += $code }",
         "$key = [Console]::ReadKey($true)",
     ),
     (
-        "sigma:tw-powershell-timestomp",
+        "sigma:hw-powershell-timestomp",
         "$file = Get-Item $path -Force; $file.CreationTime = $date; $file.LastWriteTime=$date",
         "Get-ChildItem C:\\Logs | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item",
     ),
     (
-        "sigma:tw-powershell-av-discovery",
+        "sigma:hw-powershell-av-discovery",
         "Get-WmiObject -Namespace root\\SecurityCenter2 -Class AntiVirusProduct",
         "Get-WmiObject -Class Win32_OperatingSystem",
     ),
     (
-        "sigma:tw-powershell-mail-collection",
+        "sigma:hw-powershell-mail-collection",
         "$o = New-Object -ComObject Outlook.Application; $ns = $o.GetNameSpace('MAPI'); "
         "$ns.GetDefaultFolder(6).Items | Select Subject, Body",
         "$o = New-Object -ComObject Outlook.Application; $m = $o.CreateItem(0); $m.Subject = 'Weekly report'",
     ),
     (
-        "sigma:tw-powershell-memory-injection",
+        "sigma:hw-powershell-memory-injection",
         "$alloc = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($addr, $type); "
         "$mem = $VirtualAlloc.Invoke([IntPtr]::Zero, $size, 0x3000, 0x40)",
         "[Runtime.InteropServices.Marshal]::SizeOf([type][IntPtr])",
     ),
     (
-        "sigma:tw-powershell-api-discovery",
+        "sigma:hw-powershell-api-discovery",
         "Add-Type -TypeDefinition '[DllImport(\"netapi32.dll\")] public static extern int NetSessionEnum(...);'",
         "Add-Type -TypeDefinition '[DllImport(\"user32.dll\")] public static extern int MessageBox(...);'",
     ),
     (
-        "sigma:tw-powershell-archive-staging",
+        "sigma:hw-powershell-archive-staging",
         "Compress-Archive -LiteralPath $files -DestinationPath $env:APPDATA\\notes.zip -Force",
         "Compress-Archive -Path .\\build\\* -DestinationPath .\\dist\\release.zip",
     ),
@@ -442,7 +442,7 @@ def test_command_line_passwords_are_not_stored_and_still_flag(tmp_path: Path) ->
         _start(DAY, net, f"net use z: \\\\files01\\share {first} /user:CORP\\alee"),
     ]
     found = _ids(_detect(tmp_path, rows))
-    assert {"TW-LATERAL-001", "sigma:tw-account-created"} <= found
+    assert {"HW-LATERAL-001", "sigma:hw-account-created"} <= found
     store = CaseStore(tmp_path / "case.duckdb")
     try:
         stored = store.execute("SELECT * FROM events").fetchall()

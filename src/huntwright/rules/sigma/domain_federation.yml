@@ -1,0 +1,20 @@
+title: Domain federation set or changed
+id: hw-domain-federation
+description: >-
+  A domain's authentication was switched to federation or its federation settings were
+  changed. The new identity provider can then issue sign-ins for that domain's users.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection:
+    event.action|contains:
+      - Set domain authentication
+      - Set federation settings on domain
+  condition: selection
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.persistence
+  - attack.t1484.002

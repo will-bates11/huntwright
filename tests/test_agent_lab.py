@@ -12,8 +12,8 @@ from types import ModuleType
 
 import pytest
 
-from tracewright.detect.run import StoredAlert
-from tracewright.models import Entity
+from huntwright.detect.run import StoredAlert
+from huntwright.models import Entity
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -130,15 +130,15 @@ def _alert(analytic: str, session: str) -> StoredAlert:
 @pytest.mark.parametrize(
     ("alerts", "ok"),
     [
-        ([_alert("TW-AGENT-005", "s-bad")], [True, True]),
+        ([_alert("HW-AGENT-005", "s-bad")], [True, True]),
         ([], [True, False]),
-        ([_alert("TW-AGENT-005", "s-bad"), _alert("TW-AGENT-004", "s-good")], [False, True]),
+        ([_alert("HW-AGENT-005", "s-bad"), _alert("HW-AGENT-004", "s-good")], [False, True]),
     ],
 )
 def test_grade_needs_exactly_the_expected_alerts(alerts: list[StoredAlert], ok: list[bool]) -> None:
     scenarios = (
         lab.Scenario("good", frozenset(), ()),
-        lab.Scenario("bad", frozenset({"TW-AGENT-005"}), ()),
+        lab.Scenario("bad", frozenset({"HW-AGENT-005"}), ()),
     )
     results = lab.grade(scenarios, {"good": {"s-good"}, "bad": {"s-bad"}}, alerts)
     assert [r.ok for r in results] == ok

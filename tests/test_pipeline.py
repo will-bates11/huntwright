@@ -2,11 +2,11 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.evaluate import score_case
-from tracewright.ingest.run import ingest_paths
-from tracewright.report import build_report, render_markdown
-from tracewright.store import CaseStore
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.evaluate import score_case
+from huntwright.ingest.run import ingest_paths
+from huntwright.report import build_report, render_markdown
+from huntwright.store import CaseStore
 
 SECRET = "SuperSecretValue123"
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
@@ -188,9 +188,9 @@ def test_synthetic_intrusion_chain(tmp_path: Path) -> None:
     detection, alerts = run_detections(store, packaged_rules_dir())
     titles = sorted({alert.analytic_id + " " + alert.title for alert in alerts})
     assert detection.rule_errors == [], detection.rule_errors
-    assert any(alert.analytic_id == "TW-CADENCE-001" for alert in alerts), titles
-    assert any(alert.analytic_id == "TW-SPRAY-001" for alert in alerts), titles
-    assert any(alert.analytic_id == "TW-FOOTHOLD-001" for alert in alerts), titles
+    assert any(alert.analytic_id == "HW-CADENCE-001" for alert in alerts), titles
+    assert any(alert.analytic_id == "HW-SPRAY-001" for alert in alerts), titles
+    assert any(alert.analytic_id == "HW-FOOTHOLD-001" for alert in alerts), titles
     assert any("T1098.003" in alert.techniques for alert in alerts), titles
     chains = store.execute("SELECT title, tactics FROM chains").fetchall()
     assert chains, titles
@@ -205,7 +205,7 @@ def test_synthetic_intrusion_chain(tmp_path: Path) -> None:
     labels.write_text(
         json.dumps(
             {
-                "schema": "tracewright.eval.v1",
+                "schema": "huntwright.eval.v1",
                 "exhaustive": False,
                 "steps": [
                     {

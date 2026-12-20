@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Huntwright</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="eyebrow">Huntwright</p>
+      <h1 id="case-name">Case</h1>
+    </div>
+    <div class="header-side">
+      <p class="muted" id="span"></p>
+      <div class="header-controls">
+        <label class="case-pick" id="case-pick-label" hidden>Case
+          <select id="case-pick"></select>
+        </label>
+        <button type="button" id="sign-out" hidden>Sign out</button>
+      </div>
+      <p class="error" id="case-error"></p>
+    </div>
+  </header>
+  <section class="stats" id="stats"></section>
+  <main>
+    <aside>
+      <h2>Chains</h2>
+      <div class="pager">
+        <button type="button" id="chains-prev">Previous</button>
+        <span id="chains-page" class="muted"></span>
+        <button type="button" id="chains-next">Next</button>
+      </div>
+      <ul id="chains"></ul>
+    </aside>
+    <section class="stage">
+      <h2 id="chain-title">Select a chain</h2>
+      <p id="chain-summary" class="muted"></p>
+      <ol id="timeline"></ol>
+      <h2>Entities</h2>
+      <canvas id="graph" width="880" height="280"></canvas>
+      <ul id="entity-list"></ul>
+    </section>
+  </main>
+  <section class="panel">
+    <h2>Alerts</h2>
+    <div class="pager">
+      <label for="alert-status">Show</label>
+      <select id="alert-status">
+        <option value="">All alerts</option>
+        <option value="open">Open (new, investigating, escalated)</option>
+        <option value="new">New</option>
+        <option value="investigating">Investigating</option>
+        <option value="escalated">Escalated</option>
+        <option value="false_positive">False positive</option>
+        <option value="benign">Benign</option>
+        <option value="resolved">Resolved</option>
+      </select>
+      <button type="button" id="alerts-prev">Previous</button>
+      <span id="alerts-page" class="muted"></span>
+      <button type="button" id="alerts-next">Next</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Time</th><th>Severity</th><th>Analytic</th><th>Title</th><th>Status</th></tr>
+      </thead>
+      <tbody id="alerts"></tbody>
+    </table>
+  </section>
+  <section class="panel">
+    <h2>Hunt</h2>
+    <form id="hunt-form">
+      <label for="hunt-sql">Read-only SQL against events_deduped</label>
+      <textarea id="hunt-sql" rows="3">SELECT event_time, event_action, user_name, source_ip FROM events_deduped ORDER BY event_time LIMIT 20</textarea>
+      <button type="submit">Run query</button>
+    </form>
+    <p id="hunt-error" class="error"></p>
+    <div id="hunt-table"></div>
+  </section>
+  <script src="/app.js"></script>
+</body>
+</html>

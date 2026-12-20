@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.evidence import alert_evidence, format_line
-from tracewright.models import Event
-from tracewright.report import alert_by_id, build_report, list_alerts, render_markdown
-from tracewright.store import CaseStore
+from huntwright.evidence import alert_evidence, format_line
+from huntwright.models import Event
+from huntwright.report import alert_by_id, build_report, list_alerts, render_markdown
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 3, 4, 10, 0, 0)
 PW = "Synth" + "Value9x"
@@ -124,7 +124,7 @@ def _alert(store: CaseStore, ids: list[str]) -> None:
         """,
         [
             "al1",
-            "sigma:tw-net-use",
+            "sigma:hw-net-use",
             "Share mapped with `credentials`\nand a newline",
             "medium",
             T0 + timedelta(minutes=22),

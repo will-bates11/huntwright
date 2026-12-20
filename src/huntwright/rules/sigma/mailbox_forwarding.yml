@@ -1,0 +1,20 @@
+title: Mailbox forwarding turned on
+id: hw-mailbox-forwarding
+description: >-
+  Set-Mailbox gave a mailbox a forwarding address, so every message it receives is also
+  sent elsewhere. Turning forwarding off sets an empty value and is not reported.
+status: stable
+logsource:
+  product: m365
+detection:
+  selection:
+    event.action|contains: Set-Mailbox
+  forwarding:
+    target.resource|contains:
+      - ForwardingSmtpAddress
+      - ForwardingAddress
+  condition: selection and forwarding
+level: high
+tags:
+  - attack.collection
+  - attack.t1114.003

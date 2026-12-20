@@ -13,11 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.native import interesting_sequence
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.detect.stages import _names
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.native import interesting_sequence
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.detect.stages import _names
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 ACCOUNT = "111122223333"
@@ -212,36 +212,36 @@ def _values(alerts: list[StoredAlert], analytic: str, kind: str) -> set[str]:
 
 def test_agent_turns_from_a_new_network(detected: list[StoredAlert]) -> None:
     # Alice's coding agent has the same rhythm from the network she signs in from.
-    assert _values(detected, "TW-AGENT-001", "ip") == {"203.0.113.40"}
+    assert _values(detected, "HW-AGENT-001", "ip") == {"203.0.113.40"}
 
 
 def test_speed_checks_skip_vouched_automation(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-CADENCE-001", "ip") <= {"203.0.113.40"}
-    assert not _values(detected, "TW-CRED-001", "ip") & {"198.51.100.10", "192.0.2.40", "192.0.2.41"}
+    assert _values(detected, "HW-CADENCE-001", "ip") <= {"203.0.113.40"}
+    assert not _values(detected, "HW-CRED-001", "ip") & {"198.51.100.10", "192.0.2.40", "192.0.2.41"}
 
 
 def test_sensitive_change_from_a_new_network(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-STAGE-001", "ip") == {"203.0.113.40", "203.0.113.41"}
+    assert _values(detected, "HW-STAGE-001", "ip") == {"203.0.113.40", "203.0.113.41"}
     # The office grant and the pipeline's scoped policy write stay quiet.
-    assert "bob@example.test" in _values(detected, "TW-STAGE-001", "user")
+    assert "bob@example.test" in _values(detected, "HW-STAGE-001", "user")
 
 
 def test_chain_spans_platform_stages_and_names_the_address(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-CHAIN-001", "user") == {"ci-old"}
-    assert _values(detected, "TW-CHAIN-001", "ip") == {"203.0.113.40"}
+    assert _values(detected, "HW-CHAIN-001", "user") == {"ci-old"}
+    assert _values(detected, "HW-CHAIN-001", "ip") == {"203.0.113.40"}
 
 
 def test_tireless_session(detected: list[StoredAlert]) -> None:
     # The assistant runs around the clock too, from its usual network.
-    assert _values(detected, "TW-AGENT-002", "ip") == {"203.0.113.43"}
+    assert _values(detected, "HW-AGENT-002", "ip") == {"203.0.113.43"}
 
 
 def test_model_access_then_invocation(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-AI-001", "ip") == {"203.0.113.42"}
+    assert _values(detected, "HW-AI-001", "ip") == {"203.0.113.42"}
 
 
 def test_token_reuse_needs_two_networks(detected: list[StoredAlert]) -> None:
-    alerts = [alert for alert in detected if alert.analytic_id == "TW-CRED-002"]
+    alerts = [alert for alert in detected if alert.analytic_id == "HW-CRED-002"]
     assert len(alerts) == 1
     assert {entity.value for entity in alerts[0].entities if entity.type == "user"} == {"worker/w-1"}
 

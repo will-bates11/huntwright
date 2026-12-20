@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest import applog
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest import applog
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 SECRET = "Synth" + "Value9x"
 
@@ -107,7 +107,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 def _files(store: CaseStore, product: str, words: list[str]) -> list[str]:
     raw = {
         "title": "application sample",
-        "id": "tw-test-applog",
+        "id": "hw-test-applog",
         "level": "medium",
         "logsource": {"category": "application", "product": product},
         "detection": {"keywords": words, "condition": "keywords"},

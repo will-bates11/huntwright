@@ -1,0 +1,17 @@
+title: GitHub repository transferred out
+id: hw-github-repo-transfer
+description: A repository was transferred to another account or organization, taking its code with it.
+status: experimental
+logsource:
+  product: github
+  service: audit
+detection:
+  selection:
+    action:
+      - repo.transfer_outgoing
+      - repo.transfer
+  condition: selection
+level: high
+tags:
+  - attack.exfiltration
+  - attack.t1537

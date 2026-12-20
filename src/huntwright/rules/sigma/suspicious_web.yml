@@ -1,0 +1,26 @@
+title: Suspicious web request
+id: hw-suspicious-web
+description: A web request with command, traversal, or injection markers was not rejected by the server (status below 400 or unknown).
+status: stable
+logsource:
+  product: web
+detection:
+  selection:
+    url.path|contains:
+      - "../"
+      - "..%2f"
+      - "cmd.exe"
+      - "powershell"
+      - "/bin/sh"
+      - "union select"
+      - "' or "
+      - "<script"
+      - "shell.aspx"
+      - "webshell"
+  rejected:
+    http.response.status_code|gte: 400
+  condition: selection and not rejected
+level: high
+tags:
+  - attack.initial_access
+  - attack.t1190

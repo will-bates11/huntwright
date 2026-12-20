@@ -1,0 +1,19 @@
+title: Conditional Access policy deleted
+id: hw-entra-ca-policy-deleted
+description: >-
+  A Conditional Access policy was deleted. Removing a policy can drop an MFA requirement,
+  a block on legacy sign-in, or a location restriction for every user it covered. When a
+  directory snapshot is loaded, the alert says what the policy enforced in that snapshot.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection:
+    event.action|contains: Delete conditional access policy
+  condition: selection
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.persistence
+  - attack.t1556.009

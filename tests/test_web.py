@@ -5,8 +5,8 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from tracewright.store import CaseStore
-from tracewright.web.server import _handler_factory, serve
+from huntwright.store import CaseStore
+from huntwright.web.server import _handler_factory, serve
 
 
 def test_ui_is_loopback_and_requires_client_header(tmp_path: Path) -> None:
@@ -34,7 +34,7 @@ def test_ui_is_loopback_and_requires_client_header(tmp_path: Path) -> None:
         page = conn.getresponse()
         body = page.read()
         assert page.status == 200
-        assert b"Tracewright" in body
+        assert b"Huntwright" in body
         conn.request("POST", "/api/hunt", body=b'{"sql":"DELETE FROM events"}')
         denied = conn.getresponse()
         assert denied.status == 403
@@ -43,7 +43,7 @@ def test_ui_is_loopback_and_requires_client_header(tmp_path: Path) -> None:
             "POST",
             "/api/hunt",
             body=b'{"sql":"SELECT 1 AS ok"}',
-            headers={"X-Tracewright-Client": "local", "Content-Type": "application/json"},
+            headers={"X-Huntwright-Client": "local", "Content-Type": "application/json"},
         )
         allowed = conn.getresponse()
         payload = json.loads(allowed.read())
@@ -63,7 +63,7 @@ def test_ui_is_loopback_and_requires_client_header(tmp_path: Path) -> None:
 
 
 def test_page_script_escapes_log_values() -> None:
-    script = (Path(__file__).resolve().parents[1] / "src/tracewright/web/static/app.js").read_text()
+    script = (Path(__file__).resolve().parents[1] / "src/huntwright/web/static/app.js").read_text()
     assert "function esc(" in script
     # Every value interpolated into markup goes through esc() or severity().
     for line in script.splitlines():

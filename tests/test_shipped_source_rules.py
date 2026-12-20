@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0, tzinfo=UTC)
 SECRET = "Synth" + "Value9x"
@@ -294,36 +294,36 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
 def _evidence(alerts: list[StoredAlert]) -> Counter[str]:
     counts: Counter[str] = Counter()
     for alert in alerts:
-        if alert.analytic_id.startswith("sigma:tw-"):
+        if alert.analytic_id.startswith("sigma:hw-"):
             counts[alert.analytic_id.removeprefix("sigma:")] += alert.evidence_count
     return counts
 
 
 EXPECTED = {
-    "tw-canary-login": 2,
-    "tw-canary-probe": 1,
-    "tw-github-repo-public": 1,
-    "tw-github-repo-transfer": 1,
-    "tw-github-branch-protection": 1,
-    "tw-github-security-off": 1,
-    "tw-github-enterprise-owner": 1,
-    "tw-atlassian-global-permission": 1,
-    "tw-atlassian-data-export": 1,
-    "tw-atlassian-secret-scanning": 2,
-    "tw-k8s-pod-exec": 1,
-    "tw-k8s-host-access": 2,
-    "tw-k8s-anonymous": 1,
-    "tw-linux-audit-off": 4,
-    "tw-linux-reverse-shell": 2,
-    "tw-linux-reverse-shell-audit": 2,
-    "tw-linux-history-wiped": 2,
-    "tw-linux-admin-group": 1,
-    "tw-linux-root-ssh": 1,
-    "tw-applog-jndi": 1,
-    "tw-applog-java-gadget": 1,
-    "tw-applog-spring-classloader": 1,
-    "tw-applog-template-injection": 1,
-    "tw-applog-sql-syntax": 2,
+    "hw-canary-login": 2,
+    "hw-canary-probe": 1,
+    "hw-github-repo-public": 1,
+    "hw-github-repo-transfer": 1,
+    "hw-github-branch-protection": 1,
+    "hw-github-security-off": 1,
+    "hw-github-enterprise-owner": 1,
+    "hw-atlassian-global-permission": 1,
+    "hw-atlassian-data-export": 1,
+    "hw-atlassian-secret-scanning": 2,
+    "hw-k8s-pod-exec": 1,
+    "hw-k8s-host-access": 2,
+    "hw-k8s-anonymous": 1,
+    "hw-linux-audit-off": 4,
+    "hw-linux-reverse-shell": 2,
+    "hw-linux-reverse-shell-audit": 2,
+    "hw-linux-history-wiped": 2,
+    "hw-linux-admin-group": 1,
+    "hw-linux-root-ssh": 1,
+    "hw-applog-jndi": 1,
+    "hw-applog-java-gadget": 1,
+    "hw-applog-spring-classloader": 1,
+    "hw-applog-template-injection": 1,
+    "hw-applog-sql-syntax": 2,
 }
 
 

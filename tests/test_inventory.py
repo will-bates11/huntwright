@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.files import dataset_name, is_inventory
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
-from tracewright.web.server import _graph
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.files import dataset_name, is_inventory
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
+from huntwright.web.server import _graph
 
 
 def test_snapshot_is_context_for_a_role_alert(tmp_path: Path) -> None:
@@ -359,7 +359,7 @@ def test_alerts_on_a_policy_say_what_the_snapshot_shows(tmp_path: Path) -> None:
     (audits / "directoryAudits.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     ingest_paths(store, [audits])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    deleted = [alert for alert in alerts if alert.analytic_id == "sigma:tw-entra-ca-policy-deleted"]
+    deleted = [alert for alert in alerts if alert.analytic_id == "sigma:hw-entra-ca-policy-deleted"]
     assert deleted
     text = " ".join(alert.description for alert in deleted)
     assert 'Conditional Access policy "Require MFA for staff" in the inventory snapshot of' in text
@@ -368,7 +368,7 @@ def test_alerts_on_a_policy_say_what_the_snapshot_shows(tmp_path: Path) -> None:
     assert '"Block legacy sign-in" in the inventory snapshot of' in text and ": disabled;" in text
     assert "Old test policy" not in text
     stored = store.execute(
-        "SELECT description FROM alerts WHERE analytic_id = 'sigma:tw-entra-ca-policy-deleted'"
+        "SELECT description FROM alerts WHERE analytic_id = 'sigma:hw-entra-ca-policy-deleted'"
     ).fetchall()
     assert any("Require MFA for staff" in row[0] for row in stored)
     # Detecting again does not add the note twice.
@@ -436,8 +436,8 @@ def test_alerts_on_a_resource_say_what_the_snapshot_shows(tmp_path: Path) -> Non
     (logs / "AzureActivity.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    run_command = [alert for alert in alerts if alert.analytic_id == "sigma:tw-azure-run-command"]
-    assigned = [alert for alert in alerts if alert.analytic_id == "sigma:tw-azure-role-assignment"]
+    run_command = [alert for alert in alerts if alert.analytic_id == "sigma:hw-azure-run-command"]
+    assigned = [alert for alert in alerts if alert.analytic_id == "sigma:hw-azure-role-assignment"]
     assert run_command and assigned
     text = " ".join(alert.description for alert in run_command)
     assert (
@@ -454,8 +454,8 @@ def test_alerts_on_a_resource_say_what_the_snapshot_shows(tmp_path: Path) -> Non
 
 
 def test_snapshot_notes_are_capped(tmp_path: Path) -> None:
-    from tracewright.detect.inventory_context import annotate_targets
-    from tracewright.detect.run import StoredAlert
+    from huntwright.detect.inventory_context import annotate_targets
+    from huntwright.detect.run import StoredAlert
 
     store = _snapshot_case(tmp_path)
     store.execute(

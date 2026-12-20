@@ -1,0 +1,16 @@
+title: Drive mapped to a web storage address
+id: hw-net-use-web-storage
+description: net use mapped a drive to an HTTP address, such as a OneDrive or WebDAV share, which moves files off the host to cloud storage.
+status: experimental
+logsource:
+  product: windows
+detection:
+  selection:
+    process.command_line|contains|all:
+      - 'net use'
+      - 'http'
+  condition: selection
+level: high
+tags:
+  - attack.exfiltration
+  - attack.t1567.002

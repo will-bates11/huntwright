@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 _NS = 'xmlns="http://schemas.microsoft.com/win/2004/08/events/event"'
 _SECRET = "Synth" + "Value9x"

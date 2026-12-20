@@ -5,7 +5,7 @@ Date: 2026-12-10
 
 ## Context
 
-Tracewright is intended to be released as open source. The licence is hard to change after contributors rely on it, and it constrains which detection libraries can be linked.
+Huntwright is intended to be released as open source. The licence is hard to change after contributors rely on it, and it constrains which detection libraries can be linked.
 
 ## Decision
 

@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.applog import json_entry
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.applog import json_entry
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 SECRET = "Synth" + "Value9x"
 
@@ -135,7 +135,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 def _files(store: CaseStore, product: str, words: list[str]) -> list[str]:
     raw = {
         "title": "application json sample",
-        "id": "tw-test-applog-json",
+        "id": "hw-test-applog-json",
         "level": "medium",
         "logsource": {"category": "application", "product": product},
         "detection": {"keywords": words, "condition": "keywords"},

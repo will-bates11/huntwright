@@ -2,11 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.datadir import DataDirError, assert_destination
-from tracewright.files import PathRefusal, iter_log_files
-from tracewright.hunt import HuntError, run_hunt
-from tracewright.store import CaseStore
-from tracewright.web.server import RemoteBindError, serve
+from huntwright.datadir import DataDirError, assert_destination
+from huntwright.files import PathRefusal, iter_log_files
+from huntwright.hunt import HuntError, run_hunt
+from huntwright.store import CaseStore
+from huntwright.web.server import RemoteBindError, serve
 
 
 def test_hunt_rejects_writes_and_file_reads(tmp_path: Path) -> None:

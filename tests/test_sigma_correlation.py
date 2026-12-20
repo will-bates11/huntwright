@@ -14,10 +14,10 @@ from typing import Any
 import pytest
 import yaml
 
-from tracewright.detect.run import run_detections
-from tracewright.detect.sigma import load_rules
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import run_detections
+from huntwright.detect.sigma import load_rules
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 BASE = datetime(2026, 12, 7, 18, 0, 0)
 
@@ -341,7 +341,7 @@ def _body(**changes: Any) -> dict[str, Any]:
         (_body(condition=None), "event_count needs a condition"),
         (_body(condition={"gte": 5, "field": "TargetUserName"}), "takes no condition.field"),
         (_body(type="value_count"), "value_count needs condition.field"),
-        (_body(**{"group-by": ["ExampleUnkeptField"]}), "is not kept by Tracewright"),
+        (_body(**{"group-by": ["ExampleUnkeptField"]}), "is not kept by Huntwright"),
         (_body(type="temporal_ordered", rules=["failed_logon", "successful_logon"]), "takes no condition"),
         (_body(type="temporal", rules=["failed_logon"], condition=None), "needs at least two rules"),
         (_body(rules=["failed_logon", "failed_logon"]), "same rule twice"),
@@ -421,7 +421,7 @@ def test_a_bad_document_does_not_hide_the_others(tmp_path: Path) -> None:
 
 
 def test_a_correlation_over_too_many_matches_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import tracewright.detect.sigma_correlation as module
+    import huntwright.detect.sigma_correlation as module
 
     monkeypatch.setattr(module, "HIT_LIMIT", 3)
     logs = tmp_path / "logs"

@@ -1,0 +1,26 @@
+title: Privileged Microsoft Graph application permission granted
+id: hw-privileged-app-role
+description: >-
+  An application was granted a Graph application permission that lets it take over the
+  directory without a user: assign roles, grant itself more permissions, or add
+  credentials to any application.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection_action:
+    event.action|contains: Add app role assignment to service principal
+  selection_permission:
+    target.resource|contains:
+      - RoleManagement.ReadWrite.Directory
+      - AppRoleAssignment.ReadWrite.All
+      - Application.ReadWrite.All
+      - Directory.ReadWrite.All
+      - Policy.ReadWrite.AuthenticationMethod
+      - UserAuthenticationMethod.ReadWrite.All
+  condition: selection_action and selection_permission
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.t1098.003

@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
-from tracewright.tuning import parse_tuning
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
+from huntwright.tuning import parse_tuning
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 GRAPH = "00000003-0000-0000-c000-000000000000"
@@ -276,28 +276,28 @@ def _users(alerts: list[StoredAlert], analytic: str) -> dict[str, str]:
 
 
 def test_alternating_networks_alert(detected: list[StoredAlert]) -> None:
-    assert set(_users(detected, "TW-SESSION-001")) == {"thief@example.test", "prompted@example.test"}
-    alert = next(a for a in _by(detected, "TW-SESSION-001") if "thief" in a.description)
+    assert set(_users(detected, "HW-SESSION-001")) == {"thief@example.test", "prompted@example.test"}
+    alert = next(a for a in _by(detected, "HW-SESSION-001") if "thief" in a.description)
     assert {e.value for e in alert.entities if e.type == "ip"} == {"203.0.113.10", "198.51.100.10"}
     assert alert.severity == "medium"
 
 
 def test_service_principal_burst(detected: list[StoredAlert]) -> None:
-    assert _users(detected, "TW-SPN-002") == {"intruder@example.test": "high", "legacy-app": "medium"}
+    assert _users(detected, "HW-SPN-002") == {"intruder@example.test": "high", "legacy-app": "medium"}
 
 
 def test_service_principal_threshold_can_be_tuned(case: Path) -> None:
-    alerts = _detect(case, {"thresholds": {"TW-SPN-002": 6}})
-    assert _users(alerts, "TW-SPN-002") == {"intruder@example.test": "high"}
+    alerts = _detect(case, {"thresholds": {"HW-SPN-002": 6}})
+    assert _users(alerts, "HW-SPN-002") == {"intruder@example.test": "high"}
 
 
 def test_new_mfa_method_alerts_only_on_success(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "sigma:tw-mfa-method-registered")
+    alerts = _by(detected, "sigma:hw-mfa-method-registered")
     assert len(alerts) == 1
     assert "newphone" in json.dumps([e.value for e in alerts[0].entities])
 
 
 def test_privileged_permission_request_alerts(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "sigma:tw-app-permission-requested")
+    alerts = _by(detected, "sigma:hw-app-permission-requested")
     assert len(alerts) == 1
     assert alerts[0].evidence_count == 1

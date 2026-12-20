@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect import run as detect_run
-from tracewright.detect.run import (
+from huntwright.detect import run as detect_run
+from huntwright.detect.run import (
     StoredAlert,
     _alert,
     _drop_covered_credential_bursts,
@@ -21,10 +21,10 @@ from tracewright.detect.run import (
     packaged_rules_dir,
     run_detections,
 )
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Entity
-from tracewright.store import CaseStore
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Entity
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 
@@ -268,7 +268,7 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
 
 
 def test_spray_bursts_from_one_address_are_reported_separately(detected: list[StoredAlert]) -> None:
-    bursts = [alert for alert in _by(detected, "TW-SPRAY-002") if "203.0.113.10" in _values(alert, "ip")]
+    bursts = [alert for alert in _by(detected, "HW-SPRAY-002") if "203.0.113.10" in _values(alert, "ip")]
     assert len(bursts) == 2
     assert {alert.event_time.date() for alert in bursts if alert.event_time} == {
         (DAY + timedelta(days=0)).date(),
@@ -277,24 +277,24 @@ def test_spray_bursts_from_one_address_are_reported_separately(detected: list[St
 
 
 def test_mfa_interrupts_are_not_counted_as_failures(detected: list[StoredAlert]) -> None:
-    for analytic in ("TW-SPRAY-002", "TW-SPRAY-003", "TW-SPRAY-004"):
+    for analytic in ("HW-SPRAY-002", "HW-SPRAY-003", "HW-SPRAY-004"):
         assert not [alert for alert in _by(detected, analytic) if "192.0.2.10" in _values(alert, "ip")]
 
 
 def test_slow_spray_needs_an_address_with_no_success(detected: list[StoredAlert]) -> None:
-    slow = _by(detected, "TW-SPRAY-004")
+    slow = _by(detected, "HW-SPRAY-004")
     assert any("203.0.113.30" in _values(alert, "ip") for alert in slow)
     assert not any("203.0.113.31" in _values(alert, "ip") for alert in slow)
 
 
 def test_mfa_fatigue_threshold(detected: list[StoredAlert]) -> None:
-    users = {value for alert in _by(detected, "TW-MFA-001") for value in _values(alert, "user")}
+    users = {value for alert in _by(detected, "HW-MFA-001") for value in _values(alert, "user")}
     assert "fatigued@example.test" in users
     assert "short@example.test" not in users
 
 
 def test_kerberoast_counts_rc4_user_services_only(detected: list[StoredAlert]) -> None:
-    users = {value for alert in _by(detected, "TW-KERB-001") for value in _values(alert, "user")}
+    users = {value for alert in _by(detected, "HW-KERB-001") for value in _values(alert, "user")}
     assert users == {"roaster"}
 
 
@@ -302,7 +302,7 @@ def test_windows_failed_logons_feed_spray_analytics(detected: list[StoredAlert])
     hits = [
         alert
         for alert in detected
-        if alert.analytic_id in {"TW-SPRAY-002", "TW-SPRAY-003"} and "203.0.113.50" in _values(alert, "ip")
+        if alert.analytic_id in {"HW-SPRAY-002", "HW-SPRAY-003"} and "203.0.113.50" in _values(alert, "ip")
     ]
     assert hits
 
@@ -313,15 +313,15 @@ def test_rbac_rule_matches_operation_value(detected: list[StoredAlert]) -> None:
 
 
 def test_graph_enumeration_needs_four_object_types(detected: list[StoredAlert]) -> None:
-    hits = _by(detected, "TW-GRAPH-002")
+    hits = _by(detected, "HW-GRAPH-002")
     assert any("203.0.113.70" in _values(alert, "ip") for alert in hits)
     assert not any("203.0.113.71" in _values(alert, "ip") for alert in hits)
 
 
 def test_host_behavior_rules(detected: list[StoredAlert]) -> None:
-    assert _by(detected, "sigma:tw-webshell-child")
+    assert _by(detected, "sigma:hw-webshell-child")
     dump_hosts = {
-        value.lower() for alert in _by(detected, "sigma:tw-dump-behavior") for value in _values(alert, "host")
+        value.lower() for alert in _by(detected, "sigma:hw-dump-behavior") for value in _values(alert, "host")
     }
     assert any(host.startswith("ws-01") for host in dump_hosts)
     assert any(host.startswith("ws-02") for host in dump_hosts)
@@ -331,19 +331,19 @@ def test_host_behavior_rules(detected: list[StoredAlert]) -> None:
 def test_rejected_web_probe_is_context_and_accepted_probe_is_high(detected: list[StoredAlert]) -> None:
     # A rejected probe used to raise a low alert of its own. Internet scanners send them to
     # every public site, so it now only feeds the correlation of probing that got through.
-    assert not _by(detected, "sigma:tw-suspicious-web-rejected")
-    assert not _by(detected, "sigma:tw-suspicious-web-accepted-after-probe")
-    accepted = _by(detected, "sigma:tw-suspicious-web")
+    assert not _by(detected, "sigma:hw-suspicious-web-rejected")
+    assert not _by(detected, "sigma:hw-suspicious-web-accepted-after-probe")
+    accepted = _by(detected, "sigma:hw-suspicious-web")
     assert {ip for alert in accepted for ip in _values(alert, "ip")} == {"203.0.113.81", "203.0.113.82"}
     assert all(alert.severity == "high" for alert in accepted)
-    through = _by(detected, "sigma:tw-corr-web-probe-then-accepted")
+    through = _by(detected, "sigma:hw-corr-web-probe-then-accepted")
     assert {ip for alert in through for ip in _values(alert, "ip")} == {"203.0.113.82"}
     assert all(alert.severity == "high" for alert in through)
 
 
 def test_encoded_powershell_needs_execution(detected: list[StoredAlert]) -> None:
     hosts = {
-        value.lower() for alert in _by(detected, "sigma:tw-powershell-encoded") for value in _values(alert, "host")
+        value.lower() for alert in _by(detected, "sigma:hw-powershell-encoded") for value in _values(alert, "host")
     }
     assert any(host.startswith("victim01") for host in hosts)
     assert not any(host.startswith("agent01") for host in hosts)
@@ -488,23 +488,23 @@ def _reads(analytic: str, ip: str, hour: int, *, severity: str = "high", user: s
 
 
 def test_credential_burst_covered_by_a_specific_secret_alert_is_dropped() -> None:
-    vault = _reads("TW-VAULT-001", "203.0.113.25", 3)
-    burst = _reads("TW-CRED-001", "203.0.113.25", 3)
+    vault = _reads("HW-VAULT-001", "203.0.113.25", 3)
+    burst = _reads("HW-CRED-001", "203.0.113.25", 3)
     assert _drop_covered_credential_bursts([vault, burst]) == [vault]
     pod = "system:serviceaccount:portal:report-renderer"
-    secret = _reads("sigma:tw-k8s-secret", "10.240.0.77", 3, user=pod)
-    by_user = _reads("TW-CRED-001", "10.240.0.78", 3, user=pod.upper())
+    secret = _reads("sigma:hw-k8s-secret", "10.240.0.77", 3, user=pod)
+    by_user = _reads("HW-CRED-001", "10.240.0.78", 3, user=pod.upper())
     assert _drop_covered_credential_bursts([secret, by_user]) == [secret]
 
 
 def test_credential_burst_elsewhere_or_more_severe_stands() -> None:
-    vault = _reads("TW-VAULT-001", "203.0.113.25", 3)
-    other_address = _reads("TW-CRED-001", "203.0.113.26", 3)
-    later = _reads("TW-CRED-001", "203.0.113.25", 6)
+    vault = _reads("HW-VAULT-001", "203.0.113.25", 3)
+    other_address = _reads("HW-CRED-001", "203.0.113.26", 3)
+    later = _reads("HW-CRED-001", "203.0.113.25", 6)
     kept = [vault, other_address, later]
     assert _drop_covered_credential_bursts(kept) == kept
-    quiet = _reads("TW-VAULT-001", "203.0.113.25", 3, severity="low")
-    loud = _reads("TW-CRED-001", "203.0.113.25", 3)
+    quiet = _reads("HW-VAULT-001", "203.0.113.25", 3, severity="low")
+    loud = _reads("HW-CRED-001", "203.0.113.25", 3)
     assert _drop_covered_credential_bursts([quiet, loud]) == [quiet, loud]
 
 

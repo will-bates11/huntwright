@@ -13,13 +13,13 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.sigma import RuleError, compile_rule
-from tracewright.ingest.read import iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import COMMAND_LINE_LIMIT
-from tracewright.redact import redact_command_line, redact_text
-from tracewright.schema import windows_service
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import RuleError, compile_rule
+from huntwright.ingest.read import iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import COMMAND_LINE_LIMIT
+from huntwright.redact import redact_command_line, redact_text
+from huntwright.schema import windows_service
+from huntwright.store import CaseStore
 
 _NS = 'xmlns="http://schemas.microsoft.com/win/2004/08/events/event"'
 

@@ -11,10 +11,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.elastic_auditd import audit_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.elastic_auditd import audit_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 _PASSWORD = "Synth" + "Value9x"
 _TIME = "2026-12-07T19:00:00.500Z"

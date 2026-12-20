@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 
-from tracewright.cli import main as cli_main
-from tracewright.ingest import run as ingest_run
-from tracewright.ingest.run import default_workers, ingest_paths
-from tracewright.store import CaseStore
+from huntwright.cli import main as cli_main
+from huntwright.ingest import run as ingest_run
+from huntwright.ingest.run import default_workers, ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 9, 0, 0)
 

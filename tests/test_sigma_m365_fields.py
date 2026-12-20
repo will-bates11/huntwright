@@ -8,9 +8,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tracewright.detect.sigma import RuleError, compile_rule
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import RuleError, compile_rule
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0)
 SECRET = "Synth" + "Value9x"
@@ -169,7 +169,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 
 
 def _users(store: CaseStore, service: str | None, detection: dict[str, object]) -> list[str]:
-    raw = {"title": "m365 sample", "id": "tw-test-m365", "level": "high"}
+    raw = {"title": "m365 sample", "id": "hw-test-m365", "level": "high"}
     raw["logsource"] = {"product": "m365", "service": service} if service else {"product": "m365"}
     raw["detection"] = detection
     rule = compile_rule(raw)
@@ -254,7 +254,7 @@ def test_compliance_search_export_payload(store: CaseStore) -> None:
 def test_other_services_are_refused() -> None:
     raw = {
         "title": "m365 sample",
-        "id": "tw-test-m365",
+        "id": "hw-test-m365",
         "logsource": {"product": "m365", "service": "sharepoint"},
         "detection": _select({"Operation": "FileDownloaded"}),
     }

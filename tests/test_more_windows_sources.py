@@ -12,10 +12,10 @@ from typing import Any
 import pytest
 import yaml
 
-from tracewright.detect import sigma
-from tracewright.detect.sigma import RuleError, compile_rule, compile_rule_file, load_rules
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect import sigma
+from huntwright.detect.sigma import RuleError, compile_rule, compile_rule_file, load_rules
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 _NS = 'xmlns="http://schemas.microsoft.com/win/2004/08/events/event"'
 

@@ -8,9 +8,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0, tzinfo=UTC)
 SECRET = "Synth" + "Value9x"
@@ -87,7 +87,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 def _users(store: CaseStore, detection: dict[str, object]) -> list[str]:
     raw = {
         "title": "bitbucket sample",
-        "id": "tw-test-bitbucket",
+        "id": "hw-test-bitbucket",
         "level": "high",
         "logsource": {"product": "bitbucket", "service": "audit"},
         "detection": detection,

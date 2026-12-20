@@ -1,0 +1,29 @@
+title: Decoy service touched
+id: hw-canary-probe
+description: >-
+  A connection reached an OpenCanary decoy without trying a password: a web page
+  fetched, an SSH or TCP banner read, a file opened on a decoy share, a port scan seen,
+  a Git clone, a Redis command, or an SNMP, SIP, TFTP or NTP request. Monitoring that
+  checks the decoy's ports also does this; allow it by address in the tuning file.
+status: experimental
+logsource:
+  product: opencanary
+detection:
+  selection:
+    logtype:
+      - 3000
+      - 4000
+      - 5000
+      - 5001
+      - 10001
+      - 11001
+      - 13001
+      - 15001
+      - 16001
+      - 17001
+      - 18001
+  condition: selection
+level: medium
+tags:
+  - attack.discovery
+  - attack.t1046

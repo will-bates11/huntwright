@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from tracewright.detect.run import run_detections
-from tracewright.detect.sigma import RuleError, compile_rule, load_rules
-from tracewright.store import CaseStore
+from huntwright.detect.run import run_detections
+from huntwright.detect.sigma import RuleError, compile_rule, load_rules
+from huntwright.store import CaseStore
 
 
 def test_condition_and_not() -> None:
@@ -190,7 +190,7 @@ def test_timeframe_and_cidr_are_rejected_when_malformed() -> None:
 
 
 def test_packaged_rules_compile() -> None:
-    from tracewright.detect.run import packaged_rules_dir
+    from huntwright.detect.run import packaged_rules_dir
 
     folder = packaged_rules_dir()
     paths = list(folder.glob("*.yml"))

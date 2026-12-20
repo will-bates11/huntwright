@@ -17,11 +17,11 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.run import load_rule_dirs, packaged_rules_dir
-from tracewright.detect.sigma import MAX_RULE_FILE_BYTES, RuleError, compile_rule, load_rules
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import EXTRA_LIMIT, EXTRA_VALUE_LIMIT, Event
-from tracewright.store import CaseStore
+from huntwright.detect.run import load_rule_dirs, packaged_rules_dir
+from huntwright.detect.sigma import MAX_RULE_FILE_BYTES, RuleError, compile_rule, load_rules
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import EXTRA_LIMIT, EXTRA_VALUE_LIMIT, Event
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 9, 0, 0)
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
@@ -326,7 +326,7 @@ def test_cloudtrail_field_names(case: CaseStore) -> None:
     assert found == ["arn:aws:iam::111122223333:user/ops-bot"]
 
 
-def test_a_field_tracewright_does_not_keep_never_decides_a_match(case: CaseStore) -> None:
+def test_a_field_huntwright_does_not_keep_never_decides_a_match(case: CaseStore) -> None:
     # The field name is made up, so it stays unknown as the kept fields grow.
     # In a filter it can only suppress: rows where it would decide the outcome are dropped,
     # and rows the known part of the filter already rules out still match.
@@ -423,7 +423,7 @@ def test_oversized_rule_file_is_reported_not_read(tmp_path: Path) -> None:
     assert "too large" in failures[0].error
 
 
-def test_packaged_rules_use_only_fields_tracewright_keeps() -> None:
+def test_packaged_rules_use_only_fields_huntwright_keeps() -> None:
     rules, failures = load_rules(packaged_rules_dir())
     assert failures == []
     assert [rule.path for rule in rules if rule.unknown_fields] == []
@@ -441,7 +441,7 @@ def test_extra_fields_stay_valid_json_when_they_are_long() -> None:
 
 def _cli(*args: str) -> dict[str, Any]:
     done = subprocess.run(
-        [sys.executable, "-m", "tracewright", *args], capture_output=True, text=True, check=False, timeout=300
+        [sys.executable, "-m", "huntwright", *args], capture_output=True, text=True, check=False, timeout=300
     )
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -470,7 +470,7 @@ def test_cli_rules_run_beside_the_packaged_rules(tmp_path: Path) -> None:
 
 def test_detect_on_a_missing_case_fails(tmp_path: Path) -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "tracewright", "--case-dir", str(tmp_path), "detect", "--case", "nosuch"],
+        [sys.executable, "-m", "huntwright", "--case-dir", str(tmp_path), "detect", "--case", "nosuch"],
         capture_output=True,
         text=True,
         check=False,

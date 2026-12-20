@@ -1,0 +1,17 @@
+title: Azure VM run command invoked
+id: hw-azure-run-command
+description: A cloud identity invoked a command on a virtual machine.
+status: stable
+logsource:
+  product: azure
+  service: activitylogs
+detection:
+  selection:
+    event.action|contains:
+      - runCommand
+      - Run Command
+  condition: selection
+level: high
+tags:
+  - attack.execution
+  - attack.t1651

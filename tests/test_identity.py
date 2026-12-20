@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.correlate import build_chains
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.identity import IdentityResolver
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Entity
-from tracewright.store import CaseStore
-from tracewright.tuning import parse_tuning
+from huntwright.correlate import build_chains
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.identity import IdentityResolver
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Entity
+from huntwright.store import CaseStore
+from huntwright.tuning import parse_tuning
 
 T0 = datetime(2026, 12, 7, 9, 0, 0)
 TENANT = "/tenants/00000000-0000-4000-8000-000000000001/providers/Microsoft.aadiam"
@@ -57,7 +57,7 @@ class _Alert:
     alert_id: str
     event_time: datetime
     entities: list[Entity]
-    analytic_id: str = "TW-TEST-001"
+    analytic_id: str = "HW-TEST-001"
     title: str = "test"
     severity: str = "high"
     end_time: datetime | None = None
@@ -143,7 +143,7 @@ def _chain_ids(store: CaseStore) -> list[set[str]]:
 def test_organization_domain_joins_windows_and_entra_alerts(tmp_path: Path) -> None:
     with _case(tmp_path, "alex@contoso.com") as store:
         run_detections(store, packaged_rules_dir())
-        assert _chain_ids(store) == [{"TW-DEVICECODE-001", "sigma:tw-privileged-group"}]
+        assert _chain_ids(store) == [{"HW-DEVICECODE-001", "sigma:hw-privileged-group"}]
 
 
 def test_other_domains_do_not_join(tmp_path: Path) -> None:
@@ -158,11 +158,11 @@ def test_tuning_aliases_join_accounts_named_differently(tmp_path: Path) -> None:
         run_detections(store, packaged_rules_dir())
         assert _chain_ids(store) == []
         run_detections(store, packaged_rules_dir(), tuning)
-        assert _chain_ids(store) == [{"TW-DEVICECODE-001", "sigma:tw-privileged-group"}]
+        assert _chain_ids(store) == [{"HW-DEVICECODE-001", "sigma:hw-privileged-group"}]
 
 
 def test_tuning_domains_count_as_organization_domains(tmp_path: Path) -> None:
     tuning = parse_tuning({"domains": ["partner.com"]})
     with _case(tmp_path, "alex@partner.com") as store:
         run_detections(store, packaged_rules_dir(), tuning)
-        assert _chain_ids(store) == [{"TW-DEVICECODE-001", "sigma:tw-privileged-group"}]
+        assert _chain_ids(store) == [{"HW-DEVICECODE-001", "sigma:hw-privileged-group"}]

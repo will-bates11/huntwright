@@ -12,13 +12,13 @@ from urllib.parse import quote
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.read import iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Event
-from tracewright.redact import fingerprint
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.read import iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Event
+from huntwright.redact import fingerprint
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 ACCOUNT = "111122223333"
@@ -598,43 +598,43 @@ def _values(alerts: list[StoredAlert], analytic: str, kind: str) -> set[str]:
 
 
 def test_root_sign_in_without_mfa(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-AWS-001", "ip") == {"203.0.113.60"}
+    assert _values(detected, "HW-AWS-001", "ip") == {"203.0.113.60"}
     # Both root sign-ins are reported as root use.
-    assert len(_by(detected, "sigma:tw-aws-root-activity")) == 2
+    assert len(_by(detected, "sigma:hw-aws-root-activity")) == 2
 
 
 def test_access_key_for_another_user(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "TW-AWS-002")
-    assert _values(detected, "TW-AWS-002", "user") == {"mallory"}
+    alerts = _by(detected, "HW-AWS-002")
+    assert _values(detected, "HW-AWS-002", "user") == {"mallory"}
     assert "backup-svc" in alerts[0].description
 
 
 def test_policy_that_grants_everything(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "TW-AWS-003")
-    assert _values(detected, "TW-AWS-003", "user") == {"mallory"}
+    alerts = _by(detected, "HW-AWS-003")
+    assert _values(detected, "HW-AWS-003", "user") == {"mallory"}
     assert "CreatePolicyVersion on arn:p/open" in alerts[0].description
 
 
 def test_logging_stopped(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "sigma:tw-aws-cloudtrail-stopped", "user") == {"mallory"}
+    assert _values(detected, "sigma:hw-aws-cloudtrail-stopped", "user") == {"mallory"}
 
 
 def test_denied_role_assumptions(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-AWS-004", "user") == {"dev/probe"}
+    assert _values(detected, "HW-AWS-004", "user") == {"dev/probe"}
 
 
 def test_lockouts_across_accounts(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-SPRAY-006", "ip") == {"203.0.113.70"}
+    assert _values(detected, "HW-SPRAY-006", "ip") == {"203.0.113.70"}
 
 
 def test_mfa_failures_from_new_sources(detected: list[StoredAlert]) -> None:
-    assert _values(detected, "TW-MFA-001", "user") == {"pushed@example.test", "phoned@example.test", "frank"}
+    assert _values(detected, "HW-MFA-001", "user") == {"pushed@example.test", "phoned@example.test", "frank"}
 
 
 def test_okta_session_from_two_addresses(detected: list[StoredAlert]) -> None:
     severity = {
         entity.value: alert.severity
-        for alert in _by(detected, "TW-SESSION-002")
+        for alert in _by(detected, "HW-SESSION-002")
         for entity in alert.entities
         if entity.type == "user"
     }
@@ -642,5 +642,5 @@ def test_okta_session_from_two_addresses(detected: list[StoredAlert]) -> None:
 
 
 def test_okta_tenant_changes(detected: list[StoredAlert]) -> None:
-    assert len(_by(detected, "sigma:tw-okta-identity-provider")) == 1
-    assert len(_by(detected, "sigma:tw-okta-api-token-created")) == 1
+    assert len(_by(detected, "sigma:hw-okta-identity-provider")) == 1
+    assert len(_by(detected, "sigma:hw-okta-api-token-created")) == 1

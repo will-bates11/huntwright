@@ -10,9 +10,9 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.models import Event
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.models import Event
 
 
 def _row(raw: str | None, when: str | None = "2026-12-14T09:02:00.000-05:00", **fields: object) -> dict:

@@ -11,11 +11,11 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.sigma import RuleError, compile_rule
-from tracewright.ingest.read import parse_event_xml
-from tracewright.ingest.run import ingest_paths
-from tracewright.schema import windows_service
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import RuleError, compile_rule
+from huntwright.ingest.read import parse_event_xml
+from huntwright.ingest.run import ingest_paths
+from huntwright.schema import windows_service
+from huntwright.store import CaseStore
 
 _LINUX = "Linux-Sysmon/Operational"
 

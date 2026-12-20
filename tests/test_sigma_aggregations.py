@@ -11,10 +11,10 @@ from typing import Any
 import pytest
 import yaml
 
-from tracewright.detect.run import run_detections
-from tracewright.detect.sigma import RuleError, compile_rule, load_rules
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import run_detections
+from huntwright.detect.sigma import RuleError, compile_rule, load_rules
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 BASE = datetime(2026, 12, 7, 18, 0, 0)
 SECURITY = {"product": "windows", "service": "security"}
@@ -229,7 +229,7 @@ def test_the_rule_a_percentile_reads_still_feeds_only_the_correlation(alerts: di
     [
         ("selection | sum() > 5", "sum() needs a field"),
         ("selection | count() > 1 | count() > 2", "one aggregation"),
-        ("selection | count() by ExampleUnkeptField > 2", "is not kept by Tracewright"),
+        ("selection | count() by ExampleUnkeptField > 2", "is not kept by Huntwright"),
         ("missing | count() > 2", "unknown selection"),
         ("| count() > 2", "needs a condition before the pipe"),
     ],

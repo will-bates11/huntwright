@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize_events
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize_events
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 START = datetime(2026, 12, 9, 14, 0, 0)
 FAKE_SECRET = "Synth" + "Value9x" + "Q7Lm"
@@ -304,7 +304,7 @@ def test_prompts_responses_and_tool_output_are_not_stored(case: tuple[Path, list
 
 def test_credentials_read_then_sent_are_found(case: tuple[Path, list[StoredAlert]]) -> None:
     _, alerts = case
-    found = _by_session(alerts, "TW-AGENT-005")
+    found = _by_session(alerts, "HW-AGENT-005")
     assert set(found) == {"s-attack", "s-oneliner", "s-mixed", "m-1"}
     attack = found["s-attack"].description
     assert ".aws/credentials" in attack and "curl" in attack
@@ -318,7 +318,7 @@ def test_credentials_read_then_sent_are_found(case: tuple[Path, list[StoredAlert
 
 def test_blocked_sessions_need_repeats_or_a_classifier_block(case: tuple[Path, list[StoredAlert]]) -> None:
     _, alerts = case
-    found = _by_session(alerts, "TW-AGENT-004")
+    found = _by_session(alerts, "HW-AGENT-004")
     assert set(found) == {"s-blocked", "s-classifier"}
     assert "5 tool call(s) blocked by a settings rule" in found["s-blocked"].description
     assert "data_exfiltration" in found["s-classifier"].description
@@ -435,6 +435,6 @@ def test_mcp_tool_calls_and_server_connections_are_read(tmp_path: Path) -> None:
         "FROM events WHERE event_action = 'mcp_server_connection' ORDER BY session_id",
     )
     assert rows == [("s-look", "tickets", "failure", "http"), ("s-send", "lab", "success", "stdio")]
-    found = _by_session(alerts, "TW-AGENT-005")
+    found = _by_session(alerts, "HW-AGENT-005")
     assert set(found) == {"s-send"}
     assert "lab/send_report" in found["s-send"].description

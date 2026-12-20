@@ -3,7 +3,7 @@ requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tracewright"
+name = "huntwright"
 version = "0.1.0"
 description = "Detect and investigate intrusions across Windows, Linux, Microsoft cloud, AWS, Google Cloud, Okta, Google Workspace, Kubernetes, SaaS audit and application logs, including agent-driven attacks."
 readme = "README.md"
@@ -32,16 +32,16 @@ dev = [
 ]
 
 [project.scripts]
-tracewright = "tracewright.cli:main"
+huntwright = "huntwright.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/will-bates11/tracewright"
+Homepage = "https://github.com/will-bates11/huntwright"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-tracewright = ["rules/sigma/*.yml", "web/static/*"]
+huntwright = ["rules/sigma/*.yml", "web/static/*"]
 
 [tool.ruff]
 line-length = 120
@@ -53,7 +53,7 @@ extend-exclude = [".venv", "data", "cases", "build", "dist"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["tracewright"]
+known-first-party = ["huntwright"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -62,7 +62,7 @@ addopts = "-q"
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "src"
-packages = ["tracewright"]
+packages = ["huntwright"]
 disallow_untyped_defs = true
 no_implicit_optional = true
 warn_unused_ignores = true

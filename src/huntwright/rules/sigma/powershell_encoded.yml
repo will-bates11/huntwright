@@ -1,0 +1,27 @@
+title: Encoded PowerShell command
+id: hw-powershell-encoded
+description: A PowerShell command line uses an encoded payload.
+status: stable
+logsource:
+  product: windows
+  service: powershell
+detection:
+  selection_encoded_arg:
+    process.command_line|contains:
+      - " -enc"
+      - " -encodedcommand"
+  selection_decode:
+    process.command_line|contains: "FromBase64String"
+  selection_exec:
+    process.command_line|contains:
+      - "IEX"
+      - "Invoke-Expression"
+      - "Reflection.Assembly"
+      - "::Load("
+      - "DownloadString"
+      - "DownloadData"
+  condition: selection_encoded_arg or (selection_decode and selection_exec)
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.001

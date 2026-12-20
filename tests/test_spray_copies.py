@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Entity
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Entity
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 0, 0, tzinfo=UTC)
 BOTH = "203.0.113.77"
@@ -101,7 +101,7 @@ def _spray(alerts: list[StoredAlert], ip: str) -> list[StoredAlert]:
     return [
         alert
         for alert in alerts
-        if alert.analytic_id == "TW-SPRAY-002" and Entity(type="ip", value=ip) in alert.entities
+        if alert.analytic_id == "HW-SPRAY-002" and Entity(type="ip", value=ip) in alert.entities
     ]
 
 

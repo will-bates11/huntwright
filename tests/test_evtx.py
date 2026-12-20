@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.files import iter_log_files
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.files import iter_log_files
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "evtx" / "Security_short_selected.evtx"
 FIXTURE_SHA256 = "50c87926d2dfed9776906ffbcc77e61577940910a71fb1c1871860a4e2213456"

@@ -1,0 +1,18 @@
+title: Application consent or app role granted
+id: hw-oauth-grant
+description: A user or admin consented to an application or added an app role.
+status: stable
+logsource:
+  product: entra
+  service: auditlogs
+detection:
+  selection:
+    event.action|contains:
+      - Consent to application
+      - Add app role assignment grant
+      - Add OAuth2PermissionGrant
+  condition: selection
+level: high
+tags:
+  - attack.persistence
+  - attack.t1098.003

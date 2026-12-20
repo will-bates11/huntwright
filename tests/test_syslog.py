@@ -17,14 +17,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.detect.sigma import compile_rule
-from tracewright.files import is_log_file
-from tracewright.ingest import syslog
-from tracewright.ingest.applog import APPLOG_KEY
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.detect.sigma import compile_rule
+from huntwright.files import is_log_file
+from huntwright.ingest import syslog
+from huntwright.ingest.applog import APPLOG_KEY
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 _PASSWORD = "Synth" + "Value9x"
 _CHICAGO = ZoneInfo("America/Chicago")
@@ -277,7 +277,7 @@ def test_ssh_brute_force_raises_the_spray_analytic(tmp_path: Path) -> None:
     sprayed = {
         entity.value
         for alert in alerts
-        if alert.analytic_id.startswith("TW-SPRAY")
+        if alert.analytic_id.startswith("HW-SPRAY")
         for entity in alert.entities
         if entity.type == "ip"
     }
@@ -387,7 +387,7 @@ def test_sentinel_brute_force_raises_the_spray_analytic(sentinel: tuple[CaseStor
     sprayed = {
         entity.value
         for alert in alerts
-        if alert.analytic_id.startswith("TW-SPRAY")
+        if alert.analytic_id.startswith("HW-SPRAY")
         for entity in alert.entities
         if entity.type == "ip"
     }
@@ -395,7 +395,7 @@ def test_sentinel_brute_force_raises_the_spray_analytic(sentinel: tuple[CaseStor
 
 
 def test_sentinel_syslog_record_with_no_time_is_not_read_as_a_line() -> None:
-    from tracewright.ingest.normalize import normalize_events
+    from huntwright.ingest.normalize import normalize_events
 
     record = _sentinel(1, "sshd", "Accepted password for jordan from 198.51.100.9 port 5050 ssh2")
     del record["TimeGenerated"]

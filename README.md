@@ -1,13 +1,13 @@
-# Tracewright
+# Huntwright
 
-[![CI](https://github.com/will-bates11/tracewright/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/will-bates11/tracewright/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/will-bates11/tracewright)](https://github.com/will-bates11/tracewright/releases/latest)
+[![CI](https://github.com/will-bates11/huntwright/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/will-bates11/huntwright/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/will-bates11/huntwright)](https://github.com/will-bates11/huntwright/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 [![Platforms: Linux and Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey.svg)](#install)
 [![Checked with ruff and mypy](https://img.shields.io/badge/checked%20with-ruff%20%7C%20mypy-informational.svg)](scripts/check.sh)
 
-Tracewright finds and investigates intrusions in log exports you already have. Point it at a folder of Windows, Linux, cloud, identity, SaaS or AI agent logs; it normalizes them into one case file, runs Sigma rules and its own analytics, joins the alerts into attack chains mapped to MITRE ATT&CK, and gives you a web UI, SQL hunting and reports to work the case.
+Huntwright finds and investigates intrusions in log exports you already have. Point it at a folder of Windows, Linux, cloud, identity, SaaS or AI agent logs; it normalizes them into one case file, runs Sigma rules and its own analytics, joins the alerts into attack chains mapped to MITRE ATT&CK, and gives you a web UI, SQL hunting and reports to work the case.
 
 It runs on your machine. Nothing is uploaded, and secrets found in the logs are redacted before they are stored.
 
@@ -24,11 +24,11 @@ It runs on your machine. Nothing is uploaded, and secrets found in the logs are 
 
 ## Quick start
 
-You need Python 3.12 or newer. Tracewright is not on PyPI; install it from a clone or from the wheel on the [releases page](https://github.com/will-bates11/tracewright/releases/latest).
+You need Python 3.12 or newer. Huntwright is not on PyPI; install it from a clone or from the wheel on the [releases page](https://github.com/will-bates11/huntwright/releases/latest).
 
 ```bash
-git clone https://github.com/will-bates11/tracewright
-cd tracewright
+git clone https://github.com/will-bates11/huntwright
+cd huntwright
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install .
@@ -37,8 +37,8 @@ pip install .
 Then build the sample case and open it:
 
 ```bash
-tracewright demo
-tracewright serve --case demo
+huntwright demo
+huntwright serve --case demo
 ```
 
 `demo` writes four days of invented logs, ingests them, and runs the shipped detections. The logs hold routine activity plus three intrusions: a password spray against Entra ID that ends in a Global Administrator grant, a Word document that starts encoded PowerShell which then reads LSASS memory, and a leaked cloud key worked in agent-like turns from a new network. It raises 10 alerts, and none on the routine activity:
@@ -62,9 +62,9 @@ The UI is at `http://127.0.0.1:8765/`. Every name, address and key in the demo i
 ## Use your own logs
 
 ```bash
-tracewright ingest --case lab --input ./exports     # normalize exports into a case
-tracewright detect --case lab                       # run the rules and analytics
-tracewright serve --case lab                        # open the UI
+huntwright ingest --case lab --input ./exports     # normalize exports into a case
+huntwright detect --case lab                       # run the rules and analytics
+huntwright serve --case lab                        # open the UI
 ```
 
 Cases are stored under `./cases/`, which is gitignored. Only `ingest` creates a case. The other commands:
@@ -102,16 +102,16 @@ The alert table shows each alert's severity, analytic and triage status. Open a 
 
 ![The alert table with one alert opened, showing the matched event and a triage note](docs/images/ui-alerts.png)
 
-The hunt box runs one read-only `SELECT` over the case. The same query works from the command line with `tracewright hunt`.
+The hunt box runs one read-only `SELECT` over the case. The same query works from the command line with `huntwright hunt`.
 
 ![A hunt query that counts failed sign-ins by source address](docs/images/ui-hunt.png)
 
 When the case is ready to hand over:
 
 ```bash
-tracewright report --case lab --format md --output case-report.md
-tracewright report --case lab --format navigator --output case-layer.json
-tracewright report --case lab --format ocsf --output alerts.ocsf.ndjson
+huntwright report --case lab --format md --output case-report.md
+huntwright report --case lab --format navigator --output case-layer.json
+huntwright report --case lab --format ocsf --output alerts.ocsf.ndjson
 ```
 
 Reports show up to 5 redacted lines from the events behind each alert. See [Alert export](docs/export.md).
@@ -121,10 +121,10 @@ Reports show up to 5 redacted lines from the events behind each alert. See [Aler
 The UI binds to `127.0.0.1` with no sign-in. To share a case with colleagues, run it on a shared machine:
 
 ```bash
-tracewright serve --case lab --allow-remote --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
+huntwright serve --case lab --allow-remote --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
 ```
 
-A remote bind requires an access token, printed at start or read from `--token-file`. There is one shared token and no per-user accounts, and Tracewright reads exports rather than connecting to a live SIEM. Both are tracked: see the [open issues](https://github.com/will-bates11/tracewright/issues).
+A remote bind requires an access token, printed at start or read from `--token-file`. There is one shared token and no per-user accounts, and Huntwright reads exports rather than connecting to a live SIEM. Both are tracked: see the [open issues](https://github.com/will-bates11/huntwright/issues).
 
 ## Tuning
 
@@ -133,14 +133,14 @@ A YAML tuning file adapts the detections to one environment without editing rule
 ```yaml
 version: 1
 suppress:
-  - analytic: TW-SPRAY-002
+  - analytic: HW-SPRAY-002
     ip: 10.20.0.0/16
     reason: Load balancer health checks with a bad password
     expires: 2027-06-30
 severity:
-  TW-DEVICECODE-001: low
+  HW-DEVICECODE-001: low
 thresholds:
-  TW-SPRAY-002: 10
+  HW-SPRAY-002: 10
 ```
 
 Every suppression needs a reason, and the report lists which alerts each entry allowed. The full format is in [Tuning](docs/tuning.md).
@@ -156,7 +156,7 @@ See [SECURITY.md](SECURITY.md) for the model and how to report a vulnerability, 
 
 ## Limitations
 
-Tracewright is a detection and investigation aid, not a guarantee. The most important limits:
+Huntwright is a detection and investigation aid, not a guarantee. The most important limits:
 
 - **Thresholds are heuristics.** They miss a slow operator and they fire on legitimate automation such as a build pipeline. Tune them for your environment.
 - **It reads exports, not live streams.** It suits investigations and retrospective hunts, not round-the-clock monitoring.
@@ -178,7 +178,7 @@ pip install ".[evtx]"    # to read .evtx files
 
 Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `dev` extra includes. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped. On Windows the install also brings in `tzdata`, the time zone database that `ingest --text-time-zone` reads zone names from; other systems have their own.
 
-To install on another machine, download the wheel from the [releases page](https://github.com/will-bates11/tracewright/releases/latest), or build one with `pip install build` and `python -m build`, and `pip install` that file. The wheel carries the shipped rules and the web UI.
+To install on another machine, download the wheel from the [releases page](https://github.com/will-bates11/huntwright/releases/latest), or build one with `pip install build` and `python -m build`, and `pip install` that file. The wheel carries the shipped rules and the web UI.
 
 ## Development
 

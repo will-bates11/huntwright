@@ -31,10 +31,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tracewright.datadir import DataDirError, assert_destination  # noqa: E402
-from tracewright.detect.run import packaged_rules_dir, run_detections  # noqa: E402
-from tracewright.ingest.run import ingest_paths  # noqa: E402
-from tracewright.store import CaseStore  # noqa: E402
+from huntwright.datadir import DataDirError, assert_destination  # noqa: E402
+from huntwright.detect.run import packaged_rules_dir, run_detections  # noqa: E402
+from huntwright.ingest.run import ingest_paths  # noqa: E402
+from huntwright.store import CaseStore  # noqa: E402
 
 MANIFEST = ROOT / "benchmarks" / "splunk-attack-data.json"
 # Fixed here rather than read from the manifest, so an edited manifest cannot point the
@@ -126,7 +126,7 @@ def fetch(recording: Recording, data: Path) -> Path:
     if target.is_file() and target.stat().st_size == recording.size and _digest(target) == recording.sha256:
         return target
     url = URL_BASE + recording.path
-    request = urllib.request.Request(url, headers={"User-Agent": "tracewright-bench"})
+    request = urllib.request.Request(url, headers={"User-Agent": "huntwright-bench"})
     # URL_BASE is a fixed https address and the path passed the manifest pattern.
     with urllib.request.urlopen(request, timeout=120) as response:
         body = response.read(recording.size + 1)
@@ -166,13 +166,13 @@ def run(recordings: list[Recording], data: Path) -> list[Outcome]:
     outcomes: list[Outcome] = []
     for recording in recordings:
         path = verify(recording, data)
-        with tempfile.TemporaryDirectory(prefix="tw-bench-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="hw-bench-") as tmp:
             outcomes.append(judge(recording, detect_file(path, Path(tmp))))
     return outcomes
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check Tracewright against pinned public attack recordings.")
+    parser = argparse.ArgumentParser(description="Check Huntwright against pinned public attack recordings.")
     parser.add_argument("--data", default="data/attack_data", help="gitignored directory that holds the recordings")
     parser.add_argument("--manifest", default=str(MANIFEST))
     parser.add_argument("--download", action="store_true", help="fetch missing recordings from Splunk attack_data")

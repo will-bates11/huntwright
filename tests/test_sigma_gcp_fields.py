@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.sigma import RuleError, compile_rule
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import RuleError, compile_rule
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0)
 CODE = "Synth" + "Value9x"
@@ -147,7 +147,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 
 
 def _users(store: CaseStore, service: str, selection: dict[str, object]) -> list[str]:
-    raw = {"title": "gcp sample", "id": "tw-test-gcp", "level": "high"}
+    raw = {"title": "gcp sample", "id": "hw-test-gcp", "level": "high"}
     raw["logsource"] = {"product": "gcp", "service": service}
     raw["detection"] = {"selection": selection, "condition": "selection"}
     rule = compile_rule(raw)

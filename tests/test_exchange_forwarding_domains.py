@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 LOCAL_PARTS = ("drop", "bob", "copy", "audit", "hidden", "admin")
 
@@ -133,5 +133,5 @@ def test_forwarding_alert_names_the_domain(tmp_path: Path) -> None:
     ingest_paths(store, [tmp_path / "logs"], workers=0)
     _report, alerts = run_detections(store, packaged_rules_dir())
     store.close()
-    [alert] = [alert for alert in alerts if alert.analytic_id == "sigma:tw-inbox-rule-forwarding"]
+    [alert] = [alert for alert in alerts if alert.analytic_id == "sigma:hw-inbox-rule-forwarding"]
     assert any(entity.value.startswith("ForwardTo:mailbox.example.org") for entity in alert.entities)

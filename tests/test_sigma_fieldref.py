@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.sigma import RuleError, compile_rule, load_rules
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import RuleError, compile_rule, load_rules
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 9, 0, 0)
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
@@ -227,7 +227,7 @@ def test_cloudtrail_key_for_the_caller_names_the_caller_as_target(case: CaseStor
     assert rows == [("ops-kim", "ops-kim"), ("ops-lee", "build-bot")]
 
 
-def test_a_reference_to_a_field_tracewright_does_not_keep_is_unknown() -> None:
+def test_a_reference_to_a_field_huntwright_does_not_keep_is_unknown() -> None:
     only = _rule({"selection": {"Image|fieldref": "ExampleUnkeptField"}, "condition": "selection"})
     with pytest.raises(RuleError, match="ExampleUnkeptField"):
         compile_rule(only)

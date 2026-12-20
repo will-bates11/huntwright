@@ -13,11 +13,11 @@ from typing import Any
 
 import pytest
 
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Event
-from tracewright.store import CaseStore
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Event
+from huntwright.store import CaseStore
 
 WHEN = datetime(2026, 12, 7, 14, 30, 5)
 ACCOUNT = "111122223333"
@@ -387,5 +387,5 @@ def test_detections_run_on_sentinel_rows(tmp_path: Path) -> None:
         ingest_paths(store, [logs], workers=0)
         report, alerts = run_detections(store, packaged_rules_dir())
     assert report.rule_errors == []
-    found = [alert for alert in alerts if alert.analytic_id == "TW-AWS-002"]
+    found = [alert for alert in alerts if alert.analytic_id == "HW-AWS-002"]
     assert found and {e.value for e in found[0].entities if e.type == "user"} == {"mallory"}

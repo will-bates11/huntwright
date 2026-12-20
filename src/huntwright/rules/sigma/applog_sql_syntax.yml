@@ -1,0 +1,23 @@
+title: SQL syntax error logged by an application
+id: hw-applog-sql-syntax
+description: >-
+  An application logged a database syntax error about a broken quote or statement end.
+  Injection probes cause these by sending a quote; so do application bugs, so look at
+  the request behind it.
+status: experimental
+logsource:
+  product: sql
+  category: application
+detection:
+  keywords:
+    - 'You have an error in your SQL syntax'
+    - 'unterminated quoted string at or near'
+    - 'quoted string not properly terminated'
+    - 'Unclosed quotation mark after the character string'
+    - 'SQL command not properly ended'
+    - 'unrecognized token: "'''
+  condition: keywords
+level: low
+tags:
+  - attack.initial_access
+  - attack.t1190

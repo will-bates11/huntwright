@@ -14,12 +14,12 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from tracewright.cli import main
-from tracewright.demo import run_demo
-from tracewright.detect.run import packaged_rules_dir, run_detections
-from tracewright.report import build_report, list_alerts
-from tracewright.store import CaseStore
-from tracewright.triage import (
+from huntwright.cli import main
+from huntwright.demo import run_demo
+from huntwright.detect.run import packaged_rules_dir, run_detections
+from huntwright.report import build_report, list_alerts
+from huntwright.store import CaseStore
+from huntwright.triage import (
     NOTE_LIMIT,
     NOTES_PER_ALERT,
     TriageError,
@@ -30,12 +30,12 @@ from tracewright.triage import (
     stale_count,
     status_counts,
 )
-from tracewright.web.access import Access
-from tracewright.web.server import Current, _handler_factory
+from huntwright.web.access import Access
+from huntwright.web.server import Current, _handler_factory
 
 SECRET = "Synth" + "Value9x"
 TOKEN = "t" * 20 + SECRET + "z" * 12
-JSON_HEADERS = {"X-Tracewright-Client": "local", "Content-Type": "application/json"}
+JSON_HEADERS = {"X-Huntwright-Client": "local", "Content-Type": "application/json"}
 
 
 @pytest.fixture(scope="module")

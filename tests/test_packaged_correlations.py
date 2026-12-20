@@ -1,4 +1,4 @@
-"""The correlation rules shipped with Tracewright, run against invented events.
+"""The correlation rules shipped with Huntwright, run against invented events.
 
 Every host, account and key here is made up. Addresses are documentation ranges and the
 AWS account is the documentation example account.
@@ -14,12 +14,12 @@ from typing import Any
 import pytest
 import yaml
 
-from tracewright.detect.run import load_rule_dirs, packaged_rules_dir, run_detections
-from tracewright.identity import IdentityResolver
-from tracewright.ingest.run import ingest_paths
-from tracewright.report import render_markdown
-from tracewright.store import CaseStore
-from tracewright.tuning import TuningError, apply_tuning, parse_tuning
+from huntwright.detect.run import load_rule_dirs, packaged_rules_dir, run_detections
+from huntwright.identity import IdentityResolver
+from huntwright.ingest.run import ingest_paths
+from huntwright.report import render_markdown
+from huntwright.store import CaseStore
+from huntwright.tuning import TuningError, apply_tuning, parse_tuning
 
 BASE = datetime(2026, 12, 7, 9, 0, 0)
 ACCOUNT = "111122223333"
@@ -292,7 +292,7 @@ def _tuned(root: Path, text: str) -> tuple[dict[str, list[Any]], Any]:
 
 
 def test_tuning_raises_a_correlation_threshold(tmp_path: Path) -> None:
-    found, report = _tuned(tmp_path, "correlations:\n  sigma:tw-corr-logon-fanout:\n    condition: {gte: 9}\n")
+    found, report = _tuned(tmp_path, "correlations:\n  sigma:hw-corr-logon-fanout:\n    condition: {gte: 9}\n")
     assert FANOUT not in found
     assert report.tuning is None  # parse_tuning keeps no file name or hash, as with other entries
     # The other shipped correlations keep their defaults.
@@ -300,7 +300,7 @@ def test_tuning_raises_a_correlation_threshold(tmp_path: Path) -> None:
 
 
 def test_tuning_lowers_a_threshold_and_widens_a_timespan(tmp_path: Path) -> None:
-    text = "correlations:\n  sigma:TW-CORR-LOGON-FANOUT:\n    condition: {gte: 7}\n    timespan: 3h\n"
+    text = "correlations:\n  sigma:HW-CORR-LOGON-FANOUT:\n    condition: {gte: 7}\n    timespan: 3h\n"
     found, _report = _tuned(tmp_path, text)
     # lee reaches seven hosts in fourteen minutes, kim eight hosts over almost two hours.
     assert _values(found[FANOUT], "user") == ["kim", "lee", "pat"]
@@ -308,14 +308,14 @@ def test_tuning_lowers_a_threshold_and_widens_a_timespan(tmp_path: Path) -> None
 
 def test_tuning_report_lists_changed_correlations(tmp_path: Path) -> None:
     tuning = parse_tuning(
-        {"correlations": {"sigma:tw-corr-discovery-burst": {"timespan": "30m", "condition": {"gte": 5, "lt": 9.5}}}}
+        {"correlations": {"sigma:hw-corr-discovery-burst": {"timespan": "30m", "condition": {"gte": 5, "lt": 9.5}}}}
     )
     _alerts, tuning_report = apply_tuning([], tuning, IdentityResolver(), date(2026, 12, 14))
     assert tuning_report.as_dict()["correlations"] == {
-        "sigma:tw-corr-discovery-burst": {"timespan_seconds": 1800, "condition": {"gte": 5, "lt": 9.5}}
+        "sigma:hw-corr-discovery-burst": {"timespan_seconds": 1800, "condition": {"gte": 5, "lt": 9.5}}
     }
     markdown = render_markdown_tuning({"correlations": tuning_report.as_dict()["correlations"]})
-    assert "Correlation rules the file changed: sigma:tw-corr-discovery-burst" in markdown
+    assert "Correlation rules the file changed: sigma:hw-corr-discovery-burst" in markdown
 
 
 def render_markdown_tuning(tuning: dict[str, Any]) -> str:
@@ -337,7 +337,7 @@ def render_markdown_tuning(tuning: dict[str, Any]) -> str:
 @pytest.mark.parametrize(
     ("entry", "message"),
     [
-        ({"TW-SPRAY-002": {"timespan": "5m"}}, "must be a Sigma correlation rule"),
+        ({"HW-SPRAY-002": {"timespan": "5m"}}, "must be a Sigma correlation rule"),
         ({"sigma:x": {}}, "needs a timespan, a condition, or both"),
         ({"sigma:x": {"window": "5m"}}, "unknown keys: window"),
         ({"sigma:x": "5m"}, "must be a mapping"),
@@ -360,8 +360,8 @@ def test_bad_correlation_entries_are_refused(entry: dict[str, Any], message: str
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        ("correlations:\n  sigma:tw-corr-no-such-rule:\n    timespan: 5m\n", "names no rule that loaded"),
-        ("correlations:\n  sigma:tw-lsass-access:\n    timespan: 5m\n", "is not a correlation"),
+        ("correlations:\n  sigma:hw-corr-no-such-rule:\n    timespan: 5m\n", "names no rule that loaded"),
+        ("correlations:\n  sigma:hw-lsass-access:\n    timespan: 5m\n", "is not a correlation"),
     ],
 )
 def test_entries_naming_no_correlation_stop_detection_before_the_case_changes(
@@ -390,15 +390,15 @@ def test_temporal_ordered_correlations_take_no_tuned_condition(tmp_path: Path) -
         "title: Net\nname: net\nlogsource: {category: process_creation}\n"
         "detection: {selection: {Image|endswith: '\\\\net.exe'}, condition: selection}\n"
         "---\n"
-        "title: Whoami then net\nid: tw-test-ordered\n"
+        "title: Whoami then net\nid: hw-test-ordered\n"
         "correlation: {type: temporal_ordered, rules: [who, net], group-by: [Computer], timespan: 5m}\n",
         encoding="utf-8",
     )
-    tuning = parse_tuning({"correlations": {"sigma:tw-test-ordered": {"condition": {"gte": 1}}}})
+    tuning = parse_tuning({"correlations": {"sigma:hw-test-ordered": {"condition": {"gte": 1}}}})
     with CaseStore(tmp_path / "case.duckdb") as store, pytest.raises(TuningError, match="takes no condition"):
         run_detections(store, rules, tuning)
     # A timespan alone is accepted.
-    tuning = parse_tuning({"correlations": {"sigma:tw-test-ordered": {"timespan": "1h"}}})
+    tuning = parse_tuning({"correlations": {"sigma:hw-test-ordered": {"timespan": "1h"}}})
     with CaseStore(tmp_path / "case.duckdb") as store:
         report, _alerts = run_detections(store, rules, tuning)
     assert report.rule_errors == []

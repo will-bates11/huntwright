@@ -1,0 +1,21 @@
+title: Template injection probe in a Python application error
+id: hw-applog-template-injection
+description: >-
+  A Python or Django application error names an object attribute that template
+  injection payloads walk to reach the interpreter (__subclasses__, __globals__,
+  __builtins__, __mro__). Application code that fails on its own rarely mentions them.
+status: experimental
+logsource:
+  product: python
+  category: application
+detection:
+  keywords:
+    - '__subclasses__'
+    - '__globals__'
+    - '__builtins__'
+    - '__mro__'
+  condition: keywords
+level: medium
+tags:
+  - attack.initial_access
+  - attack.t1190

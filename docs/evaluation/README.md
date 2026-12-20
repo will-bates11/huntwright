@@ -4,9 +4,9 @@ How the detections are measured, as distinct from the code gate in `scripts/chec
 
 ## Test data
 
-Tracewright works on any exports in the formats above and does not depend on one dataset. `scripts/bench_real.py` runs the public attack recordings listed in `benchmarks/` and checks the expected alerts. `data/` is gitignored; do not commit dataset files, excerpts, or derived records.
+Huntwright works on any exports in the formats above and does not depend on one dataset. `scripts/bench_real.py` runs the public attack recordings listed in `benchmarks/` and checks the expected alerts. `data/` is gitignored; do not commit dataset files, excerpts, or derived records.
 
-An earlier evaluation on the AIR-DS-2026-001 corpus (CC BY-NC 4.0) is recorded, with credit, in [docs/evaluation/artex.md](artex.md). Tracewright no longer ships a downloader for that corpus. A measurement on the OTRF Security-Datasets recording of MITRE's APT29 emulation is in [docs/evaluation/apt29.md](apt29.md). A lab that records Claude Code's own telemetry on scripted sessions, and grades the agent telemetry checks on it, is described in [docs/evaluation/agent-lab.md](agent-lab.md).
+An earlier evaluation on the AIR-DS-2026-001 corpus (CC BY-NC 4.0) is recorded, with credit, in [docs/evaluation/artex.md](artex.md). Huntwright no longer ships a downloader for that corpus. A measurement on the OTRF Security-Datasets recording of MITRE's APT29 emulation is in [docs/evaluation/apt29.md](apt29.md). A lab that records Claude Code's own telemetry on scripted sessions, and grades the agent telemetry checks on it, is described in [docs/evaluation/agent-lab.md](agent-lab.md).
 
 ## Real-recording benchmark
 
@@ -29,7 +29,7 @@ python scripts/agent_lab.py --out /tmp/agent-lab
 
 ## Records
 
-- [Evaluation labels](labels.md): the label file format that `tracewright eval` scores
+- [Evaluation labels](labels.md): the label file format that `huntwright eval` scores
 - [APT29 emulation measurement](apt29.md)
 - [Agent lab](agent-lab.md)
 - [AIR-DS-2026-001 evaluation](artex.md)

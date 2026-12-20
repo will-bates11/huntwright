@@ -1,5 +1,5 @@
 """Remote desktop sign-ins and remote service starts from a machine that already has an
-alert (TW-LATERAL-002).
+alert (HW-LATERAL-002).
 
 Each case has a look-alike that must stay quiet: the same sign-in with no alert behind it,
 a network sign-in with no new service, a service created long after, and the accounts a
@@ -13,9 +13,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 9, 0, 0)
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
@@ -95,7 +95,7 @@ def _detect(tmp_path: Path, rows: list[dict[str, Any]]) -> list[StoredAlert]:
 
 
 def _lateral(alerts: list[StoredAlert]) -> list[StoredAlert]:
-    return [alert for alert in alerts if alert.analytic_id == "TW-LATERAL-002"]
+    return [alert for alert in alerts if alert.analytic_id == "HW-LATERAL-002"]
 
 
 def test_remote_desktop_from_an_alerted_workstation(tmp_path: Path) -> None:

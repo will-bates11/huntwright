@@ -19,7 +19,7 @@ Keep changes focused. Do not present planned behavior as implemented. When a use
 
 Do not commit dataset files, log excerpts, case databases, or derived records from a real or sample tenant. Tests use synthetic fixtures. If a report or fixture needs a secret-shaped string, use an obvious fake and assert that the stored and exported text does not contain it.
 
-Keep downloaded test data under `data/` (gitignored) or outside the repository. Do not download memory dumps, disk images, triage collections, or packet captures into a Tracewright workflow.
+Keep downloaded test data under `data/` (gitignored) or outside the repository. Do not download memory dumps, disk images, triage collections, or packet captures into a Huntwright workflow.
 
 ## Commits
 

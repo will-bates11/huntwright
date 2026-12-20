@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.native import decode_encoded_command, encoded_powershell_reasons
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.native import decode_encoded_command, encoded_powershell_reasons
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 APP = "00000000-0000-4000-8000-00000000aaaa"
@@ -285,41 +285,41 @@ def detected(case: tuple[list[StoredAlert], Path]) -> list[StoredAlert]:
 
 
 def test_distributed_spray_lists_every_address(detected: list[StoredAlert]) -> None:
-    sprays = _by(detected, "TW-SPRAY-005")
+    sprays = _by(detected, "HW-SPRAY-005")
     assert len(sprays) == 1
     assert _values(sprays[0], "ip") == {f"203.0.113.{10 + index}" for index in range(6)}
 
 
 def test_distributed_spray_ignores_single_failures_and_private_addresses(detected: list[StoredAlert]) -> None:
-    addresses = _all(detected, "TW-SPRAY-005", "ip")
+    addresses = _all(detected, "HW-SPRAY-005", "ip")
     assert not any(address.startswith("2001:db8:1::") for address in addresses)
     assert not any(address.startswith("10.9.0.") for address in addresses)
 
 
 def test_aes_kerberoasting_needs_ten_services_without_history(detected: list[StoredAlert]) -> None:
     # Every ticket in this case is on one day, so there is no routine to compare against.
-    users = _all(detected, "TW-KERB-001", "user")
+    users = _all(detected, "HW-KERB-001", "user")
     assert "roaster" in users
     assert "client" not in users
 
 
 def test_three_mfa_failures_from_a_new_address_then_a_sign_in(detected: list[StoredAlert]) -> None:
-    users = _all(detected, "TW-MFA-001", "user")
+    users = _all(detected, "HW-MFA-001", "user")
     assert "tired@example.test" in users
     assert "denier@example.test" in users
     assert "missed@example.test" not in users
 
 
 def test_two_type_graph_enumeration_and_office_severity(detected: list[StoredAlert]) -> None:
-    by_ip = {ip: alert for alert in _by(detected, "TW-GRAPH-002") for ip in _values(alert, "ip")}
+    by_ip = {ip: alert for alert in _by(detected, "HW-GRAPH-002") for ip in _values(alert, "ip")}
     assert by_ip["203.0.113.50"].severity == "high"
     assert by_ip["192.0.2.10"].severity == "medium"
     assert "203.0.113.51" not in by_ip
 
 
 def test_federated_credential_from_graph_and_audit(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "TW-APP-001")
-    assert _all(detected, "TW-APP-001", "ip") == {"203.0.113.60", "203.0.113.62"}
+    alerts = _by(detected, "HW-APP-001")
+    assert _all(detected, "HW-APP-001", "ip") == {"203.0.113.60", "203.0.113.62"}
     assert all(alert.severity == "high" for alert in alerts)
 
 
@@ -336,7 +336,7 @@ def test_modified_property_names_are_kept_without_values(case: tuple[list[Stored
 
 
 def test_app_new_address_after_credential_change(detected: list[StoredAlert]) -> None:
-    by_app = {app: alert for alert in _by(detected, "TW-APP-002") for app in _values(alert, "user")}
+    by_app = {app: alert for alert in _by(detected, "HW-APP-002") for app in _values(alert, "user")}
     assert set(by_app) == {"reporting", "billing"}
     assert by_app["reporting"].severity == "high"
     assert _values(by_app["reporting"], "ip") == {"203.0.113.71"}
@@ -344,7 +344,7 @@ def test_app_new_address_after_credential_change(detected: list[StoredAlert]) ->
 
 
 def test_encoded_powershell_alerts(detected: list[StoredAlert]) -> None:
-    alerts = _by(detected, "TW-PS-001")
+    alerts = _by(detected, "HW-PS-001")
     hosts = {value for alert in alerts for value in _values(alert, "host")}
     assert hosts == {"ws1", "ws2", "ws5"}
     ws1 = [alert for alert in alerts if "ws1" in _values(alert, "host")]

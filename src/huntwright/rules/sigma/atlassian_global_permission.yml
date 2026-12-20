@@ -1,0 +1,17 @@
+title: Atlassian global permission granted
+id: hw-atlassian-global-permission
+description: >-
+  A user or group was granted a global permission in Bitbucket, Jira or Confluence Data
+  Center, such as system administration.
+status: experimental
+logsource:
+  product: bitbucket
+  service: audit
+detection:
+  selection:
+    auditType.action: Global permission granted
+  condition: selection
+level: medium
+tags:
+  - attack.privilege_escalation
+  - attack.t1098

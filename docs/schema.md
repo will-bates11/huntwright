@@ -1,6 +1,6 @@
 # Event schema
 
-The Tracewright event model uses Elastic Common Schema names in rules, hunt examples, and this document. DuckDB stores one column per field. The choice is recorded in [ADR 0002](adr/0002-schema-ecs.md).
+The Huntwright event model uses Elastic Common Schema names in rules, hunt examples, and this document. DuckDB stores one column per field. The choice is recorded in [ADR 0002](adr/0002-schema-ecs.md).
 
 All timestamps are UTC, stored as naive `TIMESTAMP` values.
 
@@ -11,7 +11,7 @@ All timestamps are UTC, stored as naive `TIMESTAMP` values.
 | event.id | event_id | Stable id from provider, dataset, file, line, and content hash. When one line holds several records (an OTLP export request, an audit document, a JSON array) and two of them have the same content hash, each later one also has its count in the line added, so neither is lost |
 | | content_hash | Activity identity at one-second resolution. The source line is not included. |
 | @timestamp | event_time | Event time |
-| | ingested_at | When Tracewright stored the row |
+| | ingested_at | When Huntwright stored the row |
 | event.kind | event_kind | `event` or `alert` |
 | event.category | event_category | authentication, iam, network, process, file, web, cloud, configuration, session, email, metric, application, alert, other |
 | event.type | event_type | info, start, access, change, or the ECS type when present |
@@ -186,4 +186,4 @@ Azure OpenAI and AI Services request logs (`RequestResponse`) name no caller whe
 
 `alert_triage` stores one status per alert (`alert_id`, `status`, `updated_at`), and `alert_notes` the notes on an alert (`note_id`, `alert_id`, `created_at`, `text`, at most 2,000 characters and 200 notes an alert, redacted before storage). Detect does not clear them. Alert ids are a hash of the analytic, the entity and the start time, so a status follows the same alert across detect runs; rows whose alert a later run did not raise stay and are counted as stale. An alert with no `alert_triage` row is `new`.
 
-`chains` stores the correlated timeline as JSON. Scores prefer critical alerts and technique coverage. A chain title is "Web foothold to cloud privilege escalation" when analytic `TW-FOOTHOLD-001` is a member.
+`chains` stores the correlated timeline as JSON. Scores prefer critical alerts and technique coverage. A chain title is "Web foothold to cloud privilege escalation" when analytic `HW-FOOTHOLD-001` is a member.

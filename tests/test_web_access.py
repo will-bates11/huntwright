@@ -13,16 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.store import CaseStore
-from tracewright.web import access as access_mod
-from tracewright.web.access import (
+from huntwright.store import CaseStore
+from huntwright.web import access as access_mod
+from huntwright.web.access import (
     Access,
     AccessError,
     bearer_from,
     read_token,
     session_from,
 )
-from tracewright.web.server import RemoteBindError, _handler_factory, serve, tls_context
+from huntwright.web.server import RemoteBindError, _handler_factory, serve, tls_context
 
 TOKEN = "t" * 20 + "Synth" + "Value9x" + "z" * 12
 
@@ -94,9 +94,9 @@ def test_cookie_is_http_only_and_strict() -> None:
         (None, None),
         ("", None),
         ("other=1", None),
-        ("tw_session=", None),
-        ("a=1; tw_session=abc; b=2", "abc"),
-        ("tw_session=" + "x" * 9000, None),
+        ("hw_session=", None),
+        ("a=1; hw_session=abc; b=2", "abc"),
+        ("hw_session=" + "x" * 9000, None),
     ],
 )
 def test_session_cookie_is_read_safely(header: str | None, expected: str | None) -> None:
@@ -158,7 +158,7 @@ def test_remote_ui_needs_sign_in(store: CaseStore) -> None:
         assert _call(port, "GET", "/api/alerts").status == 401
         assert _call(port, "GET", "/style.css").status == 200
         assert _call(port, "GET", "/login").status == 200
-        hunt = {"X-Tracewright-Client": "local", "Content-Type": "application/json"}
+        hunt = {"X-Huntwright-Client": "local", "Content-Type": "application/json"}
         assert _call(port, "POST", "/api/hunt", b'{"sql":"SELECT 1"}', hunt).status == 401
 
         assert _login(port, "wrong" * 10).status == 401
@@ -180,7 +180,7 @@ def test_remote_ui_needs_sign_in(store: CaseStore) -> None:
         assert _call(port, "POST", "/api/hunt", b'{"sql":"SELECT 1"}', {**session, **hunt}).status == 200
         assert _call(port, "GET", "/api/summary", headers={"Authorization": f"Bearer {TOKEN}"}).status == 200
 
-        out = _call(port, "POST", "/logout", headers={**session, "X-Tracewright-Client": "local"})
+        out = _call(port, "POST", "/logout", headers={**session, "X-Huntwright-Client": "local"})
         assert out.status == 200
         assert "Max-Age=0" in (out.getheader("Set-Cookie") or "")
         assert _call(port, "GET", "/api/summary", headers=session).status == 401

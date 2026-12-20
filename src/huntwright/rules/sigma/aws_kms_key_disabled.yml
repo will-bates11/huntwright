@@ -1,0 +1,23 @@
+title: KMS key disabled or scheduled for deletion
+id: hw-aws-kms-key-disabled
+description: >-
+  A KMS key was disabled or scheduled for deletion. Data encrypted with the key cannot be
+  read once it is gone, which ransomware in the cloud relies on. Key rotation projects
+  retire keys too, so this is medium.
+status: stable
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    event.action:
+      - DisableKey
+      - ScheduleKeyDeletion
+  filter_failed:
+    event.outcome: failure
+  condition: selection and not filter_failed
+level: medium
+tags:
+  - attack.impact
+  - attack.t1485
+  - attack.t1486

@@ -1,0 +1,22 @@
+title: Linux account added to an administrator group
+id: hw-linux-admin-group
+description: >-
+  A local account was added to the sudo, wheel, admin or root group, which lets it run
+  commands as root.
+status: experimental
+logsource:
+  product: linux
+  service: syslog
+detection:
+  keywords:
+    - "to group 'sudo'"
+    - "to group 'wheel'"
+    - "to group 'admin'"
+    - "to group 'root'"
+    - "to shadow group 'sudo'"
+    - "to shadow group 'wheel'"
+  condition: keywords
+level: medium
+tags:
+  - attack.privilege_escalation
+  - attack.t1098

@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.sigma import compile_rule
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.sigma import compile_rule
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 T0 = datetime(2026, 12, 6, 18, 46, 0)
 ACCOUNT = "111122223333"
@@ -185,7 +185,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> CaseStore:
 
 
 def _users(store: CaseStore, detection: dict[str, object]) -> list[str]:
-    raw = {"title": "aws sample", "id": "tw-test-aws", "level": "high"}
+    raw = {"title": "aws sample", "id": "hw-test-aws", "level": "high"}
     raw["logsource"] = {"product": "aws", "service": "cloudtrail"}
     raw["detection"] = detection
     rule = compile_rule(raw)

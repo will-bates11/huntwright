@@ -1,0 +1,23 @@
+title: Okta identity provider created or activated
+id: hw-okta-identity-provider
+description: >-
+  An identity provider was added to Okta or switched on. Whoever controls that provider
+  can sign in as any user it is trusted for, which is how attackers have taken over Okta
+  tenants after gaining admin access.
+status: stable
+logsource:
+  product: okta
+  service: okta
+detection:
+  selection:
+    event.action:
+      - system.idp.lifecycle.create
+      - system.idp.lifecycle.activate
+  filter_failed:
+    event.outcome: failure
+  condition: selection and not filter_failed
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.privilege_escalation
+  - attack.t1484.002

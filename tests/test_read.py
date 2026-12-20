@@ -2,7 +2,7 @@ import gzip
 import json
 from pathlib import Path
 
-from tracewright.ingest.read import ReadError, iter_records
+from huntwright.ingest.read import ReadError, iter_records
 
 
 def _values(path: Path) -> tuple[list[dict], list[ReadError]]:

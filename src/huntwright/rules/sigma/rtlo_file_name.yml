@@ -1,0 +1,16 @@
+title: Program name hides its extension with a right-to-left mark
+id: hw-rtlo-file-name
+description: A program ran whose name contains the right-to-left override character, which makes a name such as "cod.3aka3.scr" display as a document. Exports that decode the name twice show the character as "â€®".
+status: experimental
+logsource:
+  product: windows
+detection:
+  selection:
+    process.name|contains:
+      - "‮"
+      - "â€®"
+  condition: selection
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1036.002

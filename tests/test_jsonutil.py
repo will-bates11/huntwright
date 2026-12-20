@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.jsonutil import dumps, loads
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.jsonutil import dumps, loads
 
 
 def test_loads_parses_valid_json() -> None:

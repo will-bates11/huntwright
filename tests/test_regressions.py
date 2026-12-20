@@ -10,13 +10,13 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from tracewright.correlate import build_chains
-from tracewright.detect.native import make_alert_id
-from tracewright.detect.run import StoredAlert, _insert_alerts, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Entity, Event
-from tracewright.store import CaseStore
+from huntwright.correlate import build_chains
+from huntwright.detect.native import make_alert_id
+from huntwright.detect.run import StoredAlert, _insert_alerts, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Entity, Event
+from huntwright.store import CaseStore
 
 
 def _events(count: int):
@@ -182,7 +182,7 @@ def test_sigma_groups_are_split_when_the_gap_exceeds_fifteen_minutes(tmp_path: P
     store = CaseStore(tmp_path / "case.duckdb")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    matched = [alert for alert in alerts if alert.analytic_id == "sigma:tw-powershell-encoded"]
+    matched = [alert for alert in alerts if alert.analytic_id == "sigma:hw-powershell-encoded"]
     assert len(matched) == 3
     store.close()
 
@@ -222,7 +222,7 @@ def test_vendor_snapshots_of_one_incident_are_one_alert(tmp_path: Path) -> None:
     store = CaseStore(tmp_path / "case.duckdb")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    vendor = [alert for alert in alerts if alert.analytic_id == "TW-VENDOR-001"]
+    vendor = [alert for alert in alerts if alert.analytic_id == "HW-VENDOR-001"]
     summary = [alert for alert in vendor if alert.severity == "info"]
     named_alerts = [alert for alert in vendor if alert.title == "Suspicious inbox forwarding"]
     assert len(summary) == 1
@@ -259,7 +259,7 @@ def test_chain_entity_uses_the_source_column_and_plain_pages_are_not_suspicious(
     store = CaseStore(tmp_path / "case.duckdb")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    assert not any(alert.analytic_id == "sigma:tw-suspicious-web" for alert in alerts)
+    assert not any(alert.analytic_id == "sigma:hw-suspicious-web" for alert in alerts)
     store.close()
 
     shell = dict(web)
@@ -272,7 +272,7 @@ def test_chain_entity_uses_the_source_column_and_plain_pages_are_not_suspicious(
     store = CaseStore(tmp_path / "case2.duckdb")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    chains = [alert for alert in alerts if alert.analytic_id == "TW-CHAIN-001"]
+    chains = [alert for alert in alerts if alert.analytic_id == "HW-CHAIN-001"]
     assert chains
     assert any(entity.type == "user" and entity.value == "svc_acct" for entity in chains[0].entities)
     assert not any(entity.type == "ip" and entity.value == "svc_acct" for entity in chains[0].entities)
@@ -486,10 +486,10 @@ def test_slow_spray_key_vault_and_storage_reads(tmp_path: Path) -> None:
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
     ids = {alert.analytic_id for alert in alerts}
-    assert "TW-SPRAY-003" in ids
-    assert "TW-VAULT-001" in ids
-    assert "TW-STORAGE-001" in ids
-    assert "sigma:tw-storage-delegation-key" in ids
+    assert "HW-SPRAY-003" in ids
+    assert "HW-VAULT-001" in ids
+    assert "HW-STORAGE-001" in ids
+    assert "sigma:hw-storage-delegation-key" in ids
     store.close()
 
 
@@ -617,7 +617,7 @@ def test_service_principal_signin_after_web_request(tmp_path: Path) -> None:
     store = CaseStore(tmp_path / "case.duckdb")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    hits = [alert for alert in alerts if alert.analytic_id == "TW-SPN-001"]
+    hits = [alert for alert in alerts if alert.analytic_id == "HW-SPN-001"]
     assert len(hits) == 1
     assert hits[0].evidence_count == 2
     assert any(entity.value == "198.51.100.50" for entity in hits[0].entities)
@@ -672,8 +672,8 @@ def test_credential_dump_and_certificate_issued_for_another_account(tmp_path: Pa
     store = CaseStore(tmp_path / "case.duckdb")
     ingest_paths(store, [logs])
     _report, alerts = run_detections(store, packaged_rules_dir())
-    dump = [alert for alert in alerts if alert.analytic_id == "sigma:tw-credential-dump-module"]
-    issued = [alert for alert in alerts if alert.analytic_id == "TW-ADCS-001"]
+    dump = [alert for alert in alerts if alert.analytic_id == "sigma:hw-credential-dump-module"]
+    issued = [alert for alert in alerts if alert.analytic_id == "HW-ADCS-001"]
     assert len(dump) == 1
     assert len(issued) == 1
     assert any(entity.value == "other_acct" for entity in issued[0].entities)

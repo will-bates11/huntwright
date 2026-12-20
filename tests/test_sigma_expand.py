@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tracewright.detect.run import run_detections
-from tracewright.detect.sigma import RuleError, compile_rule
-from tracewright.store import CaseStore
-from tracewright.tuning import TuningError, parse_tuning
+from huntwright.detect.run import run_detections
+from huntwright.detect.sigma import RuleError, compile_rule
+from huntwright.store import CaseStore
+from huntwright.tuning import TuningError, parse_tuning
 
 
 def _rule(detection: dict[str, object]) -> dict[str, object]:
-    return {"title": "expand sample", "id": "tw-test-expand", "level": "high", "detection": detection}
+    return {"title": "expand sample", "id": "hw-test-expand", "level": "high", "detection": detection}
 
 
 def _store(tmp_path: Path) -> CaseStore:

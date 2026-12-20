@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.read import iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.models import Event
-from tracewright.redact import fingerprint
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.read import iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.models import Event
+from huntwright.redact import fingerprint
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 PROJECT = "example-prod"
@@ -347,11 +347,11 @@ def _values(alerts: list[StoredAlert], analytic: str, kind: str) -> set[str]:
 
 def test_model_misuse_on_azure_and_google(detected: list[StoredAlert]) -> None:
     # The chatbot, the pipeline and the administrator's single call stay quiet.
-    assert _values(detected, "TW-AI-001", "ip") == {"203.0.113.80", "203.0.113.81"}
+    assert _values(detected, "HW-AI-001", "ip") == {"203.0.113.80", "203.0.113.81"}
     # On Azure the person who listed the key is named, not the account.
-    assert "dev@example.test" in _values(detected, "TW-AI-001", "user")
+    assert "dev@example.test" in _values(detected, "HW-AI-001", "user")
 
 
 def test_gcp_stages_from_a_new_network(detected: list[StoredAlert]) -> None:
     # The owner grant and the sink deletion are sensitive; the office's routine grant is not.
-    assert _values(detected, "TW-STAGE-001", "ip") == {"203.0.113.81"}
+    assert _values(detected, "HW-STAGE-001", "ip") == {"203.0.113.81"}

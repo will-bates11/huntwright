@@ -1,0 +1,21 @@
+title: Inbox rule forwards mail
+id: hw-inbox-rule-forwarding
+description: An inbox rule was created or changed to forward or redirect mail.
+status: stable
+logsource:
+  product: m365
+detection:
+  selection:
+    event.action|contains:
+      - New-InboxRule
+      - Set-InboxRule
+  forwarding:
+    target.resource|contains:
+      - ForwardTo
+      - ForwardAsAttachmentTo
+      - RedirectTo
+  condition: selection and forwarding
+level: high
+tags:
+  - attack.collection
+  - attack.t1114.003

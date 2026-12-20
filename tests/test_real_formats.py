@@ -17,12 +17,12 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.detect.native import inline_powershell_reasons
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.normalize import normalize
-from tracewright.ingest.read import ReadError, iter_records
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.native import inline_powershell_reasons
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.normalize import normalize
+from huntwright.ingest.read import ReadError, iter_records
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 7, 0, 0, 0)
 TENANT = "/tenants/00000000-0000-4000-8000-000000000001/providers/Microsoft.aadiam"
@@ -282,7 +282,7 @@ def test_xml_channel_picks_the_service() -> None:
 
 def test_record_cannot_name_its_own_table() -> None:
     record = _ual(DAY, "MailItemsAccessed", "pat@example.com", "198.51.100.7", Workload="Exchange")
-    record["_tracewright_table"] = "Anything"
+    record["_huntwright_table"] = "Anything"
     event = normalize(record, Path("audit.json"), 1)
     assert event is not None
     assert event.log_service == "unifiedaudit"
@@ -478,21 +478,21 @@ def _values(alert: StoredAlert, kind: str) -> set[str]:
 
 
 def test_device_code_sign_in(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-DEVICECODE-001")
+    found = _by(detected, "HW-DEVICECODE-001")
     assert len(found) == 1
     assert found[0].severity == "medium"
     assert _values(found[0], "user") == {"victim@example.com"}
 
 
 def test_user_agent_rotation(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-UA-001")
+    found = _by(detected, "HW-UA-001")
     assert len(found) == 1
     assert _values(found[0], "user") == {"target@example.com"}
     assert "5 operating systems" in found[0].description
 
 
 def test_attack_tool_user_agent(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-TOOL-001")
+    found = _by(detected, "HW-TOOL-001")
     assert len(found) == 1
     assert _values(found[0], "ip") == {"203.0.113.32"}
     assert "azurehound" in found[0].description
@@ -500,19 +500,19 @@ def test_attack_tool_user_agent(detected: list[StoredAlert]) -> None:
 
 def test_privileged_app_role_grant(detected: list[StoredAlert]) -> None:
     # Only the grant of a directory write permission is reported, not the read-only one.
-    found = _by(detected, "sigma:tw-privileged-app-role")
+    found = _by(detected, "sigma:hw-privileged-app-role")
     assert len(found) == 1
     assert found[0].severity == "high"
 
 
 def test_brute_force_against_one_account_is_named_as_such(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-SPRAY-002")
+    found = _by(detected, "HW-SPRAY-002")
     assert [alert.title for alert in found] == ["Brute force against one account"]
     assert found[0].techniques == ["T1110.001"]
 
 
 def test_inline_powershell_download(detected: list[StoredAlert]) -> None:
-    found = _by(detected, "TW-PS-001")
+    found = _by(detected, "HW-PS-001")
     assert [_values(alert, "host") for alert in found] == [{"ws-attack"}]
     assert found[0].title == "PowerShell that downloads or runs code"
     assert "execution policy bypassed" in found[0].description

@@ -1,14 +1,14 @@
 # Evaluation labels
 
-`tracewright eval --case NAME --labels labels.json` scores a case when a label file exists. Without `--labels` it prints alert and chain counts and does not invent a score.
+`huntwright eval --case NAME --labels labels.json` scores a case when a label file exists. Without `--labels` it prints alert and chain counts and does not invent a score.
 
-AIR-DS-2026-001 v1.0.0 has no labels. v1.2.0 is expected to add a labelled timeline. Convert that file into the schema below. Tracewright does not guess the v1.2.0 layout.
+AIR-DS-2026-001 v1.0.0 has no labels. v1.2.0 is expected to add a labelled timeline. Convert that file into the schema below. Huntwright does not guess the v1.2.0 layout.
 
-## Schema `tracewright.eval.v1`
+## Schema `huntwright.eval.v1`
 
 ```json
 {
-  "schema": "tracewright.eval.v1",
+  "schema": "huntwright.eval.v1",
   "exhaustive": false,
   "steps": [
     {
@@ -26,7 +26,7 @@ AIR-DS-2026-001 v1.0.0 has no labels. v1.2.0 is expected to add a labelled timel
 ```
 
 - `technique` matches an alert technique exactly, or as a parent or child id (`T1098` matches `T1098.003`).
-- `tactic` is the ATT&CK tactic slug used by Tracewright (`privilege-escalation`, `initial-access`, and so on).
+- `tactic` is the ATT&CK tactic slug used by Huntwright (`privilege-escalation`, `initial-access`, and so on).
 - Time overlap allows 30 minutes of slack on each side.
 - `entities` are optional. When present, entity recall requires the same type and value on a matching alert.
 - `exhaustive: true` also computes precision as the share of alerts that matched a step. Leave it false when the label file is a partial timeline.

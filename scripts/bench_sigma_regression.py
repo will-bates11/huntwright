@@ -3,15 +3,15 @@
 
 SigmaHQ ships, beside many rules, a recorded Windows event log (.evtx) that the rule must
 match, under regression_data/ in its repository. This script reads a local checkout of
-that repository, so no rule or sample is copied into Tracewright. For every evtx test it
+that repository, so no rule or sample is copied into Huntwright. For every evtx test it
 compiles the rule, ingests the sample into a fresh case, runs that one rule and records
 whether it alerted.
 
 Results per test:
   caught       the rule compiled and alerted as the test expects
   missed       the rule compiled but did not alert (or alerted where none was expected)
-  unsupported  Tracewright refused the rule (log source or construct it cannot run)
-  partial      the rule compiled but checks a field Tracewright does not keep, and missed
+  unsupported  Huntwright refused the rule (log source or construct it cannot run)
+  partial      the rule compiled but checks a field Huntwright does not keep, and missed
   unreadable   the test, rule or sample could not be read
 
 The exit status is 0 when the run finished, 2 when the checkout could not be read. Misses
@@ -36,10 +36,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tracewright.detect.run import run_detections  # noqa: E402
-from tracewright.detect.sigma import RuleError, compile_rule_file  # noqa: E402
-from tracewright.ingest.run import ingest_paths  # noqa: E402
-from tracewright.store import CaseStore  # noqa: E402
+from huntwright.detect.run import run_detections  # noqa: E402
+from huntwright.detect.sigma import RuleError, compile_rule_file  # noqa: E402
+from huntwright.ingest.run import ingest_paths  # noqa: E402
+from huntwright.store import CaseStore  # noqa: E402
 
 RULE_DIRS = ("rules", "rules-emerging-threats", "rules-threat-hunting", "rules-dfir", "rules-compliance")
 MAX_SAMPLE_BYTES = 64 * 1024 * 1024
@@ -150,7 +150,7 @@ def _judge(
         return Result(rule_id, group, "unsupported", expected, note=str(exc)[:200])
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         return Result(rule_id, group, "unreadable", expected, note=type(exc).__name__)
-    with tempfile.TemporaryDirectory(prefix="tw-sigma-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="hw-sigma-") as tmp:
         alerts = run_one(rule, sample, rule_id, Path(tmp))
     hit = alerts > 0 if expected > 0 else alerts == 0
     if hit:
@@ -161,7 +161,7 @@ def _judge(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run SigmaHQ regression samples through Tracewright.")
+    parser = argparse.ArgumentParser(description="Run SigmaHQ regression samples through Huntwright.")
     parser.add_argument("--sigma", type=Path, required=True, help="local checkout of the SigmaHQ repository")
     parser.add_argument("--only", default="", help="only tests whose directory contains this text")
     parser.add_argument("--json", action="store_true", help="print one JSON object per test")

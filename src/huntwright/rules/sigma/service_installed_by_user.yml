@@ -1,0 +1,22 @@
+title: Service installed by a user account
+id: hw-service-installed-by-user
+description: A person's account installed a Windows service. Software installers and Windows itself install services as the machine or SYSTEM; a service installed by a user is how attackers keep SYSTEM-level access or run tools such as PsExec on a remote host.
+status: experimental
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    event.code: "4697"
+  machine:
+    user.name|endswith: '$'
+  builtin:
+    user.name:
+      - SYSTEM
+      - LOCAL SERVICE
+      - NETWORK SERVICE
+  condition: selection and not machine and not builtin
+level: high
+tags:
+  - attack.persistence
+  - attack.t1543.003

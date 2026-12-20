@@ -1,0 +1,25 @@
+title: Secure delete tool run
+id: hw-secure-delete
+description: SDelete overwrote and deleted files. Attackers use it to remove their tools and staged data so they cannot be recovered.
+status: experimental
+logsource:
+  product: windows
+detection:
+  start:
+    # Process starts only, so the tool's own image loads and registry writes do not each alert.
+    event.code:
+      - "1"
+      - "4688"
+  selection:
+    process.name|endswith:
+      - '\sdelete.exe'
+      - '\sdelete64.exe'
+  selection_command:
+    process.command_line|contains|all:
+      - 'sdelete'
+      - 'accepteula'
+  condition: start and (selection or selection_command)
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1070.004

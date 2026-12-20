@@ -1,0 +1,20 @@
+title: PowerShell script turns off AMSI
+id: hw-powershell-amsi
+description: >-
+  A logged PowerShell script block touches the AMSI internals that attackers change to
+  stop scripts from being scanned (amsiInitFailed, AmsiUtils, AmsiScanBuffer).
+status: stable
+logsource:
+  product: windows
+  service: powershell
+detection:
+  selection:
+    process.command_line|contains:
+      - amsiInitFailed
+      - AmsiUtils
+      - AmsiScanBuffer
+  condition: selection
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1562.001

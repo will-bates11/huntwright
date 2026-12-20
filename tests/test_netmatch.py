@@ -8,9 +8,9 @@ import duckdb
 import pytest
 import yaml
 
-from tracewright import netmatch
-from tracewright.detect.sigma import compile_rule
-from tracewright.store import CaseStore
+from huntwright import netmatch
+from huntwright.detect.sigma import compile_rule
+from huntwright.store import CaseStore
 
 
 @pytest.fixture()
@@ -35,7 +35,7 @@ def _expected(text: str) -> tuple[int | None, int | None]:
 
 
 def _values(con: duckdb.DuckDBPyConnection, text: str | None) -> tuple[object, object]:
-    row = con.execute("SELECT tw_ipv4_value($1), tw_ipv6_int($1)", [text]).fetchone()
+    row = con.execute("SELECT hw_ipv4_value($1), hw_ipv6_int($1)", [text]).fetchone()
     assert row is not None
     return row[0], row[1]
 
@@ -110,7 +110,7 @@ def test_random_addresses_match_python(con: duckdb.DuckDBPyConnection) -> None:
             texts.append("".join(rng.choice(alphabet) for _ in range(rng.randint(0, 20))))
     con.execute("CREATE TABLE t (s VARCHAR)")
     con.executemany("INSERT INTO t VALUES (?)", [[text] for text in texts])
-    rows = con.execute("SELECT s, tw_ipv4_value(s), tw_ipv6_int(s) FROM t").fetchall()
+    rows = con.execute("SELECT s, hw_ipv4_value(s), hw_ipv6_int(s) FROM t").fetchall()
     mismatches = [row for row in rows if (row[1], row[2]) != _expected(row[0])]
     assert mismatches == []
 
@@ -266,4 +266,4 @@ detection:
 """
     )
     rule = compile_rule(yaml.safe_load(rule_path.read_text()))
-    assert rule.where_sql.count("tw_ipv4_value(") == 1
+    assert rule.where_sql.count("hw_ipv4_value(") == 1

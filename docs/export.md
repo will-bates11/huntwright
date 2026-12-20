@@ -1,12 +1,12 @@
 # Alert export: ECS and OCSF
 
-`tracewright report --format ecs` and `--format ocsf` write every alert in the case, one JSON object per line (NDJSON). Text goes through the same secret redaction as the JSON report. The case's events are not exported, only the alerts and a few redacted lines from the events behind each one (see Evidence below). The triage status and notes are not exported; the JSON report gives each alert's status.
+`huntwright report --format ecs` and `--format ocsf` write every alert in the case, one JSON object per line (NDJSON). Text goes through the same secret redaction as the JSON report. The case's events are not exported, only the alerts and a few redacted lines from the events behind each one (see Evidence below). The triage status and notes are not exported; the JSON report gives each alert's status.
 
 ## Elastic Common Schema
 
 Each line is an ECS 8.17 document with `event.kind: alert`.
 
-| Tracewright | ECS |
+| Huntwright | ECS |
 | --- | --- |
 | alert id | `event.id` |
 | first and last evidence time | `@timestamp` and `event.start`, `event.end` |
@@ -17,16 +17,16 @@ Each line is an ECS 8.17 document with `event.kind: alert`.
 | techniques | `threat.technique.id` (parent), `threat.technique.subtechnique.id` |
 | first host and user | `host.name`, `user.name` |
 | all hosts, users and addresses | `related.hosts`, `related.user`, `related.ip` |
-| evidence count, resources, sessions, tokens | `tracewright.*` (custom fields) |
-| evidence lines | `tracewright.evidence` (`kind`, `total`, `events`) |
+| evidence count, resources, sessions, tokens | `huntwright.*` (custom fields) |
+| evidence lines | `huntwright.evidence` (`kind`, `total`, `events`) |
 
-`event.category` is `intrusion_detection` and `event.type` is `info`. An address that does not parse as IPv4 or IPv6 goes to `tracewright.addresses` instead of `related.ip`, because by default Elasticsearch rejects a whole document when an ip field holds anything else.
+`event.category` is `intrusion_detection` and `event.type` is `info`. An address that does not parse as IPv4 or IPv6 goes to `huntwright.addresses` instead of `related.ip`, because by default Elasticsearch rejects a whole document when an ip field holds anything else.
 
 ## OCSF
 
 Each line is an OCSF 1.5 Detection Finding (`class_uid` 2004, `activity_id` 1 Create, `type_uid` 200401, `status_id` 1 New).
 
-| Tracewright | OCSF |
+| Huntwright | OCSF |
 | --- | --- |
 | alert id | `finding_info.uid`, `metadata.uid` |
 | title, description | `finding_info.title`, `finding_info.desc`, `message` |
@@ -57,4 +57,4 @@ In OCSF, each line is an `evidences[]` entry named `Matched event` or `Event in 
 
 ## Checked against
 
-The OCSF output of the APT29 evaluation cases (287 alerts) validates against the Detection Finding model in the `py-ocsf-models` package, which is not a Tracewright dependency. That package requires `technique.name`, which OCSF marks as recommended, so the check filled it in. It also requires `ip`, `name`, `region` and `uid` on every device object, which OCSF does not; the check removed `evidences[].device` before validating, and the other evidence fields validated as written. The ECS output has not been loaded into an Elastic cluster here; field names and types follow the ECS 8.17 reference.
+The OCSF output of the APT29 evaluation cases (287 alerts) validates against the Detection Finding model in the `py-ocsf-models` package, which is not a Huntwright dependency. That package requires `technique.name`, which OCSF marks as recommended, so the check filled it in. It also requires `ip`, `name`, `region` and `uid` on every device object, which OCSF does not; the check removed `evidences[].device` before validating, and the other evidence fields validated as written. The ECS output has not been loaded into an Elastic cluster here; field names and types follow the ECS 8.17 reference.

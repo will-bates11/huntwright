@@ -1,6 +1,6 @@
 # Changelog
 
-Notable changes to Tracewright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
+Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
 ## 0.1.0 (2026-12-20)
 

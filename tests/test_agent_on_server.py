@@ -12,9 +12,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tracewright.detect.run import StoredAlert, packaged_rules_dir, run_detections
-from tracewright.ingest.run import ingest_paths
-from tracewright.store import CaseStore
+from huntwright.detect.run import StoredAlert, packaged_rules_dir, run_detections
+from huntwright.ingest.run import ingest_paths
+from huntwright.store import CaseStore
 
 DAY = datetime(2026, 12, 9, 0, 0, 0)
 
@@ -142,7 +142,7 @@ def detected(tmp_path_factory: pytest.TempPathFactory) -> list[StoredAlert]:
         ingest_paths(store, [logs])
         report, alerts = run_detections(store, packaged_rules_dir())
     assert report.rule_errors == []
-    return [alert for alert in alerts if alert.analytic_id == "TW-AGENT-003"]
+    return [alert for alert in alerts if alert.analytic_id == "HW-AGENT-003"]
 
 
 def _hosts(alerts: list[StoredAlert]) -> set[str]:
