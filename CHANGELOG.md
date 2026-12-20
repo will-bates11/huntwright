@@ -2,7 +2,7 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
-## Unreleased
+## 0.1.2 (2026-12-20)
 
 - Security: a hunt query could read any file the Huntwright process could read, from the command line or the web UI's hunt box, for example with `SELECT * FROM 'file.csv'`. Case databases are now opened with DuckDB's external access off, so no query can reach a file outside the case. Versions 0.1.0 and 0.1.1 are affected.
 - A log file that stops being readable part-way, such as a gzip cut off by an interrupted download, keeps the records read before the break and reports one error for the rest. The whole file used to be counted as failed.
