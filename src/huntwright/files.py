@@ -25,7 +25,6 @@ SKIP_FILE_NAMES = frozenset(
         "progress.json",
         "source-inventory.json",
         "sha256sums",
-        "mailboxes.json",
         "dataset.json",
         "security-alerts-manifest.json",
     }

@@ -153,7 +153,9 @@ def _kind(record: dict[str, object], path: Path) -> str | None:
     if "appid" in keys or name.startswith("application"):
         return "application" if _text(record, "id", "appId", "objectId") else None
     if "userprincipalname" in keys or "primarysmtpaddress" in keys or "user" in name or "mailbox" in name:
-        return "principal" if _text(record, "id", "objectId", "userPrincipalName") else None
+        return (
+            "principal" if _text(record, "id", "objectId", "userPrincipalName", "PrimarySmtpAddress", "Guid") else None
+        )
     if "group" in name and _text(record, "id", "objectId"):
         return "principal"
     if "role" in name and _text(record, "id", "objectId"):
@@ -162,12 +164,18 @@ def _kind(record: dict[str, object], path: Path) -> str | None:
 
 
 def _upsert_principal(store: CaseStore, record: dict[str, object], path: Path, when: datetime, src: str) -> None:
-    object_id = _text(record, "id", "objectId", "userPrincipalName")
+    name = path.name.lower()
+    object_id = ""
+    if "mailbox" in name:
+        # Exchange (Get-Mailbox, Get-EXOMailbox) gives each mailbox a Guid of its own. Its Id
+        # is a display name, and its ExternalDirectoryObjectId is the owner's directory id,
+        # which would replace the owner's own row.
+        object_id = _text(record, "Guid", "ExchangeGuid")
+    object_id = object_id or _text(record, "id", "objectId", "userPrincipalName", "PrimarySmtpAddress")
     if not object_id:
         raise ValueError("missing id")
     upn = _text(record, "userPrincipalName", "PrimarySmtpAddress", "mail")
     display = _text(record, "displayName", "DisplayName") or upn
-    name = path.name.lower()
     if "group" in name:
         object_type = "group"
     elif "serviceprincipal" in name:

@@ -508,7 +508,7 @@ def test_snapshot_files_are_typed_by_name_and_bad_records_are_counted(tmp_path: 
     state.mkdir(parents=True)
     _lines(state / "groups.jsonl", {"id": "group-1", "displayName": "Finance"}, {"displayName": "no id"})
     _lines(state / "servicePrincipals.jsonl", {"id": "sp-1", "userPrincipalName": "sync@example.com"})
-    # A mailbox list is read from a snapshot folder under any name but mailboxes.json.
+    # A mailbox list in a snapshot folder, keyed by the id it has.
     _lines(state / "mailboxes.jsonl", {"id": "mbx-1", "PrimarySmtpAddress": "ada@example.com"})
     _lines(
         state / "directoryRoles.jsonl",
@@ -550,3 +550,45 @@ def test_snapshot_files_are_typed_by_name_and_bad_records_are_counted(tmp_path: 
     # No id, or nothing that says what the record is.
     assert report.inventory_unrecognized == 5
     assert report.malformed == 2
+
+
+def test_an_exchange_mailbox_list_is_loaded_beside_its_owners(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    state = export / "entra-state"
+    state.mkdir(parents=True)
+    owner = "11111111-1111-4111-8111-111111111111"
+    _lines(state / "users.jsonl", {"id": owner, "displayName": "Ada Example", "userPrincipalName": "ada@example.com"})
+    # What `Get-Mailbox | ConvertTo-Json` writes: one array, with Exchange's own field names.
+    (export / "mailboxes.json").write_text(
+        json.dumps(
+            [
+                {
+                    "Id": "Ada Example",
+                    "Guid": "22222222-2222-4222-8222-222222222222",
+                    "ExternalDirectoryObjectId": owner,
+                    "UserPrincipalName": "ada@example.com",
+                    "PrimarySmtpAddress": "ada@example.com",
+                    "DisplayName": "Ada Example",
+                    "RecipientTypeDetails": "UserMailbox",
+                },
+                {"PrimarySmtpAddress": "shared@example.com", "RecipientTypeDetails": "SharedMailbox"},
+                {"RecipientTypeDetails": "a mailbox with nothing to name it"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        report = ingest_paths(store, [export])
+        rows = store.execute(
+            "SELECT object_id, object_type, user_principal_name FROM inventory_principals ORDER BY 2, 1"
+        ).fetchall()
+        events = store.execute("SELECT count(*) FROM events").fetchone()
+    assert rows == [
+        ("22222222-2222-4222-8222-222222222222", "mailbox", "ada@example.com"),
+        ("shared@example.com", "mailbox", "shared@example.com"),
+        # The owner's own row is still a user.
+        (owner, "user", "ada@example.com"),
+    ]
+    assert events == (0,)
+    assert (report.inventory_files, report.inventory_stored, report.inventory_unrecognized) == (2, 3, 1)
+    assert report.skipped_files == []

@@ -2,6 +2,10 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
+## Unreleased
+
+- A `mailboxes.json` file is loaded into the inventory as mailbox principals, as the docs always said. It used to be skipped. Mailboxes from Exchange are keyed by their own `Guid`.
+
 ## 0.1.2 (2026-12-20)
 
 - Security: a hunt query could read any file the Huntwright process could read, from the command line or the web UI's hunt box, for example with `SELECT * FROM 'file.csv'`. Case databases are now opened with DuckDB's external access off, so no query can reach a file outside the case. Versions 0.1.0 and 0.1.1 are affected.

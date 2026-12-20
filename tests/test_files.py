@@ -47,10 +47,9 @@ def test_single_paths_are_judged_one_by_one(tmp_path: Path) -> None:
     missing = tmp_path / "gone.jsonl"
     files, skipped, inventory = iter_log_files([log, log, mailboxes, other, odd, missing])
     assert files == [log]
-    assert inventory == []
+    # A mailbox list is inventory wherever it sits; it is never read as events.
+    assert inventory == [mailboxes]
     assert skipped == [
-        # Kept out of the events, but nothing reads it yet.
-        (str(mailboxes), "inventory_snapshot"),
         (str(other), "inventory_snapshot"),
         (str(odd), "unsupported_type"),
         (str(missing), "missing"),
