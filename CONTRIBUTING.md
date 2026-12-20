@@ -35,4 +35,12 @@ That directory is intentionally empty.
 
 ## Gate
 
-`bash scripts/check.sh` is the same gate CI runs: format, lint, types, tests, dependency audit, and a scan for Unicode em dashes.
+`bash scripts/check.sh` is the same gate CI runs: format, lint, types, tests with coverage, dependency audit, and a scan for Unicode em dashes.
+
+The tests run under [coverage.py](https://coverage.readthedocs.io/), counting lines and branches, including code that runs in ingest worker processes. The gate fails if the total falls below 90% (`fail_under` in `pyproject.toml`), and prints the lines no test reaches in each file that has any. To see them without the rest of the gate:
+
+```bash
+coverage erase && coverage run -m pytest && coverage combine && coverage report
+```
+
+New code should come with tests for it; a change that lowers a file's figure should say why in the commit.

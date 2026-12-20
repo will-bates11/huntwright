@@ -14,6 +14,7 @@ import gzip
 import io
 import re
 import xml.etree.ElementTree as ElementTree
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
@@ -42,7 +43,21 @@ def open_bytes(path: Path) -> io.BufferedIOBase | gzip.GzipFile:
 
 
 def iter_records(path: Path, *, text_zone: tzinfo = UTC) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
-    """Records of one file. text_zone applies to formats whose times carry no offset."""
+    """Records of one file. text_zone applies to formats whose times carry no offset.
+
+    A file that stops being readable part-way (a gzip cut off by an interrupted download,
+    a disk error) ends with one ReadError, so the records before the break are kept.
+    """
+    last = 0
+    try:
+        for item in _records(path, text_zone):
+            last = item.line_no if isinstance(item, ReadError) else item[0]
+            yield item
+    except (OSError, gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        yield ReadError(last + 1, type(exc).__name__)
+
+
+def _records(path: Path, text_zone: tzinfo) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
     name = path.name.lower()
     if name.endswith((".tsv", ".tsv.gz")):
         yield from _iter_tsv(path)

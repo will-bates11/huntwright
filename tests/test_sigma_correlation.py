@@ -434,3 +434,71 @@ def test_a_correlation_over_too_many_matches_fails_loudly(tmp_path: Path, monkey
         report, alerts = run_detections(store, rules)
     assert any("matched more than 3 events" in item["error"] for item in report.rule_errors)
     assert not [alert for alert in alerts if alert.title == "Many failed logons"]
+
+
+def _over_ports(title: str, kind: str, condition: dict[str, Any]) -> dict[str, Any]:
+    body: dict[str, Any] = {"type": kind, "rules": ["outbound_connection"], "group-by": ["Computer"], "timespan": "5m"}
+    body["condition"] = condition if kind == "event_count" else {"field": "DestinationPort", **condition}
+    return _correlation(title, body)
+
+
+def _aggregated(title: str, aggregation: str) -> dict[str, Any]:
+    """Smallest and largest values are written as a condition on the rule itself."""
+    detection = {**CONNECTION["detection"], "condition": f"selection | {aggregation}", "timeframe": "5m"}
+    return {"title": title, "logsource": CONNECTION["logsource"], "detection": detection, "level": "high"}
+
+
+def test_values_leave_the_window_when_they_are_older_than_the_timespan(tmp_path: Path) -> None:
+    low, high = "ws10.corp.example.com", "ws11.corp.example.com"
+    rows = [
+        # Two small ports together, then two large ones ten minutes later.
+        _connection(BASE, low, "203.0.113.50", 443),
+        _connection(BASE + timedelta(minutes=1), low, "203.0.113.50", 443),
+        _connection(BASE + timedelta(minutes=10), low, "203.0.113.50", 9000),
+        _connection(BASE + timedelta(minutes=11), low, "203.0.113.50", 9000),
+        # One large port, then a small one ten minutes later.
+        _connection(BASE, high, "203.0.113.51", 9000),
+        _connection(BASE + timedelta(minutes=10), high, "203.0.113.51", 443),
+    ]
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "events.json").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    rules = tmp_path / "rules"
+    _write(
+        rules,
+        "ports.yml",
+        CONNECTION,
+        _over_ports("Sum is exactly two small ports", "value_sum", {"eq": 886}),
+        # Each of these holds on the first host only once its early small ports have left the window.
+        _over_ports("Average is large", "value_avg", {"gte": 5000}),
+        _aggregated("Smallest is large", "min(DestinationPort) by Computer > 5000"),
+        # And this one on the second host only once its early large port has left.
+        _aggregated("Largest is small", "max(DestinationPort) by Computer < 1000"),
+        _over_ports("Not a lone connection", "event_count", {"neq": 1}),
+        # A field that holds no numbers has no sum, so this never holds.
+        _correlation(
+            "Sum of a text field",
+            {
+                "type": "value_sum",
+                "rules": ["outbound_connection"],
+                "group-by": ["Computer"],
+                "timespan": "5m",
+                "condition": {"field": "Image", "gte": 0},
+            },
+        ),
+    )
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        ingest_paths(store, [logs], workers=0)
+        report, alerts = run_detections(store, rules)
+    assert report.rule_errors == []
+    hosts: dict[str, list[str]] = {}
+    for alert in alerts:
+        hosts.setdefault(alert.title, []).extend(_values([alert], "host"))
+    # A host is named once for each time the condition came to hold, so twice for the pairs.
+    assert {title: sorted(set(found)) for title, found in hosts.items()} == {
+        "Sum is exactly two small ports": [low],
+        "Average is large": [low, high],
+        "Smallest is large": [low, high],
+        "Largest is small": [low, high],
+        "Not a lone connection": [low],
+    }

@@ -195,3 +195,47 @@ def test_joined_cloudtrail_files_are_stored(tmp_path: Path) -> None:
         assert report.stored == 3
     finally:
         store.close()
+
+
+def test_files_that_store_nothing_are_reported_with_a_reason(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "a_broken.jsonl").write_text("{not json\n{still not\n", encoding="utf-8")
+    (logs / "b_empty_records.jsonl").write_text("{}\n{}\n", encoding="utf-8")
+    (logs / "c_both.jsonl").write_text("{}\n{not json\n", encoding="utf-8")
+    (logs / "d_good.jsonl").write_text(_signin(1) + "\n", encoding="utf-8")
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        report = ingest_paths(store, [logs], workers=0, limit_errors=2)
+    assert {item["path"]: item["reason"] for item in report.empty_files} == {
+        "a_broken.jsonl": "malformed",
+        "b_empty_records.jsonl": "no_timestamp_no_action",
+        "c_both.jsonl": "malformed_and_skipped",
+    }
+    assert (report.stored, report.malformed, report.skipped_records) == (1, 3, 3)
+    assert report.skip_reasons == {"no_timestamp_no_action": 3}
+    # Only the first errors are kept, so a large broken export cannot fill the report.
+    assert len(report.errors) == 2
+
+
+def test_a_record_that_cannot_be_normalized_is_counted_not_fatal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "SigninLogs.jsonl").write_text(_signin(1) + "\n" + _signin(2) + "\n", encoding="utf-8")
+    real = ingest_run.normalize_events
+
+    def flaky(record: dict[str, object], path: Path, line_no: int) -> Any:
+        if line_no == 1:
+            raise RuntimeError("unexpected shape")
+        return real(record, path, line_no)
+
+    monkeypatch.setattr(ingest_run, "normalize_events", flaky)
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        report = ingest_paths(store, [logs], workers=0)
+    assert (report.stored, report.malformed) == (1, 1)
+    assert report.errors == [{"path": str((logs / "SigninLogs.jsonl").resolve()), "line": 1, "error": "normalize"}]
+
+
+def test_a_file_that_cannot_be_sized_counts_as_empty(tmp_path: Path) -> None:
+    assert ingest_run._size(tmp_path / "gone.jsonl") == 0

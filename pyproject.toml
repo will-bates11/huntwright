@@ -38,6 +38,7 @@ evtx = [
   "evtx==0.18.0",
 ]
 dev = [
+  "coverage==7.18.0",
   "evtx==0.18.0",
   "mypy==2.5.0",
   "pip-audit==2.10.1",
@@ -75,6 +76,22 @@ known-first-party = ["huntwright"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.coverage.run]
+source = ["huntwright"]
+branch = true
+# Large ingests normalize in worker processes, which are measured too.
+concurrency = ["multiprocessing", "thread"]
+parallel = true
+# Some tests run huntwright as a program (python -m huntwright); those runs count too.
+patch = ["subprocess"]
+
+[tool.coverage.report]
+# The gate fails below this. The README badge states the same number.
+fail_under = 90
+show_missing = true
+skip_covered = true
+exclude_also = ["if __name__ == .__main__.:"]
 
 [tool.mypy]
 python_version = "3.12"

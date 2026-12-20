@@ -438,3 +438,120 @@ def test_mcp_tool_calls_and_server_connections_are_read(tmp_path: Path) -> None:
     found = _by_session(alerts, "HW-AGENT-005")
     assert set(found) == {"s-send"}
     assert "lab/send_report" in found["s-send"].description
+
+
+def _one(record: dict[str, object]) -> list:
+    return normalize_events(record, Path("telemetry.json"), 1)
+
+
+def test_log_records_from_other_services_keep_their_message_but_not_a_prompt() -> None:
+    when = START
+    export = {
+        "resourceLogs": [
+            {
+                "resource": {"attributes": _kv({"service.name": "billing-api", "host.name": "app-01"})},
+                "scopeLogs": [
+                    {
+                        "scope": {"name": "example.logger"},
+                        "logRecords": [
+                            {
+                                "timeUnixNano": _nanos(when),
+                                "severityText": "WARN",
+                                "body": {"stringValue": "retrying the ledger write"},
+                                "attributes": _kv({"enduser.id": "u-17"}),
+                            },
+                            {
+                                # No time of its own: the time the collector saw it is used.
+                                "observedTimeUnixNano": _nanos(when),
+                                "eventName": "gen_ai.user.message",
+                                "body": {"stringValue": f"{PROMPT} {FAKE_SECRET}"},
+                                "attributes": _kv(
+                                    {"gen_ai.conversation.id": "conv-1", "gen_ai.request.model": "model-x"}
+                                ),
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    plain, gen_ai = _one(export)
+    assert (plain.log_service, plain.event_action, plain.severity, plain.message) == (
+        "billing-api",
+        "WARN",
+        "warn",
+        "retrying the ledger write",
+    )
+    assert (plain.user_name, plain.host_name, plain.event_time) == ("u-17", "app-01", when)
+    assert (gen_ai.log_service, gen_ai.event_action, gen_ai.event_category) == ("gen_ai", "gen_ai.user.message", "api")
+    assert (gen_ai.session_id, gen_ai.target_resource, gen_ai.event_time) == ("conv-1", "model-x", when)
+    assert gen_ai.message is None
+
+
+def test_claude_code_events_named_only_by_their_body_or_timed_by_an_attribute() -> None:
+    record = {
+        # Named by the body alone, and timed by an attribute.
+        "body": {"stringValue": "claude_code.api_error"},
+        "attributes": _kv({"event.timestamp": "2026-12-09T14:00:05Z", "model": "model-x", "session.id": "s-1"}),
+    }
+    refused = _claude(START, "api_refusal", "s-1", "ada@example.test", model="model-x")
+    asked = _claude(START, "api_request", "s-1", "ada@example.test", model="model-x", input_tokens="12", cost_usd="0.5")
+    error, refusal, request = _one(_claude_export([record, refused, asked], "dev-01"))
+    assert (error.event_action, error.event_outcome, error.target_resource) == ("api_error", "failure", "model-x")
+    assert error.event_time == datetime(2026, 12, 9, 14, 0, 5)
+    assert (refusal.event_outcome, request.event_outcome, request.target_resource) == ("failure", "success", "model-x")
+    assert json.loads(request.extra)["input_tokens"] == 12 and json.loads(request.extra)["cost_usd"] == 0.5
+
+
+def test_tool_arguments_keep_the_command_path_and_sandbox_flag_only() -> None:
+    shell = _claude(
+        START,
+        "tool_result",
+        "s-2",
+        "ada@example.test",
+        tool_name="Bash",
+        success=True,
+        tool_input=json.dumps({"command": ["git", "status"], "dangerouslyDisableSandbox": True, "note": FAKE_SECRET}),
+    )
+    read = _ran(START, "s-2", "ada@example.test", "Read", file_path="file:///home/ada/notes.txt")
+    skill = _ran(START, "s-2", "ada@example.test", "Skill", skill_name="pdf", subagent_type="reviewer")
+    ran, opened, used = _one(_claude_export([shell, read, skill], "dev-01"))
+    assert (ran.event_category, ran.process_command_line, ran.event_outcome) == ("process", "git status", "success")
+    assert json.loads(ran.extra)["sandbox_disabled"] is True and FAKE_SECRET not in ran.extra
+    assert (opened.event_category, opened.file_path) == ("file", "/home/ada/notes.txt")
+    assert json.loads(used.extra)["skill_name"] == "pdf" and json.loads(used.extra)["subagent_type"] == "reviewer"
+
+
+def test_spans_report_success_and_drop_the_query_of_a_resource_address() -> None:
+    values: dict[str, object] = {
+        "mcp.method.name": "resources/read",
+        "mcp.resource.uri": f"https://docs.example.test/page?token={FAKE_SECRET}#top",
+    }
+    ok = _span(START, 3, values)
+    ok["status"] = {"code": "STATUS_CODE_OK"}
+    ok["kind"] = "SPAN_KIND_CLIENT"
+    odd = _span(START, 3, {"mcp.method.name": "tools/list"})
+    odd["kind"] = 3.5
+    read, listed = _one(_span_export([ok, odd], "agent", "dev-01"))
+    assert (read.event_outcome, read.target_resource) == ("success", "https://docs.example.test/page")
+    assert FAKE_SECRET not in json.dumps([read.extra, read.target_resource, read.message])
+    assert json.loads(read.extra)["span_kind"] == "client" and "span_kind" not in json.loads(listed.extra)
+
+
+@pytest.mark.parametrize(
+    ("arn", "user"),
+    [
+        ("arn:aws:sts::111122223333:assumed-role/AppRole/app-session", "AppRole/app-session"),
+        ("arn:aws:iam::111122223333:root", "root"),
+        ("arn:aws:iam::111122223333:user/ada", "ada"),
+        ("ada", "ada"),
+        (None, None),
+    ],
+)
+def test_bedrock_callers_are_named_as_cloudtrail_names_them(arn: str | None, user: str | None) -> None:
+    record = _bedrock(START)
+    record["identity"] = {"arn": arn} if arn else {}
+    record["errorCode"] = "ThrottlingException"
+    (event,) = _one(record)
+    assert (event.user_name, event.event_outcome) == (user, "failure")
+    assert json.loads(event.extra)["error_code"] == "ThrottlingException"

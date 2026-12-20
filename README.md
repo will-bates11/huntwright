@@ -5,6 +5,7 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 [![Platforms: Linux and Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey.svg)](#install)
+[![Coverage: 90% or more](https://img.shields.io/badge/coverage-%E2%89%A5%2090%25-brightgreen.svg)](https://github.com/will-bates11/huntwright/blob/main/CONTRIBUTING.md#gate)
 [![Checked with ruff and mypy](https://img.shields.io/badge/checked%20with-ruff%20%7C%20mypy-informational.svg)](scripts/check.sh)
 
 Huntwright finds and investigates intrusions in log exports you already have. Point it at a folder of Windows, Linux, cloud, identity, SaaS or AI agent logs; it normalizes them into one case file, runs Sigma rules and its own analytics, joins the alerts into attack chains mapped to MITRE ATT&CK, and gives you a web UI, SQL hunting and reports to work the case.
@@ -192,7 +193,7 @@ For a machine with no access to PyPI, download the wheel from the [releases page
 bash scripts/check.sh
 ```
 
-The script runs formatting, lint, type checking, tests, and `pip-audit`. CI runs the same script on Linux and Windows. See [CONTRIBUTING.md](https://github.com/will-bates11/huntwright/blob/main/CONTRIBUTING.md).
+The script runs formatting, lint, type checking, the tests with a 90% coverage floor, and `pip-audit`. CI runs the same script on Linux and Windows. See [CONTRIBUTING.md](https://github.com/will-bates11/huntwright/blob/main/CONTRIBUTING.md).
 
 Two further checks measure the detections rather than the code, and are described in [Evaluation](https://github.com/will-bates11/huntwright/blob/main/docs/evaluation/README.md):
 

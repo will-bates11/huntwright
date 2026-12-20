@@ -497,3 +497,56 @@ def test_snapshot_notes_are_capped(tmp_path: Path) -> None:
     assert alert.description.count("Conditional Access policy ") == 1
     assert silent.description == "Quiet."
     store.close()
+
+
+def _lines(path: Path, *records: object) -> None:
+    path.write_text("\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
+
+
+def test_snapshot_files_are_typed_by_name_and_bad_records_are_counted(tmp_path: Path) -> None:
+    state = tmp_path / "export" / "entra-state"
+    state.mkdir(parents=True)
+    _lines(state / "groups.jsonl", {"id": "group-1", "displayName": "Finance"}, {"displayName": "no id"})
+    _lines(state / "servicePrincipals.jsonl", {"id": "sp-1", "userPrincipalName": "sync@example.com"})
+    # A mailbox list is read from a snapshot folder under any name but mailboxes.json.
+    _lines(state / "mailboxes.jsonl", {"id": "mbx-1", "PrimarySmtpAddress": "ada@example.com"})
+    _lines(
+        state / "directoryRoles.jsonl",
+        # A role with members given as objects, bare ids, a repeat and an empty entry.
+        {"id": "role-1", "displayName": "Global Administrator", "members": [{"id": "user-1"}, "user-2", "user-2", ""]},
+        {"displayName": "a role with nothing to name it"},
+    )
+    _lines(state / "applications.jsonl", {"displayName": "an application with no id"})
+    _lines(state / "users.jsonl", ["a list, not an object"], {"userPrincipalName": ""}, "{")
+    _lines(
+        state / "policies.jsonl",
+        _policy(grantControls={"operator": "OR", "builtInControls": ["mfa"], "termsOfUse": ["terms-1"]}),
+        {"conditions": {}, "grantControls": {}},
+        {"id": "/subscriptions/", "type": "Microsoft.Compute/virtualMachines", "name": 5},
+    )
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        report = ingest_paths(store, [tmp_path / "export"])
+        principals = dict(store.execute("SELECT object_id, object_type FROM inventory_principals").fetchall())
+        privileged = store.execute(
+            "SELECT object_id FROM inventory_principals WHERE privileged ORDER BY object_id"
+        ).fetchall()
+        members = store.execute("SELECT member_ids FROM inventory_roles WHERE object_id = 'role-1'").fetchone()
+        controls = store.execute("SELECT grant_controls FROM inventory_ca_policies").fetchone()
+        events = store.execute("SELECT count(*) FROM events").fetchone()
+    assert principals == {
+        "group-1": "group",
+        "sp-1": "servicePrincipal",
+        "mbx-1": "mailbox",
+        # Members of a privileged role that no principal file names.
+        "user-1": "principal",
+        "user-2": "principal",
+    }
+    assert privileged == [("user-1",), ("user-2",)]
+    assert members is not None and json.loads(members[0]) == ["user-1", "user-2"]
+    assert controls is not None and "termsOfUse" in json.loads(controls[0])
+    assert events == (0,)
+    assert report.inventory_files == 7
+    assert report.inventory_stored == 6
+    # No id, or nothing that says what the record is.
+    assert report.inventory_unrecognized == 5
+    assert report.malformed == 2

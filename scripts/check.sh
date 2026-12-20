@@ -6,7 +6,11 @@ cd "$(dirname "$0")/.."
 ruff format --check .
 ruff check .
 mypy
-pytest
+# The tests run under coverage; the report fails the gate below the floor in pyproject.toml.
+coverage erase
+coverage run -m pytest
+coverage combine -q
+coverage report
 pip-audit
 
 # The em dash as its UTF-8 bytes: $'\u2014' stays literal text under a POSIX locale.

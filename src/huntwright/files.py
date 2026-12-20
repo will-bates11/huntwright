@@ -143,6 +143,8 @@ def iter_log_files(inputs: list[Path]) -> tuple[list[Path], list[tuple[str, str]
                 f"refusing to read '{path}' because it is under a memory, disk, triage, or packet-capture tree"
             )
         if path.is_dir():
+            # A folder named twice is walked once, so its skips are not reported twice.
+            seen.add(resolved)
             for child in sorted(path.rglob("*")):
                 if not child.is_file():
                     continue
