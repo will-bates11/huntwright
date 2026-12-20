@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tracewright.cli import main
+from tracewright.cli import _shell_quote, main
 from tracewright.demo import run_demo, write_demo_logs
 from tracewright.store import CaseStore
 
@@ -88,6 +88,14 @@ def test_demo_refuses_a_bad_case_name(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="case name"):
         run_demo(tmp_path, "../outside")
     assert not (tmp_path.parent / "outside").exists()
+
+
+def test_next_commands_are_quoted_for_the_platform_shell() -> None:
+    assert _shell_quote("/tmp/my cases", windows=False) == "'/tmp/my cases'"
+    assert _shell_quote("/tmp/cases", windows=False) == "/tmp/cases"
+    # cmd.exe does not read single quotes, and a backslash alone needs no quoting there.
+    assert _shell_quote(r"C:\Users\alex\cases", windows=True) == r"C:\Users\alex\cases"
+    assert _shell_quote(r"C:\My Cases", windows=True) == r'"C:\My Cases"'
 
 
 def test_demo_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shlex
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -192,6 +194,15 @@ def _ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _shell_quote(value: str, windows: bool = os.name == "nt") -> str:
+    """Quote a value for a command the user will paste into their own shell."""
+    if windows:
+        # shlex writes POSIX single quotes, which cmd.exe does not read, and it quotes every
+        # path that holds a backslash.
+        return subprocess.list2cmdline([value])
+    return shlex.quote(value)
+
+
 def _demo(args: argparse.Namespace) -> int:
     result = run_demo(Path(args.case_dir), args.case)
     print(f"Wrote invented logs to {result.logs_dir}")
@@ -200,8 +211,8 @@ def _demo(args: argparse.Namespace) -> int:
     for alert in sorted(result.alerts, key=lambda item: (item.event_time or datetime.min, item.analytic_id)):
         when = f"{alert.event_time:%Y-%m-%d %H:%M}" if alert.event_time else "time unknown    "
         print(f"  {when}  {alert.severity:<8}  {alert.title}")
-    where = "" if args.case_dir == "cases" else f" --case-dir {shlex.quote(args.case_dir)}"
-    case = shlex.quote(args.case)
+    where = "" if args.case_dir == "cases" else f" --case-dir {_shell_quote(args.case_dir)}"
+    case = _shell_quote(args.case)
     print("Next:")
     print(f"  tracewright report --case {case}{where} --output report.md")
     print(f"  tracewright serve --case {case}{where}")

@@ -234,7 +234,8 @@ def test_rule_file_over_the_limit_is_refused(tmp_path: Path) -> None:
 def test_total_size_stops_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     text = yaml.safe_dump(_hash_rule(10))
     for name in ("a.yml", "b.yml", "c.yml"):
-        (tmp_path / name).write_text(text, encoding="utf-8")
+        # Written as bytes: on Windows, write_text would turn each newline into two bytes.
+        (tmp_path / name).write_bytes(text.encode())
     monkeypatch.setattr(sigma, "MAX_RULE_BYTES_TOTAL", len(text.encode()) * 2)
     rules, failures = load_rules(tmp_path)
     assert len(rules) == 2

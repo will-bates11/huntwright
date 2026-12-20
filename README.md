@@ -72,6 +72,8 @@ pip install -e ".[dev]"  # to work on it
 
 To install it on another machine, build a wheel with `pip install build` and `python -m build`, then copy `dist/tracewright-*.whl` there and `pip install` that file. The wheel carries the shipped rules and the web UI.
 
+On Windows the install also brings in `tzdata`, the time zone database that `ingest --text-time-zone` reads zone names from; other systems have their own.
+
 Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `dev` extra includes. Otherwise use `pip install ".[evtx]"`. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped.
 
 ## Quick start

@@ -522,7 +522,12 @@ _REFUSE = "import sys; sys.stdin.read(); sys.stderr.write('This tool is blocked 
 
 def hook_settings(path: Path, tools: tuple[str, ...]) -> Path:
     """Write Claude Code settings with a PreToolUse hook that refuses calls to these tools."""
-    command = shlex.join([sys.executable, "-I", "-c", _REFUSE])
+    if os.name == "nt":
+        # Double quotes are read the same by cmd.exe and by Git Bash, which Claude Code may
+        # run hooks in. The code holds no double quote, and bash keeps a path's backslashes.
+        command = f'"{sys.executable}" -I -c "{_REFUSE}"'
+    else:
+        command = shlex.join([sys.executable, "-I", "-c", _REFUSE])
     hooks = [{"matcher": tool, "hooks": [{"type": "command", "command": command}]} for tool in tools]
     path.write_text(json.dumps({"hooks": {"PreToolUse": hooks}}), encoding="utf-8")
     return path

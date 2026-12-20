@@ -85,10 +85,9 @@ def default_workers(inputs_bytes: int) -> int:
     """Worker processes for an ingest of this many bytes: 0 means normalize in-process."""
     if inputs_bytes < _PARALLEL_MIN_BYTES:
         return 0
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except AttributeError:  # not available on macOS or Windows
-        cpus = os.cpu_count() or 1
+    # Looked up by name because macOS and Windows do not have it.
+    affinity = getattr(os, "sched_getaffinity", None)
+    cpus = len(affinity(0)) if affinity is not None else os.cpu_count() or 1
     # One core stays with the main process, which reads files and writes the case.
     workers = min(cpus - 1, _MAX_WORKERS)
     return workers if workers >= 2 else 0

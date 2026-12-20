@@ -14,6 +14,8 @@ authors = [{ name = "will-bates11", email = "william.bates11@outlook.com" }]
 dependencies = [
   "duckdb==2.0.1",
   "PyYAML==6.0.4",
+  # Windows has no system time zone database for zoneinfo to read.
+  "tzdata==2026.6; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

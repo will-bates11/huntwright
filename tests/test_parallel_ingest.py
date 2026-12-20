@@ -79,6 +79,15 @@ def test_default_workers_stay_in_process_for_small_inputs() -> None:
     assert 0 <= default_workers(10 * 1024**3) <= 8
 
 
+def test_default_workers_count_cpus_without_affinity(monkeypatch: pytest.MonkeyPatch) -> None:
+    # macOS and Windows have no os.sched_getaffinity.
+    monkeypatch.delattr(ingest_run.os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(ingest_run.os, "cpu_count", lambda: 4)
+    assert default_workers(10 * 1024**3) == 3
+    monkeypatch.setattr(ingest_run.os, "cpu_count", lambda: None)
+    assert default_workers(10 * 1024**3) == 0
+
+
 @pytest.mark.parametrize("workers", [-1, 65])
 def test_out_of_range_workers_are_refused(logs: Path, tmp_path: Path, workers: int) -> None:
     store = CaseStore(tmp_path / "case.duckdb")
