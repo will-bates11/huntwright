@@ -187,6 +187,63 @@ def test_diagnostic_sign_in_uses_properties_and_envelope_time() -> None:
     assert first.event_time.minute == 1
 
 
+def _graph_signin(when: datetime, upn: str, ip: str, code: int) -> dict:
+    """A sign-in as Microsoft Graph's /auditLogs/signIns returns it."""
+    return {
+        "id": f"{upn}-{when.timestamp()}",
+        "createdDateTime": _iso(when),
+        "userPrincipalName": upn,
+        "appDisplayName": "Office 365",
+        "clientAppUsed": "Browser",
+        "ipAddress": ip,
+        "status": {"errorCode": code, "failureReason": "Other."},
+    }
+
+
+def test_graph_sign_in_has_the_action_and_code_of_a_sentinel_one() -> None:
+    sentinel = {
+        "TimeGenerated": _iso(DAY),
+        "Type": "SigninLogs",
+        "OperationName": "Sign-in activity",
+        "ResultType": "50126",
+        "UserPrincipalName": "alex@contoso.com",
+        "IPAddress": "198.51.100.20",
+        "ClientAppUsed": "Browser",
+    }
+    one = normalize(_graph_signin(DAY, "alex@contoso.com", "198.51.100.20", 50126), Path("entra/signins.json"), 1)
+    two = normalize(sentinel, Path("SigninLogs.jsonl"), 1)
+    ok = normalize(_graph_signin(DAY, "alex@contoso.com", "198.51.100.20", 0), Path("entra/signins.json"), 2)
+    assert one is not None and two is not None and ok is not None
+    for field in ("event_action", "event_code", "event_outcome", "log_service", "event_category"):
+        assert getattr(one, field) == getattr(two, field), field
+    assert (one.event_action, one.event_code, one.event_outcome) == ("Sign-in activity (Browser)", "50126", "failure")
+    assert (ok.event_code, ok.event_outcome) == ("0", "success")
+    odd = _graph_signin(DAY, "alex@contoso.com", "198.51.100.20", 0)
+    odd["status"] = {"errorCode": {"nested": True}}
+    bad = normalize(odd, Path("entra/signins.json"), 3)
+    assert bad is not None and bad.event_code is None
+
+
+def test_mfa_interrupts_in_a_graph_export_are_not_spray_failures(tmp_path: Path) -> None:
+    def case(name: str, code: int) -> list[str]:
+        rows = [
+            _graph_signin(DAY + timedelta(seconds=20 * index), f"user{index}@contoso.com", "198.51.100.77", code)
+            for index in range(30)
+        ]
+        path = tmp_path / name / "entra" / "signins.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"value": rows}), encoding="utf-8")
+        with CaseStore(tmp_path / name / "case.duckdb") as store:
+            ingest_paths(store, [path])
+            run_detections(store, packaged_rules_dir())
+            found = store.execute("SELECT DISTINCT analytic_id FROM alerts ORDER BY 1").fetchall()
+        return [row[0] for row in found]
+
+    assert "HW-SPRAY-002" in case("wrong-password", 50126)
+    # 50074 is "MFA required": the password was right and the user was asked for more.
+    assert not [name for name in case("interrupted", 50074) if name.startswith("HW-SPRAY")]
+
+
 def test_diagnostic_graph_and_audit_categories_map_to_their_tables() -> None:
     graph = normalize(_diagnostic_graph(DAY, "203.0.113.20", "azurehound/v2.1.8"), Path("graph.json"), 1)
     audit = normalize(_diagnostic_role_grant(DAY, "AutomationApp", "User.Read.All"), Path("audit.json"), 1)

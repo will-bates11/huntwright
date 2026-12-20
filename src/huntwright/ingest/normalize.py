@@ -467,7 +467,7 @@ def _from_microsoft(record: dict[str, Any], path: Path) -> Event:
     action = _action(view)
     code = _text(
         view.get("EventID", "EventId", "ResultType", "ErrorNumber", "RecordType", "statusCode", "ResponseStatusCode")
-    )
+    ) or _status_code(view)
     user = _user(view)
     target_user, target_resource = _targets(view)
     source = _ip(view.get(*_IP_KEYS) or view.get("RemoteIp", "CallerIp", "clientIp_s"))
@@ -1063,6 +1063,21 @@ def _elastic_is_alert(record: dict[str, Any], dataset: str, path: Path) -> bool:
     return "alert" in low or low.endswith("incident")
 
 
+_SIGN_IN = "Sign-in activity"
+
+
+def _status_code(view: _View) -> str | None:
+    """The result code of a sign-in that keeps it in a status object, as Microsoft Graph's
+    export does. Text, as Sentinel's ResultType is, so one value matches both exports."""
+    status = _as_obj(view.get("status", "Status"))
+    if not isinstance(status, dict):
+        return None
+    code = status.get("errorCode")
+    if isinstance(code, bool) or not isinstance(code, (str, int)):
+        return None
+    return _text(str(code), 40)
+
+
 def _action(view: _View) -> str | None:
     raw = view.get(
         "OperationName",
@@ -1080,7 +1095,9 @@ def _action(view: _View) -> str | None:
     if client and name:
         return f"{name} ({client})"
     if client and not name:
-        return client
+        # Only sign-ins name a client. Microsoft Graph's sign-in export has no operation
+        # name, so it gets the one Sentinel's SigninLogs gives the same sign-in.
+        return f"{_SIGN_IN} ({client})"
     if name:
         return name
     event_id = _text(view.get("EventID", "EventId"))

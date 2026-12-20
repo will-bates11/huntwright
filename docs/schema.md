@@ -128,6 +128,8 @@ Sigma `logsource.product` and `logsource.service` match `log_product` and `log_s
 | google_workspace | login, admin, token, saml, drive, and other application names | Google Workspace Reports API activities and Sentinel's GoogleWorkspaceReports and GWorkspace_ReportsAPI_*_CL tables |
 | gcp | audit | Google Cloud audit log entries (`protoPayload` of type `AuditLog`) |
 
+An Entra sign-in has the same `event_action` and `event_code` whichever export it came from. The action is the operation name with the client in brackets, such as `Sign-in activity (Browser)`; Microsoft Graph's sign-in export has no operation name and is given `Sign-in activity`. The code is the result code as text (`0` for success, `50126` for a wrong password), from `ResultType` or, in a Graph export, from `status.errorCode`.
+
 Azure Monitor diagnostic exports (one JSON object per record with `time`, `category`, and `properties`) are classified by `category`, so a file of sign-ins is read as SigninLogs whatever it is called. Fields in `properties` win over the envelope, except that `TimeGenerated` is taken from the envelope `time`: Entra writes one record per MFA attempt with the same request id and creation time, and only the envelope time tells them apart. The envelope `identity` is a display name and is not used as the account.
 
 In Unified Audit Log sign-in records, `ResultStatus` describes the audit write, so the outcome comes from the operation name, the result code from `ErrorNumber`, and the user agent from `ExtendedProperties`.
