@@ -38,3 +38,7 @@ The engine now reads rules written for community field names and log sources, so
 An unknown field no longer fails the rule outright. It compiles to SQL NULL, so it can never be what makes a rule fire, and the rule is reported as partial. A rule that could only match through unknown fields still fails. This keeps a community rule's checks on fields Tracewright does keep, without guessing at fields it does not.
 
 Measured on the public APT29 evaluation recordings with the SigmaHQ Windows rules added, day 1 (196,081 events) runs in 35 seconds and day 2 (587,286 events) in 61 seconds. Before the address parser was rewritten to bind each value once, planning a single rule with many `cidr` ranges took minutes and day 2 ran out of memory.
+
+## Update, 2026-12-20
+
+The project licence is now MIT ([ADR 0006](0006-license-mit.md)). Where this record says Apache-2.0, read MIT. The decision is unchanged: the engine stays in-house, with no copyleft dependency and no vendored SigmaHQ rules.

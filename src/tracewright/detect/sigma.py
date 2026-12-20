@@ -7,7 +7,7 @@ modifiers contains, startswith, endswith, re (with i, m and s), cidr (IPv4 and I
 all, gt, gte, lt, lte, windash, cased, exists, base64, base64offset, the utf16
 encodings, fieldref, which compares a field with another field of the same record, and
 expand, which fills %name% placeholders with values the analyst lists for their site.
-It exists so Tracewright can ship Apache-2.0 rules without a copyleft Sigma engine. A
+It exists so Tracewright can ship permissively licensed rules without a copyleft Sigma engine. A
 `selection | count() > N` inside a timeframe runs as a count per time bucket. The older
 Sigma aggregations, `<condition> | count|sum|avg|min|max(field) [by field] <op> N`, with
 or without a timeframe, are turned into the matching correlation over a hidden rule

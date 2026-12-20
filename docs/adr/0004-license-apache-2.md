@@ -1,6 +1,6 @@
 # ADR 0004: Apache-2.0
 
-Status: Accepted (owner decision, 2026-12-09)
+Status: Superseded by [ADR 0006](0006-license-mit.md) on 2026-12-20
 Date: 2026-12-10
 
 ## Context

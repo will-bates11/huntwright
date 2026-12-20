@@ -194,4 +194,4 @@ python scripts/agent_lab.py --out /tmp/agent-lab
 
 ## Licence
 
-Apache License 2.0. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

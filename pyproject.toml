@@ -8,9 +8,9 @@ version = "0.1.0"
 description = "Detect and investigate intrusions across Windows, Linux, Microsoft cloud, AWS, Google Cloud, Okta, Google Workspace, Kubernetes, SaaS audit and application logs, including agent-driven attacks."
 readme = "README.md"
 requires-python = ">=3.12"
-license = "Apache-2.0"
+license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "will-bates11", email = "william.bates11@outlook.com" }]
+authors = [{ name = "Will Bates", email = "william.bates11@outlook.com" }]
 dependencies = [
   "duckdb==2.0.1",
   "PyYAML==6.0.4",

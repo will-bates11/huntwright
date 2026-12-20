@@ -2,7 +2,7 @@
 
 `Security_short_selected.evtx` is a seven-record Security log from the samples folder of
 pyevtx-rs 0.18.0 (https://github.com/omerbenamram/pyevtx-rs), by Omer Ben-Amram, which is
-licensed under MIT or Apache-2.0. It is used here under Apache-2.0.
+licensed under MIT or Apache-2.0. It is used here under MIT.
 
 SHA-256: 50c87926d2dfed9776906ffbcc77e61577940910a71fb1c1871860a4e2213456
 
