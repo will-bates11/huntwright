@@ -162,6 +162,7 @@ An earlier evaluation on the AIR-DS-2026-001 corpus (CC BY-NC 4.0) is recorded, 
 - [APT29 emulation measurement](docs/evaluation/apt29.md)
 - [Agent lab](docs/evaluation/agent-lab.md)
 - [ADRs](docs/adr/)
+- [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)
 

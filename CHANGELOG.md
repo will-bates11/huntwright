@@ -1,0 +1,37 @@
+# Changelog
+
+Notable changes to Tracewright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
+
+## 0.1.0 (2026-12-20)
+
+First public release.
+
+### Ingest
+
+- Streaming readers for Microsoft Sentinel and Log Analytics tables, Defender XDR, Entra ID, the Microsoft 365 Unified Audit Log, Azure Activity Log, Elastic NDJSON, Windows events (XML, `.evtx` with the optional `evtx` package, Splunk's text rendering and flat NXLog or Windows Event Forwarding records), Splunk search exports, Linux auditd and syslog, Sysmon for Linux, AWS CloudTrail, Okta, Google Workspace, Google Cloud, Kubernetes, GitHub and Atlassian audit logs, OpenCanary, application error logs, OpenTelemetry agent and MCP telemetry in OTLP JSON, and Amazon Bedrock invocation logs.
+- One ECS-aligned event model in a DuckDB file per case, with a deduplicated view for exports that overlap.
+- Entra ID and Azure directory snapshots stored as inventory, separate from events.
+- Secret-shaped values are redacted before they are stored and again on export.
+- Parallel normalization for large inputs.
+
+### Detect
+
+- A Sigma-compatible rule runner with 84 original rules, support for community rule field names and log sources through `detect --rules`, and Sigma correlation rules (specification 2.1).
+- Native analytics for sprays, request cadence, Kerberoasting, MFA fatigue, token reuse, lateral movement, cloud privilege changes, Conditional Access policy weakening, and agent-driven activity, including checks on coding agent and MCP telemetry.
+- A tuning file for suppressions, severities, thresholds, correlation settings, account aliases and Sigma placeholders.
+- Alerts that share a user, host, address, session or token are joined into chains mapped to MITRE ATT&CK.
+
+### Investigate and report
+
+- Commands: `ingest`, `detect`, `hunt`, `report`, `serve`, `eval`, `cases`, `triage` and `demo`.
+- A web UI with the chain timeline, entity graph, alert table, triage status and notes, and a read-only hunt box. It binds to loopback by default; a remote bind needs an access token and can use TLS.
+- Reports in JSON and Markdown, an ATT&CK Navigator layer, and alert exports as ECS 8.17 and OCSF 1.5 documents.
+- An evaluation scorer for a label file.
+
+### Platforms
+
+- Python 3.12 or newer on Linux and Windows. The test gate is run on both.
+
+### Known limitations
+
+- See [Limitations](README.md#limitations) in the README.
