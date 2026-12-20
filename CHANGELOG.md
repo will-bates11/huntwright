@@ -2,7 +2,7 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
-## Unreleased
+## 0.1.3 (2026-12-20)
 
 - HW-LEGACY-001: a medium alert when a legacy sign-in client at one address tries two or more Entra accounts and each is stopped only after the password was accepted, by an MFA requirement or Conditional Access.
 - HW-PS-002: a low alert, one for each host, for PowerShell started with an encoded command that HW-PS-001 found nothing bad in or that could not be decoded.
