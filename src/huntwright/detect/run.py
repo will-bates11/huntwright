@@ -45,6 +45,7 @@ from huntwright.detect.native import (
     kerberoast_rc4_sql,
     kerberoast_sql,
     key_vault_sql,
+    legacy_password_sql,
     lockout_spread_sql,
     mailbox_sweep_sql,
     make_alert_id,
@@ -880,6 +881,32 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                 tactics=["credential-access", "initial-access"],
                 techniques=["T1110.003" if many else "T1110.001", "T1078"],
                 entities=entities_for(user=account, ip=str(entity)),
+                evidence_count=int(count or 0),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    for entity, accounts, count, t0, t1, names in store.execute(
+        legacy_password_sql(tuning.threshold("HW-LEGACY-001"))
+    ).fetchall():
+        listed = ", ".join(str(name) for name in names)
+        more = int(accounts) - len(names)
+        alerts.append(
+            _alert(
+                analytic_id="HW-LEGACY-001",
+                title="Passwords proved valid through a legacy sign-in client",
+                severity="medium",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=(
+                    f"A legacy client at one address tried {int(accounts)} accounts and each was stopped only "
+                    "after the password was accepted, by an MFA requirement or Conditional Access. Whoever "
+                    f"sent them holds those passwords: {listed}{f' and {more} more' if more > 0 else ''}."
+                ),
+                tactics=["credential-access", "initial-access"],
+                techniques=["T1110.003", "T1078"],
+                entities=entities_for(user=str(names[0]), ip=str(entity)),
                 evidence_count=int(count or 0),
                 evidence_ids=[],
                 source="native",

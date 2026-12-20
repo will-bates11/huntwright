@@ -17,7 +17,7 @@ It runs on your machine. Nothing is uploaded, and secrets found in the logs are 
 ## What it does
 
 - **Reads many log formats into one model.** Windows event logs, auditd and syslog, Microsoft Sentinel, Entra ID, Microsoft 365, Azure, AWS CloudTrail, Google Cloud, Okta, Kubernetes, GitHub and more, normalized into ECS-aligned events in one DuckDB file per case.
-- **Detects with Sigma and with analytics.** 85 original Sigma rules ship with it, your own or community Sigma rules run beside them, and 49 native analytics cover what a single-event rule cannot: sprays, request cadence, Kerberoasting, token reuse, lateral movement and privilege changes.
+- **Detects with Sigma and with analytics.** 85 original Sigma rules ship with it, your own or community Sigma rules run beside them, and 50 native analytics cover what a single-event rule cannot: sprays, request cadence, Kerberoasting, token reuse, lateral movement and privilege changes.
 - **Looks for agent-driven attacks.** Machine-speed request cadence, scripted tool chains, sessions worked in agent turns, and coding agent or MCP telemetry that shows credential reads followed by data leaving the machine.
 - **Builds the story.** Alerts that share a user, host, address, session or token become one chain with a timeline and ATT&CK tactics. `CONTOSO\alex` in Windows logs and `alex@contoso.com` in Entra ID join one chain when the domain is one of the organization's.
 - **Supports the investigation.** Triage status and notes on each alert, read-only SQL over the events, and reports as Markdown, JSON, an ATT&CK Navigator layer, ECS or OCSF.

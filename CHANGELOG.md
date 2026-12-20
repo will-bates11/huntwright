@@ -4,6 +4,7 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 
 ## Unreleased
 
+- HW-LEGACY-001: a medium alert when a legacy sign-in client at one address tries two or more Entra accounts and each is stopped only after the password was accepted, by an MFA requirement or Conditional Access.
 - HW-PS-002: a low alert, one for each host, for PowerShell started with an encoded command that HW-PS-001 found nothing bad in or that could not be decoded.
 - A new rule, `hw-lsass-remote-thread`, for a thread started inside LSASS by another program (Sysmon event 8).
 - A `mailboxes.json` file is loaded into the inventory as mailbox principals, as the docs always said. It used to be skipped. Mailboxes from Exchange are keyed by their own `Guid`.

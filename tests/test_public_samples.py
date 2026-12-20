@@ -25,8 +25,8 @@ SAMPLES: dict[str, tuple[str, str, int, list[str]]] = {
     "cloudtrail/malicious/cloudtrail_iam_escalation.json": ("aws", "cloudtrail", 6, ["HW-AWS-003", "HW-STAGE-001"]),
     "cloudtrail/benign/cloudtrail_normal_operations.json": ("aws", "cloudtrail", 4, []),
     "azure-ad-signin/malicious/azure_brute_force.json": ("entra", "signinlogs", 8, ["HW-GUESS-001"]),
-    # Legacy clients stopped at MFA or by Conditional Access. Whether to alert is issue 29.
-    "azure-ad-signin/malicious/azure_mfa_bypass.json": ("entra", "signinlogs", 4, []),
+    # Legacy clients stopped at MFA or by Conditional Access, three accounts from one address.
+    "azure-ad-signin/malicious/azure_mfa_bypass.json": ("entra", "signinlogs", 4, ["HW-LEGACY-001"]),
     "azure-ad-signin/benign/azure_normal_corporate.json": ("entra", "signinlogs", 4, []),
     "okta/malicious/okta_credential_stuffing.json": ("okta", "okta", 12, ["HW-GUESS-001"]),
     "okta/benign/okta_normal_logins.json": ("okta", "okta", 7, []),

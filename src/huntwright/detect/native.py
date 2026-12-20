@@ -222,6 +222,7 @@ THRESHOLD_DEFAULTS: dict[str, int] = {
     "HW-SPRAY-003": 25,
     "HW-CRED-001": 8,
     "HW-GUESS-001": 5,
+    "HW-LEGACY-001": 2,
     "HW-STORAGE-001": 4,
     "HW-VAULT-001": 2,
     "HW-SPN-002": 5,
@@ -283,6 +284,81 @@ def web_spray_sql(minimum: int = THRESHOLD_DEFAULTS["HW-SPRAY-001"]) -> str:
         select="entity, count(*) AS n, min(event_time) AS t0, max(event_time) AS t1",
         having=f"count(*) >= {int(minimum)} AND date_diff('minute', min(event_time), max(event_time)) <= 10",
     )
+
+
+# Entra's answers that are only given once the password has been accepted: MFA is required
+# (50074, 50076), MFA must be set up first (50079), or Conditional Access blocked the
+# sign-in (53003), which it evaluates after the first factor.
+_PASSWORD_ACCEPTED = "('50074', '50076', '50079', '53003')"
+# Every client Entra names except these two speaks a legacy protocol (IMAP, POP, SMTP,
+# ActiveSync, "Other clients" and the rest), which cannot answer an MFA prompt.
+_MODERN_CLIENTS = "('browser', 'mobile apps and desktop clients')"
+
+
+def legacy_password_sql(minimum: int = THRESHOLD_DEFAULTS["HW-LEGACY-001"]) -> str:
+    """Accounts whose password a legacy client proved right from one address (T1110.003, T1078).
+
+    A browser that is told "MFA required" goes on to answer the prompt, so that result
+    is an interrupt and no analytic counts it. A legacy client cannot answer it: the
+    attempt ends there, and the caller has learned that the password is valid. `minimum`
+    accounts from one address in an episode (gap 15 minutes) is someone testing stolen
+    passwords where MFA would not be asked for.
+
+    An account that also signs in successfully from the address at any time in the case
+    is left out: that is its owner's network, where an old mail client that broke when
+    MFA was turned on keeps retrying. Returns the address, the accounts, the attempts,
+    the first and last attempt, and up to five account names.
+    """
+    floor = int(minimum)
+    return f"""
+    WITH signins AS (
+        SELECT source_ip, user_name, event_time, event_outcome, coalesce(event_code, '') AS code,
+               lower(coalesce(json_extract_string(extra, '$.ClientAppUsed'), '')) AS client
+        FROM {_SPRAY_EVENTS}
+        WHERE log_service = 'signinlogs'
+          AND event_time IS NOT NULL
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> ''
+    ),
+    at_home AS (
+        SELECT DISTINCT source_ip, user_name FROM signins WHERE event_outcome = 'success'
+    ),
+    proven AS (
+        SELECT s.source_ip, s.user_name, s.event_time
+        FROM signins s
+        WHERE s.event_outcome = 'failure'
+          AND s.code IN {_PASSWORD_ACCEPTED}
+          AND s.client <> '' AND s.client NOT IN {_MODERN_CLIENTS}
+          AND NOT EXISTS (
+              SELECT 1 FROM at_home h WHERE h.source_ip = s.source_ip AND h.user_name = s.user_name
+          )
+    ),
+    marked AS (
+        SELECT *,
+            CASE WHEN lag(event_time) OVER (PARTITION BY source_ip ORDER BY event_time) IS NULL
+                   OR date_diff(
+                        'minute', lag(event_time) OVER (PARTITION BY source_ip ORDER BY event_time), event_time
+                      ) > 15
+                 THEN 1 ELSE 0 END AS new_sess
+        FROM proven
+    ),
+    sess AS (
+        SELECT *, sum(new_sess) OVER (
+            PARTITION BY source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING
+        ) AS sess_id
+        FROM marked
+    )
+    SELECT source_ip AS entity,
+           count(DISTINCT user_name) AS accounts,
+           count(*) AS n,
+           min(event_time) AS t0,
+           max(event_time) AS t1,
+           list_slice(list_sort(list_distinct(list(user_name))), 1, 5) AS names
+    FROM sess
+    GROUP BY source_ip, sess_id
+    HAVING count(DISTINCT user_name) >= {floor}
+    ORDER BY t0, entity
+    """
 
 
 def auth_spray_spread_sql(minimum: int = THRESHOLD_DEFAULTS["HW-SPRAY-003"]) -> str:
