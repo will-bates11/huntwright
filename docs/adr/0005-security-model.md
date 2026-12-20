@@ -12,7 +12,7 @@ Exports contain passwords, tokens, cookies, and session material. An investigati
 - Replace secret-shaped substrings before insert. The marker records the type and the original span. A 16 character SHA-256 prefix is stored in `token_hash` when a secret was removed.
 - Redact again when writing reports, hunt results, and API responses.
 - Bind the UI to loopback unless the operator passes `--allow-remote`. On loopback there is no login. A remote bind needs sign-in with an access token (see Amendment).
-- Hunt is a single read-only statement and cannot call file readers.
+- Hunt is a single read-only statement and cannot call file readers. This is enforced by DuckDB, not by the statement check: case databases are opened with `enable_external_access` off, after a file named as a table (`SELECT * FROM 'file.csv'`) and an `E'...'` string were found to get past the check.
 - Ingest refuses memory dumps, disk images, triage collections, and packet captures by directory name.
 - Do not retain a reversible copy of the secret in the case file.
 

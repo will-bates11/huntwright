@@ -79,7 +79,12 @@ class CaseStore:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
-        self.con = duckdb.connect(str(path))
+        # A case is only ever its own file. With external access off, DuckDB itself refuses
+        # to read or write any other file, to attach another database and to fetch or load
+        # an extension, whatever a query asks for, and the setting cannot be turned back on
+        # while the database is open. The hunt's own statement check is not relied on for
+        # this: a file can be read with no function at all (SELECT * FROM 'file.csv').
+        self.con = duckdb.connect(str(path), config={"enable_external_access": False})
         register_netmatch(self.con)
         self._init()
 

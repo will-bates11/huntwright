@@ -2,12 +2,20 @@
 
 The statement is checked before DuckDB sees it. Quoted text is removed first so a
 search for the word "delete" inside a string is not treated as a write.
+
+The check is not what keeps a hunt inside the case. It reads SQL less exactly than DuckDB
+does (an E'...' string, for one, can hide text from it), and DuckDB reads a file named as
+a table with no function call at all. The case database is opened with external access
+off (see CaseStore), so DuckDB itself refuses every file but the case. The check gives a
+clear refusal for the plain mistakes and keeps a hunt to one read-only statement.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+
+import duckdb
 
 from huntwright.redact import redact_text
 from huntwright.store import CaseStore
@@ -31,12 +39,20 @@ class HuntError(ValueError):
 def run_hunt(store: CaseStore, sql: str, limit: int = 100) -> dict[str, Any]:
     statement = _validate(sql)
     bounded = limit if 1 <= limit <= 1000 else 100
-    wrapped = f"SELECT * FROM ({statement}) AS hunt_query LIMIT {bounded}"
-    cursor = store.execute(wrapped)
-    description = cursor.description or []
+    # On its own lines, so a query that ends in a -- comment does not comment out the limit.
+    wrapped = f"SELECT * FROM (\n{statement}\n) AS hunt_query LIMIT {bounded}"
+    try:
+        cursor = store.execute(wrapped)
+        description = cursor.description or []
+        fetched = cursor.fetchall()
+    except duckdb.Error as exc:
+        # A mistyped column, or a file DuckDB refused to open. The first line says which;
+        # the rest is a picture of the wrapped statement.
+        reason = redact_text(str(exc).strip().splitlines()[0][:300]).text if str(exc).strip() else "query failed"
+        raise HuntError(reason) from None
     columns = [item[0] for item in description]
     rows = []
-    for raw in cursor.fetchall():
+    for raw in fetched:
         row = []
         for value in raw:
             if isinstance(value, str):

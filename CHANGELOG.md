@@ -4,6 +4,8 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 
 ## Unreleased
 
+- Security: a hunt query could read any file the Huntwright process could read, from the command line or the web UI's hunt box, for example with `SELECT * FROM 'file.csv'`. Case databases are now opened with DuckDB's external access off, so no query can reach a file outside the case. Versions 0.1.0 and 0.1.1 are affected.
+- A hunt query that fails in DuckDB (a mistyped column, say) is reported as an error. It used to end the command with a traceback, and in the UI the request got no answer. A query may end in a `--` comment.
 - The web UI's case choice belongs to the browser tab. Opening another case no longer changes the case for everyone using the server, and a status or note goes to the case its sender was looking at. API requests name their case in the `X-Huntwright-Case` header; one without it gets the case the server was started with. `POST /api/case` now only checks that a case can be opened.
 - Windows event XML with no `Channel` element is stored as a Windows event, named by its provider, instead of as an Azure diagnostics record that no Windows rule ran on.
 - Sysmon events 8 and 10 take their account from `SourceUser`.
