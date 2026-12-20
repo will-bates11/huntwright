@@ -4,16 +4,16 @@
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 bash scripts/check.sh
 ```
 
-Python 3.12 is the version CI runs.
+Python 3.12 is the version CI runs, on Linux and Windows. On Windows, run the gate from Git Bash.
 
 ## Scope
 
-Keep changes focused. Do not present planned behavior as implemented. Update the README sections for implemented behavior, planned work, and limitations when a user-visible change lands.
+Keep changes focused. Do not present planned behavior as implemented. When a user-visible change lands, update [What is implemented](docs/capabilities.md) and [Limitations](docs/limitations.md), the README where its summary changes, and the [changelog](CHANGELOG.md).
 
 ## Data
 

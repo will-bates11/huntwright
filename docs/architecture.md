@@ -1,6 +1,6 @@
 # Architecture
 
-Tracewright is a local pipeline. A case is a directory with one DuckDB file. Ingest can normalize records in worker processes when the input is large (see the README); the other steps run in one process.
+Tracewright is a local pipeline. A case is a directory with one DuckDB file. Ingest can normalize records in worker processes when the input is large (see [What is implemented](capabilities.md#parallel-ingest)); the other steps run in one process.
 
 ```
 exports -> reader -> normalizer -> events table
