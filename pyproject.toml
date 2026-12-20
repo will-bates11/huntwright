@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Will Bates", email = "william.bates11@outlook.com" }]
 dependencies = [
   "duckdb==2.0.1",
-  "PyYAML==6.0.4",
+  "PyYAML==6.0.5",
   # Windows has no system time zone database for zoneinfo to read.
   "tzdata==2026.6; sys_platform == 'win32'",
 ]
@@ -25,10 +25,10 @@ evtx = [
 ]
 dev = [
   "evtx==0.18.0",
-  "mypy==2.4.1",
+  "mypy==2.5.0",
   "pip-audit==2.10.1",
   "pytest==9.2.0",
-  "ruff==0.17.6",
+  "ruff==0.17.8",
 ]
 
 [project.scripts]
