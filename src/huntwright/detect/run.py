@@ -51,6 +51,7 @@ from huntwright.detect.native import (
     model_abuse_sql,
     okta_session_addresses_sql,
     owner_added_sql,
+    password_guess_sql,
     remote_command,
     remote_command_rows_sql,
     root_console_without_mfa_sql,
@@ -846,6 +847,38 @@ def _native_hits(store: CaseStore, tuning: Tuning) -> list[StoredAlert]:
                 techniques=["T1110.001"] if single else ["T1110.003"],
                 entities=entities_for(ip=str(entity)),
                 evidence_count=int(count),
+                evidence_ids=[],
+                source="native",
+                entity_key=str(entity),
+            )
+        )
+    floor = tuning.threshold("HW-GUESS-001")
+    for entity, failed_only, most, count, t0, t1, guessed, signed_in in store.execute(
+        password_guess_sql(floor)
+    ).fetchall():
+        # Many accounts tried and one opened is a spray or stuffing run that worked. One
+        # account failing and then signing in is also what a person does after a password
+        # change, so it is reported one level lower.
+        many = int(failed_only) >= floor
+        account = str(signed_in if many else guessed)
+        alerts.append(
+            _alert(
+                analytic_id="HW-GUESS-001",
+                title="Password guessing followed by a successful sign-in",
+                severity="high" if many else "medium",
+                start=_as_dt(t0),
+                end=_as_dt(t1),
+                description=(
+                    f"Sign-ins failed for {int(failed_only)} accounts from one address, which then signed in as "
+                    f"{account}."
+                    if many
+                    else f"{int(most)} failed sign-ins for {account} from one address in 10 minutes, then a "
+                    "successful one."
+                ),
+                tactics=["credential-access", "initial-access"],
+                techniques=["T1110.003" if many else "T1110.001", "T1078"],
+                entities=entities_for(user=account, ip=str(entity)),
+                evidence_count=int(count or 0),
                 evidence_ids=[],
                 source="native",
                 entity_key=str(entity),

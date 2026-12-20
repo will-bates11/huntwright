@@ -8,6 +8,7 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 - Windows event XML with no `Channel` element is stored as a Windows event, named by its provider, instead of as an Azure diagnostics record that no Windows rule ran on.
 - Sysmon events 8 and 10 take their account from `SourceUser`.
 - Entra sign-ins from a Microsoft Graph export get the `event_action` that Sentinel's SigninLogs gives them (`Sign-in activity (Browser)`, where it was `Browser`) and their result code in `event_code`, where it was empty. MFA interrupts in a Graph export therefore no longer count as failed sign-ins in the spray analytics. Cases ingested before this keep the old values until they are ingested again.
+- New analytic HW-GUESS-001: failed sign-ins from one address that end in a successful one, for many accounts (high) or for one account (medium). Its threshold can be set in the tuning file.
 
 ## 0.1.1 (2026-12-20)
 

@@ -11,12 +11,12 @@ Huntwright finds and investigates intrusions in log exports you already have. Po
 
 It runs on your machine. Nothing is uploaded, and secrets found in the logs are redacted before they are stored.
 
-![A chain of four alerts, from a password spray to an LSASS read, with the entities they share](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-chain.png)
+![A chain of five alerts, from a password spray to an LSASS read, with the entities they share](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-chain.png)
 
 ## What it does
 
 - **Reads many log formats into one model.** Windows event logs, auditd and syslog, Microsoft Sentinel, Entra ID, Microsoft 365, Azure, AWS CloudTrail, Google Cloud, Okta, Kubernetes, GitHub and more, normalized into ECS-aligned events in one DuckDB file per case.
-- **Detects with Sigma and with analytics.** 84 original Sigma rules ship with it, your own or community Sigma rules run beside them, and 47 native analytics cover what a single-event rule cannot: sprays, request cadence, Kerberoasting, token reuse, lateral movement and privilege changes.
+- **Detects with Sigma and with analytics.** 84 original Sigma rules ship with it, your own or community Sigma rules run beside them, and 48 native analytics cover what a single-event rule cannot: sprays, request cadence, Kerberoasting, token reuse, lateral movement and privilege changes.
 - **Looks for agent-driven attacks.** Machine-speed request cadence, scripted tool chains, sessions worked in agent turns, and coding agent or MCP telemetry that shows credential reads followed by data leaving the machine.
 - **Builds the story.** Alerts that share a user, host, address, session or token become one chain with a timeline and ATT&CK tactics. `CONTOSO\alex` in Windows logs and `alex@contoso.com` in Entra ID join one chain when the domain is one of the organization's.
 - **Supports the investigation.** Triage status and notes on each alert, read-only SQL over the events, and reports as Markdown, JSON, an ATT&CK Navigator layer, ECS or OCSF.
@@ -42,7 +42,8 @@ huntwright serve --case demo
 `demo` writes four days of invented logs, ingests them, and runs the shipped detections. The logs hold routine activity plus three intrusions: a password spray against Entra ID that ends in a Global Administrator grant, a Word document that starts encoded PowerShell which then reads LSASS memory, and a leaked cloud key worked in agent-like turns from a new network. It raises 10 alerts, and none on the routine activity:
 
 ```text
-Raised 10 alerts:
+Raised 11 alerts:
+  2026-11-05 02:00  high      Password guessing followed by a successful sign-in
   2026-11-05 02:00  high      Password spray against many accounts
   2026-11-05 02:09  critical  Entra privileged directory role assigned
   2026-11-05 03:00  high      Encoded PowerShell that downloads or runs code

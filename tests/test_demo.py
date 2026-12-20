@@ -13,6 +13,7 @@ from huntwright.store import CaseStore
 
 EXPECTED = {
     "HW-SPRAY-002",
+    "HW-GUESS-001",
     "sigma:hw-entra-privileged-role",
     "HW-PS-001",
     "sigma:hw-lsass-access",
@@ -101,7 +102,7 @@ def test_next_commands_are_quoted_for_the_platform_shell() -> None:
 def test_demo_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--case-dir", str(tmp_path), "demo", "--case", "try-1"]) == 0
     out = capsys.readouterr().out
-    assert "Raised 10 alerts" in out
+    assert "Raised 11 alerts" in out
     assert "Password spray against many accounts" in out
     assert f"huntwright report --case try-1 --case-dir {tmp_path}" in out
     assert main(["--case-dir", str(tmp_path), "demo", "--case", "try-1"]) == 1

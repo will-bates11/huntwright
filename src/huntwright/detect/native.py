@@ -221,6 +221,7 @@ THRESHOLD_DEFAULTS: dict[str, int] = {
     "HW-SPRAY-002": 20,
     "HW-SPRAY-003": 25,
     "HW-CRED-001": 8,
+    "HW-GUESS-001": 5,
     "HW-STORAGE-001": 4,
     "HW-VAULT-001": 2,
     "HW-SPN-002": 5,
@@ -350,6 +351,99 @@ def auth_spray_sql(minimum: int = THRESHOLD_DEFAULTS["HW-SPRAY-002"]) -> str:
         ),
         having=f"count(*) >= {int(minimum)} AND date_diff('minute', min(event_time), max(event_time)) <= 60",
     )
+
+
+# The most accounts that may sign in from an address that is also failing for many others.
+# An attacker's address gets into one account, or two; an office's shared address signs
+# in dozens while a few of its people mistype.
+GUESS_MAX_SIGNED_IN = 2
+
+
+def password_guess_sql(minimum: int = THRESHOLD_DEFAULTS["HW-GUESS-001"]) -> str:
+    """Failed sign-ins from one address that end in a successful one (T1110, T1078).
+
+    Volume says someone is guessing; a success afterwards says a guess worked, and it
+    holds at counts far below what the spray analytics need. One row per address and
+    episode (gap 15 minutes), in either of two shapes:
+
+    - One account fails `minimum` times in the 10 minutes before it signs in.
+    - `minimum` accounts fail and never sign in, and the address then signs in to at most
+      GUESS_MAX_SIGNED_IN accounts. The account that got in need not have failed first:
+      a stolen password that is right works on the first try.
+
+    Entra sign-in interrupts are not failures, and computer accounts are left out.
+    Returns the address, the two counts, the failures, the first failure, the last first
+    sign-in, and the account that signed in.
+    """
+    floor = int(minimum)
+    return f"""
+    WITH auth AS (
+        SELECT source_ip, user_name, event_time, event_outcome
+        FROM {_SPRAY_EVENTS}
+        WHERE event_category = 'authentication'
+          AND event_time IS NOT NULL
+          AND event_outcome IN ('success', 'failure')
+          AND NOT (event_outcome = 'failure' AND coalesce(event_code, '') IN {_INTERRUPTS})
+          AND source_ip IS NOT NULL AND source_ip <> ''
+          AND user_name IS NOT NULL AND user_name <> '' AND user_name NOT LIKE '%$'
+    ),
+    marked AS (
+        SELECT *,
+            CASE WHEN lag(event_time) OVER (PARTITION BY source_ip ORDER BY event_time) IS NULL
+                   OR date_diff(
+                        'minute', lag(event_time) OVER (PARTITION BY source_ip ORDER BY event_time), event_time
+                      ) > 15
+                 THEN 1 ELSE 0 END AS new_sess
+        FROM auth
+    ),
+    sess AS (
+        SELECT *, sum(new_sess) OVER (
+            PARTITION BY source_ip ORDER BY event_time ROWS UNBOUNDED PRECEDING
+        ) AS sess_id
+        FROM marked
+    ),
+    firsts AS (
+        SELECT *, min(CASE WHEN event_outcome = 'success' THEN event_time END) OVER (
+            PARTITION BY source_ip, sess_id, user_name
+        ) AS first_ok
+        FROM sess
+    ),
+    accounts AS (
+        SELECT source_ip, sess_id, user_name, first_ok,
+               count(*) FILTER (
+                   WHERE event_outcome = 'failure' AND (first_ok IS NULL OR event_time < first_ok)
+               ) AS fails,
+               count(*) FILTER (
+                   WHERE event_outcome = 'failure' AND event_time < first_ok
+                     AND event_time >= first_ok - INTERVAL 10 MINUTE
+               ) AS fails_close,
+               min(event_time) FILTER (WHERE event_outcome = 'failure') AS first_fail
+        FROM firsts
+        GROUP BY source_ip, sess_id, user_name, first_ok
+    ),
+    scored AS (
+        SELECT *, max(first_ok) OVER (PARTITION BY source_ip, sess_id) AS last_ok
+        FROM accounts
+    )
+    SELECT source_ip AS entity,
+           count(*) FILTER (WHERE first_ok IS NULL AND first_fail < last_ok) AS failed_only,
+           max(fails_close) AS most_for_one,
+           sum(fails) FILTER (WHERE first_fail < last_ok) AS n,
+           min(first_fail) AS t0,
+           max(first_ok) AS t1,
+           arg_max(user_name, fails_close) FILTER (WHERE first_ok IS NOT NULL) AS guessed,
+           arg_min(user_name, first_ok) FILTER (WHERE first_ok IS NOT NULL) AS signed_in
+    FROM scored
+    GROUP BY source_ip, sess_id
+    HAVING max(first_ok) IS NOT NULL
+       AND (
+            max(fails_close) >= {floor}
+            OR (
+                count(*) FILTER (WHERE first_ok IS NULL AND first_fail < last_ok) >= {floor}
+                AND count(*) FILTER (WHERE first_ok IS NOT NULL) <= {GUESS_MAX_SIGNED_IN}
+            )
+       )
+    """
 
 
 def credential_burst_sql(minimum: int = THRESHOLD_DEFAULTS["HW-CRED-001"]) -> str:
