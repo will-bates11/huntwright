@@ -280,6 +280,66 @@ def test_xml_channel_picks_the_service() -> None:
     assert third.log_service == "event"
 
 
+def _bare_event_xml(provider: str, code: str, data: dict[str, str]) -> str:
+    """Event XML with no Channel element, as trimmed or hand-made exports have it."""
+    fields = "".join(f"<Data Name='{name}'>{value}</Data>" for name, value in data.items())
+    return (
+        "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+        f"<Provider Name='{provider}'/><EventID>{code}</EventID>"
+        f"<TimeCreated SystemTime='{_iso(DAY)}'/><Computer>ws1</Computer></System>"
+        f"<EventData>{fields}</EventData></Event>"
+    )
+
+
+def test_xml_without_a_channel_is_named_by_its_provider(tmp_path: Path) -> None:
+    path = tmp_path / "events.xml"
+    lsass = {
+        "SourceImage": "C:\\Temp\\tool.exe",
+        "TargetImage": "C:\\Windows\\System32\\lsass.exe",
+        "SourceUser": "CORP\\jsmith",
+        "GrantedAccess": "0x1FFFFF",
+    }
+    path.write_text(
+        "<Events>"
+        + _bare_event_xml("Microsoft-Windows-Sysmon", "10", lsass)
+        + _bare_event_xml("Microsoft-Windows-Sysmon", "22", {"QueryName": "c2.example", "User": "CORP\\jsmith"})
+        + _bare_event_xml("Microsoft-Windows-Security-Auditing", "4688", {"CommandLine": "whoami"})
+        + _bare_event_xml("Microsoft-Windows-Example", "7", {"Detail": "x"})
+        + _bare_event_xml("Microsoft-Windows-Example", "8", {"Detail": "y"}).replace(
+            "<Computer>", "<Channel/><Computer>"
+        )
+        + _bare_event_xml("Microsoft-Windows-Sysmon", "1", {"Image": "a.exe"}).replace(
+            "<Computer>", "<Channel>Application</Channel><Computer>"
+        )
+        + "</Events>",
+        encoding="utf-8",
+    )
+    records, errors = _records(path)
+    assert errors == []
+    events = [normalize(record, path, index) for index, record in enumerate(records, 1)]
+    assert all(event is not None for event in events)
+    kinds = [(e.event_provider, e.log_product, e.log_service) for e in events if e is not None]
+    assert kinds == [
+        ("windows", "windows", "sysmon"),
+        ("windows", "windows", "sysmon"),
+        ("windows", "windows", "security"),
+        # A provider that is not listed is still a Windows event, never an Azure table.
+        ("windows", "windows", "event"),
+        ("windows", "windows", "event"),
+        # A channel the event states is kept over the provider's usual one.
+        ("windows", "windows", "application"),
+    ]
+    access, dns = events[0], events[1]
+    assert access is not None and dns is not None
+    assert access.user_name == "jsmith" and access.event_action == "process access 0x1fffff"
+    assert access.target_resource == "C:\\Windows\\System32\\lsass.exe"
+    assert dns.user_name == "jsmith" and dns.dns_question == "c2.example" and dns.event_category == "network"
+    with CaseStore(tmp_path / "case.duckdb") as store:
+        ingest_paths(store, [path])
+        run_detections(store, packaged_rules_dir())
+        assert store.execute("SELECT analytic_id FROM alerts").fetchall() == [("sigma:hw-lsass-access",)]
+
+
 def test_record_cannot_name_its_own_table() -> None:
     record = _ual(DAY, "MailItemsAccessed", "pat@example.com", "198.51.100.7", Workload="Exchange")
     record["_huntwright_table"] = "Anything"

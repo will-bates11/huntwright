@@ -5,6 +5,8 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 ## Unreleased
 
 - The web UI's case choice belongs to the browser tab. Opening another case no longer changes the case for everyone using the server, and a status or note goes to the case its sender was looking at. API requests name their case in the `X-Huntwright-Case` header; one without it gets the case the server was started with. `POST /api/case` now only checks that a case can be opened.
+- Windows event XML with no `Channel` element is stored as a Windows event, named by its provider, instead of as an Azure diagnostics record that no Windows rule ran on.
+- Sysmon events 8 and 10 take their account from `SourceUser`.
 
 ## 0.1.1 (2026-12-20)
 

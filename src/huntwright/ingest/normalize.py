@@ -726,14 +726,15 @@ _SYSMON_CATEGORY = {
 def _sysmon(event: Event, view: _View) -> None:
     """Give Sysmon events their own category, account and process fields.
 
-    User is the account the process ran as. A collector's AccountName on the same record
-    names the Sysmon service itself (SYSTEM), so it is never the actor.
+    User is the account the process ran as; events 8 and 10 name it SourceUser. A
+    collector's AccountName on the same record names the Sysmon service itself (SYSTEM),
+    so it is never the actor.
     """
     if "sysmon" not in str(view.get("Channel") or "").lower():
         return
     code = _text(view.get("EventID", "EventId")) or ""
     event.event_category = _SYSMON_CATEGORY.get(code, event.event_category)
-    user = _strip_domain(_text(view.get("User")))
+    user = _strip_domain(_text(view.get("User", "SourceUser")))
     # Some Sysmon events give only a SID, which names no account the other sources share.
     event.user_name = None if user and user.upper().startswith("S-1-") else user
     if code in {"8", "10"}:

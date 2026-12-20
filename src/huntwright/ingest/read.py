@@ -625,6 +625,20 @@ _EVENT_OPEN = re.compile(rb"<Event[\s>]")
 _EVENT_CLOSE = b"</Event>"
 _MAX_EVENT_FIELDS = 200
 _MAX_FIELD_CHARS = 32_000
+# The log each of these providers writes to. Windows always names the log in Channel, but
+# XML that was trimmed, converted or written by hand can leave it out, and then only the
+# provider says which log an event is from. Providers that write to more than one log
+# (Microsoft-Windows-Eventlog, for one) are not listed.
+_PROVIDER_CHANNELS = {
+    "microsoft-windows-sysmon": "Microsoft-Windows-Sysmon/Operational",
+    "microsoft-windows-security-auditing": "Security",
+    "microsoft-windows-powershell": "Microsoft-Windows-PowerShell/Operational",
+    "powershell": "Windows PowerShell",
+    "service control manager": "System",
+    "microsoft-windows-windows defender": "Microsoft-Windows-Windows Defender/Operational",
+    "microsoft-windows-taskscheduler": "Microsoft-Windows-TaskScheduler/Operational",
+    "microsoft-windows-wmi-activity": "Microsoft-Windows-WMI-Activity/Operational",
+}
 
 
 def _iter_xml_events(chunks: Iterator[bytes]) -> Iterator[tuple[int, dict[str, object]] | ReadError]:
@@ -756,6 +770,10 @@ def _parse_event_xml(number: int, raw: bytes) -> Iterator[tuple[int, dict[str, o
     if "EventID" not in record:
         yield ReadError(number, "xml_no_event_id")
         return
+    if not record.get("Channel"):
+        # Always present, even when empty: it is what marks the record as a Windows event
+        # to the normalizer, so one from an unlisted provider is still stored as Windows.
+        record["Channel"] = _PROVIDER_CHANNELS.get(str(record.get("Provider") or "").strip().lower(), "")
     if unnamed and "Data" not in record:
         record["Data"] = " ".join(unnamed)[:_MAX_FIELD_CHARS]
     for field, value in positional_fields(record.get("Provider"), record.get("EventID"), positions).items():

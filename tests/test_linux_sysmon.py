@@ -247,5 +247,7 @@ def test_event_xml_with_a_dtd_is_not_read() -> None:
     assert parse_event_xml(raw) is None
     assert parse_event_xml(b"<Event><System><EventID>1</EventID></System></Event>") == {
         "EventID": "1",
+        # Present even when the event names no log, so it is still read as a Windows event.
+        "Channel": "",
         "EventData": "<EventData></EventData>",
     }
