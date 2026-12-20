@@ -2,7 +2,7 @@
 
 ## Reporting
 
-Report vulnerabilities privately to william.bates11@outlook.com. Please include the version, the command you ran, and the impact. Do not include live secrets from a case file in the report. A redacted marker or a description of the field is enough.
+Report vulnerabilities privately, either with GitHub's [private report form](https://github.com/will-bates11/tracewright/security/advisories/new) or by mail to william.bates11@outlook.com. Do not open a public issue for one. Please include the version, the command you ran, and the impact. Do not include live secrets from a case file in the report. A redacted marker or a description of the field is enough.
 
 ## Model
 
