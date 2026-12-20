@@ -28,7 +28,7 @@ Ingest normalizes records in worker processes when the input is 32 MB or more an
 
 ## The demo case
 
-`demo` writes four days of invented logs into `cases/demo/demo-logs`, ingests them into a case named `demo`, and runs the shipped detections. The logs hold routine sign-ins, a deploy pipeline and a coding agent run by its owner, plus three intrusions: a password spray against Entra ID that ends in a Global Administrator grant, a Word document that starts encoded PowerShell which then reads LSASS memory, and a leaked cloud key worked in agent-like turns from a new network. It raises 10 alerts and none on the routine activity. Every name, address and key is invented, from `example.com` and the documentation address ranges. It refuses to run over an existing case; `--case NAME` picks another name.
+`demo` writes four days of invented logs into `cases/demo/demo-logs`, ingests them into a case named `demo`, and runs the shipped detections. The logs hold routine sign-ins, a deploy pipeline and a coding agent run by its owner, plus three intrusions: a password spray against Entra ID that ends in a Global Administrator grant, a Word document that starts encoded PowerShell which then reads LSASS memory, and a leaked cloud key worked in agent-like turns from a new network. It raises 11 alerts and none on the routine activity. Every name, address and key is invented, from `example.com` and the documentation address ranges. It refuses to run over an existing case; `--case NAME` picks another name.
 
 ## Planned
 
