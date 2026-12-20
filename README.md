@@ -11,7 +11,7 @@ Huntwright finds and investigates intrusions in log exports you already have. Po
 
 It runs on your machine. Nothing is uploaded, and secrets found in the logs are redacted before they are stored.
 
-![A chain of four alerts, from a password spray to an LSASS read, with the entities they share](docs/images/ui-chain.png)
+![A chain of four alerts, from a password spray to an LSASS read, with the entities they share](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-chain.png)
 
 ## What it does
 
@@ -24,14 +24,12 @@ It runs on your machine. Nothing is uploaded, and secrets found in the logs are 
 
 ## Quick start
 
-You need Python 3.12 or newer. Huntwright is not on PyPI; install it from a clone or from the wheel on the [releases page](https://github.com/will-bates11/huntwright/releases/latest).
+You need Python 3.12 or newer.
 
 ```bash
-git clone https://github.com/will-bates11/huntwright
-cd huntwright
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install .
+pip install huntwright
 ```
 
 Then build the sample case and open it:
@@ -94,17 +92,17 @@ Cases are stored under `./cases/`, which is gitignored. Only `ingest` creates a 
 
 Entra ID and Azure directory snapshots load as inventory, so an alert can say whether an account was already privileged. Malformed records are counted and reported without stopping the run, and memory dumps, disk images and packet captures are refused by path.
 
-The exact formats, file names and fields are in [What is implemented](docs/capabilities.md) and the [log source catalog](docs/schema.md#log-source-catalog).
+The exact formats, file names and fields are in [What is implemented](https://github.com/will-bates11/huntwright/blob/main/docs/capabilities.md) and the [log source catalog](https://github.com/will-bates11/huntwright/blob/main/docs/schema.md#log-source-catalog).
 
 ## Investigate
 
 The alert table shows each alert's severity, analytic and triage status. Open a row for the events behind it and its notes.
 
-![The alert table with one alert opened, showing the matched event and a triage note](docs/images/ui-alerts.png)
+![The alert table with one alert opened, showing the matched event and a triage note](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts.png)
 
 The hunt box runs one read-only `SELECT` over the case. The same query works from the command line with `huntwright hunt`.
 
-![A hunt query that counts failed sign-ins by source address](docs/images/ui-hunt.png)
+![A hunt query that counts failed sign-ins by source address](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-hunt.png)
 
 When the case is ready to hand over:
 
@@ -114,7 +112,7 @@ huntwright report --case lab --format navigator --output case-layer.json
 huntwright report --case lab --format ocsf --output alerts.ocsf.ndjson
 ```
 
-Reports show up to 5 redacted lines from the events behind each alert. See [Alert export](docs/export.md).
+Reports show up to 5 redacted lines from the events behind each alert. See [Alert export](https://github.com/will-bates11/huntwright/blob/main/docs/export.md).
 
 ## Working as a team
 
@@ -143,7 +141,7 @@ thresholds:
   HW-SPRAY-002: 10
 ```
 
-Every suppression needs a reason, and the report lists which alerts each entry allowed. The full format is in [Tuning](docs/tuning.md).
+Every suppression needs a reason, and the report lists which alerts each entry allowed. The full format is in [Tuning](https://github.com/will-bates11/huntwright/blob/main/docs/tuning.md).
 
 ## Security
 
@@ -152,7 +150,7 @@ Every suppression needs a reason, and the report lists which alerts each entry a
 - Log records are treated as untrusted input. The runtime dependencies are DuckDB and PyYAML.
 - A case file still holds account names, addresses and actions. Treat `cases/` like evidence.
 
-See [SECURITY.md](SECURITY.md) for the model and how to report a vulnerability, and [ADR 0005](docs/adr/0005-security-model.md) for the reasoning.
+See [SECURITY.md](https://github.com/will-bates11/huntwright/blob/main/SECURITY.md) for the model and how to report a vulnerability, and [ADR 0005](https://github.com/will-bates11/huntwright/blob/main/docs/adr/0005-security-model.md) for the reasoning.
 
 ## Limitations
 
@@ -164,21 +162,28 @@ Huntwright is a detection and investigation aid, not a guarantee. The most impor
 - **Redaction is pattern based.** An unusual secret format can be missed, and a harmless string can be masked.
 - **The agent checks are young.** They were tuned on synthetic data and on recorded Claude Code sessions with scripted choices, not on a recorded intrusion by a real agent.
 
-Every known gap, analytic by analytic, is listed in [Limitations](docs/limitations.md).
+Every known gap, analytic by analytic, is listed in [Limitations](https://github.com/will-bates11/huntwright/blob/main/docs/limitations.md).
 
 ## Install
 
 Python 3.12 or newer, on Linux or Windows.
 
 ```bash
-pip install .            # to use it
-pip install -e ".[dev]"  # to work on it
-pip install ".[evtx]"    # to read .evtx files
+pip install huntwright            # to use it
+pip install "huntwright[evtx]"    # to read .evtx files as well
 ```
 
-Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `dev` extra includes. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped. On Windows the install also brings in `tzdata`, the time zone database that `ingest --text-time-zone` reads zone names from; other systems have their own.
+To work on it, clone the repository and install it in place:
 
-To install on another machine, download the wheel from the [releases page](https://github.com/will-bates11/huntwright/releases/latest), or build one with `pip install build` and `python -m build`, and `pip install` that file. The wheel carries the shipped rules and the web UI.
+```bash
+git clone https://github.com/will-bates11/huntwright
+cd huntwright
+pip install -e ".[dev]"
+```
+
+Reading `.evtx` files needs the optional `evtx` package (a Rust parser, MIT or Apache-2.0), which the `evtx` and `dev` extras include. Without it, each `.evtx` file is reported as `evtx_reader_missing` and skipped. On Windows the install also brings in `tzdata`, the time zone database that `ingest --text-time-zone` reads zone names from; other systems have their own.
+
+For a machine with no access to PyPI, download the wheel from the [releases page](https://github.com/will-bates11/huntwright/releases/latest) and `pip install` that file. The wheel carries the shipped rules and the web UI; its dependencies still have to be installed.
 
 ## Development
 
@@ -186,24 +191,24 @@ To install on another machine, download the wheel from the [releases page](https
 bash scripts/check.sh
 ```
 
-The script runs formatting, lint, type checking, tests, and `pip-audit`. CI runs the same script on Linux and Windows. See [CONTRIBUTING.md](CONTRIBUTING.md).
+The script runs formatting, lint, type checking, tests, and `pip-audit`. CI runs the same script on Linux and Windows. See [CONTRIBUTING.md](https://github.com/will-bates11/huntwright/blob/main/CONTRIBUTING.md).
 
-Two further checks measure the detections rather than the code, and are described in [Evaluation](docs/evaluation/README.md):
+Two further checks measure the detections rather than the code, and are described in [Evaluation](https://github.com/will-bates11/huntwright/blob/main/docs/evaluation/README.md):
 
 - `scripts/bench_real.py` runs 84 public attack recordings from Splunk's attack_data library and checks the expected alerts.
 - `scripts/agent_lab.py` records Claude Code's own telemetry on thirteen scripted sessions and checks that the six attack sessions alert and the seven ordinary ones do not.
 
 ## Documentation
 
-- [What is implemented](docs/capabilities.md): every format, analytic and feature in detail
-- [Limitations](docs/limitations.md)
-- [Detections](docs/detections.md) and [Tuning](docs/tuning.md)
-- [Architecture](docs/architecture.md) and [Event schema](docs/schema.md)
-- [Alert export](docs/export.md)
-- [Evaluation](docs/evaluation/README.md): benchmarks, the agent lab and past measurements
-- [Decision records](docs/adr/)
-- [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security](SECURITY.md)
+- [What is implemented](https://github.com/will-bates11/huntwright/blob/main/docs/capabilities.md): every format, analytic and feature in detail
+- [Limitations](https://github.com/will-bates11/huntwright/blob/main/docs/limitations.md)
+- [Detections](https://github.com/will-bates11/huntwright/blob/main/docs/detections.md) and [Tuning](https://github.com/will-bates11/huntwright/blob/main/docs/tuning.md)
+- [Architecture](https://github.com/will-bates11/huntwright/blob/main/docs/architecture.md) and [Event schema](https://github.com/will-bates11/huntwright/blob/main/docs/schema.md)
+- [Alert export](https://github.com/will-bates11/huntwright/blob/main/docs/export.md)
+- [Evaluation](https://github.com/will-bates11/huntwright/blob/main/docs/evaluation/README.md): benchmarks, the agent lab and past measurements
+- [Decision records](https://github.com/will-bates11/huntwright/tree/main/docs/adr/)
+- [Changelog](https://github.com/will-bates11/huntwright/blob/main/CHANGELOG.md), [Contributing](https://github.com/will-bates11/huntwright/blob/main/CONTRIBUTING.md), [Security](https://github.com/will-bates11/huntwright/blob/main/SECURITY.md)
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/will-bates11/huntwright/blob/main/LICENSE).

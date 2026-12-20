@@ -2,6 +2,13 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
+## 0.1.1 (2026-12-20)
+
+- Published on PyPI: `pip install huntwright`.
+- The README's links and pictures use full addresses, so they work on the PyPI project page.
+- Package metadata gains keywords, classifiers and project links.
+- PyYAML 6.0.5.
+
 ## 0.1.0 (2026-12-20)
 
 First public release.

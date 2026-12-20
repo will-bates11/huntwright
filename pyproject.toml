@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "huntwright"
-version = "0.1.0"
+version = "0.1.1"
 description = "Detect and investigate intrusions across Windows, Linux, Microsoft cloud, AWS, Google Cloud, Okta, Google Workspace, Kubernetes, SaaS audit and application logs, including agent-driven attacks."
 readme = "README.md"
 requires-python = ">=3.12"
