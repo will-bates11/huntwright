@@ -6,7 +6,12 @@ on:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    strategy:
+      # A failure on one system should not hide the result on the other.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         # Object format is SHA-1 (git rev-parse --show-object-format).
@@ -24,4 +29,6 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Gate
+        # Git Bash on Windows; the default shell there is PowerShell.
+        shell: bash
         run: bash scripts/check.sh
