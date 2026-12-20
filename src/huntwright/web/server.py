@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import ssl
 import threading
+import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,7 @@ from urllib.parse import ParseResult, parse_qs, unquote, urlparse, urlsplit
 
 import duckdb
 
-from huntwright.files import case_db_path
+from huntwright.files import case_db_path, ensure_case_name
 from huntwright.hunt import HuntError, run_hunt
 from huntwright.ingest.inventory import privileged_names
 from huntwright.report import (
@@ -45,6 +47,14 @@ _FILES = {
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _POSTS = {"/api/hunt", "/api/triage", "/api/notes", "/api/case", "/logout"}
 _LOGIN_BODY = 4096
+# The case a request is for. A browser tab sends the case it shows with every request, so
+# two operators, or two tabs, can work different cases on one server.
+_CASE_HEADER = "X-Huntwright-Case"
+# Cases other than the one the server started with that may be open at once, and how long
+# one stays open unused. An open case is locked against other programs, such as a detect
+# run from the command line, so idle ones are let go.
+MAX_OPEN_CASES = 8
+IDLE_SECONDS = 300
 
 _LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -118,8 +128,8 @@ def serve(
                 "network in the clear; use --tls-cert and --tls-key or a TLS proxy",
                 flush=True,
             )
-    current = Current(store, case, case_root)
-    handler = _handler_factory(store, case, access=access, tls=tls is not None, current=current)
+    cases = Cases(store, case, case_root)
+    handler = _handler_factory(store, case, access=access, tls=tls is not None, cases=cases)
     server = ThreadingHTTPServer((host, port), handler)
     if tls is not None:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
@@ -134,49 +144,85 @@ def serve(
         pass
     finally:
         server.server_close()
-        current.close()
+        cases.close()
 
 
-class Current:
-    """The case the UI shows. Switching opens another case in the same case folder.
+class Cases:
+    """The cases a server can show: the one it started with and others in the same folder.
 
-    The store the server started with belongs to its caller, who closes it; stores opened
-    by a switch are closed here.
+    The server keeps no "current case". Each request names the case it is for, and one
+    that names none gets the case the server started with, so an operator who opens
+    another case does not move anyone else, and a write lands in the case its sender was
+    looking at.
+
+    The store the server started with belongs to its caller, who closes it. Stores opened
+    here are closed here: when unused for IDLE_SECONDS, when more than MAX_OPEN_CASES are
+    open, and when the server stops. Callers hold the server's store lock, so a store is
+    never closed while a request is using it.
     """
 
-    def __init__(self, store: CaseStore, case: str, root: Path | None) -> None:
-        self.store = store
-        self.case = case
+    def __init__(
+        self, store: CaseStore, case: str, root: Path | None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self.default = case
         self.root = root
         self._original = store
-        self._original_case = case
+        self._clock = clock
+        self._opened: dict[str, CaseStore] = {}
+        self._used: dict[str, float] = {}
 
-    def switch(self, case: str) -> None:
+    def get(self, case: str | None) -> tuple[str, CaseStore]:
+        """The store for a named case, or for the server's own case when none is named."""
+        self._close_idle()
+        if case is None or case == self.default:
+            return self.default, self._original
         if self.root is None:
             raise ValueError("this server shows one case")
-        if case == self.case:
-            return
-        if case == self._original_case:
-            opened = self._original
-        else:
-            try:
-                path = case_db_path(case, self.root, create=False)
-            except ValueError:
-                # The underlying message names the server's case folder; a remote viewer gets less.
-                raise ValueError("no case with that name") from None
-            try:
-                opened = CaseStore(path)
-            except duckdb.Error:
-                raise ValueError("that case is in use by another program") from None
-            opened.rebuild_deduped()
-        if self.store is not self._original:
-            self.store.close()
-        self.store = opened
-        self.case = case
+        if case not in self._opened:
+            self._opened[case] = self._open(case, self.root)
+            while len(self._opened) > MAX_OPEN_CASES:
+                self._close(min((name for name in self._opened if name != case), key=self._used.__getitem__))
+        self._used[case] = self._clock()
+        return case, self._opened[case]
+
+    def open_stores(self) -> dict[str, CaseStore]:
+        """Every case this server has open, by name. Another connection cannot read them."""
+        return {self.default: self._original, **self._opened}
 
     def close(self) -> None:
-        if self.store is not self._original:
-            self.store.close()
+        for name in list(self._opened):
+            self._close(name)
+
+    def _open(self, case: str, root: Path) -> CaseStore:
+        try:
+            ensure_case_name(case)
+            path = case_db_path(case, root, create=False)
+            # On a file system that ignores case, "LAB" would open the case "lab" a second
+            # time under another name; only the folder's own spelling names a case.
+            if case not in {entry.name for entry in root.iterdir()}:
+                raise ValueError(case)
+        except (ValueError, OSError):
+            # The underlying message names the server's case folder; a remote viewer gets less.
+            raise ValueError("no case with that name") from None
+        try:
+            opened = CaseStore(path)
+        except duckdb.Error:
+            raise ValueError("that case is in use by another program") from None
+        try:
+            opened.rebuild_deduped()
+        except duckdb.Error:
+            opened.close()
+            raise ValueError("that case could not be read") from None
+        return opened
+
+    def _close_idle(self) -> None:
+        now = self._clock()
+        for name in [name for name, used in self._used.items() if now - used >= IDLE_SECONDS]:
+            self._close(name)
+
+    def _close(self, name: str) -> None:
+        self._used.pop(name, None)
+        self._opened.pop(name).close()
 
 
 def _handler_factory(
@@ -185,12 +231,12 @@ def _handler_factory(
     *,
     access: Access | None = None,
     tls: bool = False,
-    current: Current | None = None,
+    cases: Cases | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     # Requests run on their own threads but share one DuckDB connection, which is not
-    # safe to use from two threads at once. The lock also covers switching cases.
+    # safe to use from two threads at once. The lock also covers opening and closing cases.
     store_lock = threading.Lock()
-    shown = current if current is not None else Current(store, case, None)
+    shown = cases if cases is not None else Cases(store, case, None)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -215,14 +261,18 @@ def _handler_factory(
                 self._static(parsed.path)
                 return
             with store_lock:
-                self._get_api(parsed, parse_qs(parsed.query))
+                try:
+                    name, store = shown.get(self.headers.get(_CASE_HEADER))
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                self._get_api(parsed, parse_qs(parsed.query), name, store)
 
-        def _get_api(self, parsed: ParseResult, query: dict[str, list[str]]) -> None:
-            store = shown.store
+        def _get_api(self, parsed: ParseResult, query: dict[str, list[str]], name: str, store: CaseStore) -> None:
             if parsed.path == "/api/summary":
                 self._json(
                     {
-                        "case": shown.case,
+                        "case": name,
                         "sign_in": access is not None,
                         "can_switch": shown.root is not None,
                         **_summary(store),
@@ -230,8 +280,8 @@ def _handler_factory(
                 )
                 return
             if parsed.path == "/api/cases":
-                cases = list_cases(shown.root, shown.case, store) if shown.root is not None else []
-                self._json({"case": shown.case, "cases": cases})
+                listed = list_cases(shown.root, name, open_stores=shown.open_stores()) if shown.root is not None else []
+                self._json({"case": name, "cases": listed})
                 return
             if parsed.path == "/api/chains":
                 limit, offset = _page_args(query, _CHAIN_PAGE)
@@ -314,10 +364,20 @@ def _handler_factory(
                 self._error(400, "expected a JSON object")
                 return
             with store_lock:
-                self._post_api(payload)
+                try:
+                    if self.path == "/api/case":
+                        # Checks that the case can be opened. Nothing is changed for anyone
+                        # else: the browser tab that asked sends this case from now on.
+                        name, _store = shown.get(_field(payload, "case"))
+                        self._json({"case": name})
+                        return
+                    _name, store = shown.get(self.headers.get(_CASE_HEADER))
+                except ValueError as exc:
+                    self._error(400, str(exc))
+                    return
+                self._post_api(payload, store)
 
-        def _post_api(self, payload: dict[str, Any]) -> None:
-            store = shown.store
+        def _post_api(self, payload: dict[str, Any], store: CaseStore) -> None:
             if self.path == "/api/hunt":
                 sql = str(payload.get("sql") or "")
                 try:
@@ -334,13 +394,10 @@ def _handler_factory(
             try:
                 if self.path == "/api/triage":
                     self._json(set_status(store, _field(payload, "alert_id"), _field(payload, "status")))
-                elif self.path == "/api/notes":
-                    self._json(add_note(store, _field(payload, "alert_id"), _field(payload, "text")))
                 else:
-                    shown.switch(_field(payload, "case"))
-                    self._json({"case": shown.case})
+                    self._json(add_note(store, _field(payload, "alert_id"), _field(payload, "text")))
             except ValueError as exc:
-                # TriageError and case-name or switching errors carry their own messages.
+                # TriageError carries its own message.
                 self._error(400, str(exc))
 
         def _signed_in(self) -> bool:

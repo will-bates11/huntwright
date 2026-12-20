@@ -9,6 +9,7 @@ notes are not Huntwright's to throw away.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -120,12 +121,23 @@ def stale_count(store: CaseStore) -> int:
     return 0 if row is None else int(row[0])
 
 
-def list_cases(root: Path, current: str | None = None, current_store: CaseStore | None = None) -> list[dict[str, Any]]:
+def list_cases(
+    root: Path,
+    current: str | None = None,
+    current_store: CaseStore | None = None,
+    *,
+    open_stores: Mapping[str, CaseStore] | None = None,
+) -> list[dict[str, Any]]:
     """Cases under a case folder with their alert counts.
 
-    The case being served is counted through its open store. Others are opened read-only;
-    one that cannot be opened, such as a case another process holds, is listed without counts.
+    A case this process already has open is counted through its store: `current_store`
+    for the case named `current`, and `open_stores` by case name. Others are opened
+    read-only; one that cannot be opened, such as a case another process holds, is listed
+    without counts.
     """
+    held = dict(open_stores or {})
+    if current is not None and current_store is not None:
+        held[current] = current_store
     cases: list[dict[str, Any]] = []
     if not root.is_dir():
         return cases
@@ -144,8 +156,8 @@ def list_cases(root: Path, current: str | None = None, current_store: CaseStore 
             "size_bytes": stat.st_size,
             "modified": datetime.fromtimestamp(stat.st_mtime, UTC).replace(tzinfo=None, microsecond=0).isoformat(),
         }
-        if directory.name == current and current_store is not None:
-            item.update(_alert_counts(current_store.con))
+        if directory.name in held:
+            item.update(_alert_counts(held[directory.name].con))
         else:
             item.update(_counts_read_only(path))
         cases.append(item)

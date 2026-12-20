@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -31,7 +33,7 @@ from huntwright.triage import (
     status_counts,
 )
 from huntwright.web.access import Access
-from huntwright.web.server import Current, _handler_factory
+from huntwright.web.server import IDLE_SECONDS, MAX_OPEN_CASES, Cases, _handler_factory
 
 SECRET = "Synth" + "Value9x"
 TOKEN = "t" * 20 + SECRET + "z" * 12
@@ -162,8 +164,8 @@ def test_case_list_counts_open_alerts(cases: Path) -> None:
 
 @contextmanager
 def _server(store: CaseStore, case: str, root: Path | None, access: Access | None = None) -> Iterator[int]:
-    current = Current(store, case, root)
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler_factory(store, case, access=access, current=current))
+    current = Cases(store, case, root)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler_factory(store, case, access=access, cases=current))
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -227,15 +229,119 @@ def test_ui_switches_between_cases(cases: Path) -> None:
                 assert status == 400
                 assert str(cases) not in json.dumps(body)
             assert _call(port, "POST", "/api/case", {"case": "beta"}, JSON_HEADERS) == (200, {"case": "beta"})
-            assert _call(port, "GET", "/api/summary")[1]["case"] == "beta"
-            assert _call(port, "POST", "/api/triage", {"alert_id": alert, "status": "benign"}, JSON_HEADERS)[0] == 200
-            assert _call(port, "POST", "/api/case", {"case": "alpha"}, JSON_HEADERS)[0] == 200
+            # Opening beta moved nobody: a request that names no case still gets alpha.
+            assert _call(port, "GET", "/api/summary")[1]["case"] == "alpha"
+            in_beta = {**JSON_HEADERS, "X-Huntwright-Case": "beta"}
+            assert _call(port, "GET", "/api/summary", headers=in_beta)[1]["case"] == "beta"
+            assert _call(port, "POST", "/api/triage", {"alert_id": alert, "status": "benign"}, in_beta)[0] == 200
+            assert _call(port, "POST", "/api/notes", {"alert_id": alert, "text": "seen in beta"}, in_beta)[0] == 200
+            assert _call(port, "POST", "/api/hunt", {"sql": "SELECT count(*) FROM alert_notes"}, in_beta)[1][
+                "rows"
+            ] == [[1]]
+            assert _call(port, "POST", "/api/hunt", {"sql": "SELECT count(*) FROM alert_notes"}, JSON_HEADERS)[1][
+                "rows"
+            ] == [[0]]
             summary = _call(port, "GET", "/api/summary")[1]
-            # The status went to beta, the case shown when it was set.
+            # The status went to beta, the case its request named.
             assert summary["case"] == "alpha" and summary["triage"]["benign"] == 0
+            assert _call(port, "GET", "/api/summary", headers=in_beta)[1]["triage"]["benign"] == 1
+            listed = {item["case"]: item for item in _call(port, "GET", "/api/cases", headers=in_beta)[1]["cases"]}
+            # Both cases are open in this server and are counted through it, not skipped as locked.
+            assert listed["beta"]["current"] and not listed["alpha"]["current"]
+            assert listed["beta"]["open_alerts"] == listed["alpha"]["open_alerts"] - 1
+            for bad in ("missing", "../alpha", "BETA", "x" * 300):
+                for method, path, body in (("GET", "/api/summary", None), ("POST", "/api/triage", {"alert_id": alert})):
+                    status, reply = _call(port, method, path, body, {**JSON_HEADERS, "X-Huntwright-Case": bad})
+                    assert status == 400 and str(cases) not in json.dumps(reply)
         assert status_counts(store)["benign"] == 0
     with CaseStore(cases / "beta" / "case.duckdb") as beta:
         assert status_counts(beta)["benign"] == 1
+
+
+def test_two_operators_work_different_cases_at_once(cases: Path) -> None:
+    with CaseStore(cases / "alpha" / "case.duckdb") as store:
+        alert = _first_alert(store)
+        with _server(store, "alpha", cases) as port:
+            failures: list[object] = []
+
+            def work(case: str, status: str) -> None:
+                headers = {**JSON_HEADERS, "X-Huntwright-Case": case}
+                for _ in range(15):
+                    seen = _call(port, "GET", "/api/summary", headers=headers)
+                    saved = _call(port, "POST", "/api/triage", {"alert_id": alert, "status": status}, headers)
+                    if seen[0] != 200 or seen[1]["case"] != case or saved[0] != 200:
+                        failures.append((case, seen[0], saved))
+
+            threads = [
+                threading.Thread(target=work, args=("alpha", "escalated")),
+                threading.Thread(target=work, args=("beta", "resolved")),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert failures == []
+        counts = status_counts(store)
+        assert counts["escalated"] == 1 and counts["resolved"] == 0
+    with CaseStore(cases / "beta" / "case.duckdb") as beta:
+        counts = status_counts(beta)
+        assert counts["resolved"] == 1 and counts["escalated"] == 0
+
+
+_HOLD = "import sys, duckdb; con = duckdb.connect(sys.argv[1]); print('open', flush=True); sys.stdin.readline()"
+_TRY = "import sys, duckdb; duckdb.connect(sys.argv[1]).close()"
+
+
+def _other_program_can_open(path: Path) -> bool:
+    return subprocess.run([sys.executable, "-c", _TRY, str(path)], capture_output=True, timeout=60).returncode == 0
+
+
+def test_open_cases_are_released_when_idle_or_too_many(cases: Path, demo_case: Path) -> None:
+    for index in range(MAX_OPEN_CASES + 1):
+        (cases / f"extra{index}").mkdir()
+        shutil.copy(demo_case, cases / f"extra{index}" / "case.duckdb")
+    now = [0.0]
+    with CaseStore(cases / "alpha" / "case.duckdb") as store:
+        pool = Cases(store, "alpha", cases, clock=lambda: now[0])
+        try:
+            assert pool.get(None) == ("alpha", store) and pool.get("alpha") == ("alpha", store)
+            beta = pool.get("beta")[1]
+            # While the server holds beta no other program can open it.
+            assert not _other_program_can_open(cases / "beta" / "case.duckdb")
+            now[0] = IDLE_SECONDS - 1
+            pool.get("beta")
+            now[0] += IDLE_SECONDS - 1
+            assert set(pool.open_stores()) == {"alpha", "beta"}
+            now[0] += 1
+            pool.get(None)
+            assert set(pool.open_stores()) == {"alpha"}
+            with pytest.raises(duckdb.Error):
+                beta.execute("SELECT 1")
+            assert _other_program_can_open(cases / "beta" / "case.duckdb")
+            for index in range(MAX_OPEN_CASES + 1):
+                now[0] += 1
+                pool.get(f"extra{index}")
+            held = set(pool.open_stores())
+            # The least recently used case made room; the server's own case never does.
+            assert len(held) == MAX_OPEN_CASES + 1 and "alpha" in held and "extra0" not in held
+            holder = subprocess.Popen(
+                [sys.executable, "-c", _HOLD, str(cases / "beta" / "case.duckdb")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+            )
+            try:
+                assert holder.stdout is not None and holder.stdout.readline().strip() == b"open"
+                with pytest.raises(ValueError, match="in use by another program"):
+                    pool.get("beta")
+            finally:
+                holder.communicate(b"\n", timeout=30)
+        finally:
+            pool.close()
+        assert set(pool.open_stores()) == {"alpha"}
+        assert store.execute("SELECT count(*) FROM alerts").fetchone() is not None
+    single = Cases(store, "alpha", None)
+    with pytest.raises(ValueError, match="one case"):
+        single.get("beta")
 
 
 def test_triage_needs_sign_in_on_a_remote_server(cases: Path) -> None:

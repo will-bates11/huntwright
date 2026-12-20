@@ -9,8 +9,37 @@ const entityList = document.querySelector("#entity-list");
 const huntError = document.querySelector("#hunt-error");
 const huntTable = document.querySelector("#hunt-table");
 
+// The case this tab shows. The server keeps no current case: every request names its own,
+// so opening another case here does not move anyone else, and a status or note goes to
+// the case on screen. Kept for the tab only, so a new tab starts on the server's own case.
+const CASE_KEY = "huntwright.case";
+
+function chosenCase() {
+  try {
+    return window.sessionStorage.getItem(CASE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberCase(name) {
+  try {
+    if (name) window.sessionStorage.setItem(CASE_KEY, name);
+    else window.sessionStorage.removeItem(CASE_KEY);
+  } catch {
+    // Without tab storage the tab stays on the server's own case.
+  }
+}
+
+function caseHeaders(extra) {
+  const headers = { ...(extra || {}) };
+  const name = chosenCase();
+  if (name) headers["X-Huntwright-Case"] = name;
+  return headers;
+}
+
 async function getJson(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { headers: caseHeaders() });
   if (response.status === 401) {
     window.location.assign("/login");
     throw new Error("signed out");
@@ -40,7 +69,7 @@ const STATUS_LABELS = {
 async function postJson(url, body) {
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Huntwright-Client": "local" },
+    headers: caseHeaders({ "Content-Type": "application/json", "X-Huntwright-Client": "local" }),
     body: JSON.stringify(body),
   });
   if (response.status === 401) {
@@ -378,7 +407,16 @@ async function loadCases(current) {
 }
 
 async function init() {
-  const summary = await refreshSummary();
+  let summary;
+  try {
+    summary = await refreshSummary();
+  } catch (error) {
+    // The case this tab had open is gone or cannot be opened: fall back to the server's own.
+    if (!chosenCase() || error.message === "signed out") throw error;
+    rememberCase("");
+    window.location.reload();
+    return;
+  }
   document.querySelector("#sign-out").hidden = !summary.sign_in;
   if (summary.can_switch) await loadCases(summary.case);
   if (summary.selected) {
@@ -424,7 +462,8 @@ document.querySelector("#case-pick").addEventListener("change", async (event) =>
   const caseError = document.querySelector("#case-error");
   caseError.textContent = "";
   try {
-    await postJson("/api/case", { case: event.target.value });
+    const opened = await postJson("/api/case", { case: event.target.value });
+    rememberCase(opened.case);
     window.location.reload();
   } catch (error) {
     caseError.textContent = error.message;
@@ -442,7 +481,7 @@ document.querySelector("#hunt-form").addEventListener("submit", async (event) =>
   huntError.textContent = "";
   const response = await fetch("/api/hunt", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Huntwright-Client": "local" },
+    headers: caseHeaders({ "Content-Type": "application/json", "X-Huntwright-Client": "local" }),
     body: JSON.stringify({ sql: document.querySelector("#hunt-sql").value, limit: 50 }),
   });
   const payload = await response.json();

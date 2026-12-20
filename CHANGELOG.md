@@ -2,6 +2,10 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
+## Unreleased
+
+- The web UI's case choice belongs to the browser tab. Opening another case no longer changes the case for everyone using the server, and a status or note goes to the case its sender was looking at. API requests name their case in the `X-Huntwright-Case` header; one without it gets the case the server was started with. `POST /api/case` now only checks that a case can be opened.
+
 ## 0.1.1 (2026-12-20)
 
 - Published on PyPI: `pip install huntwright`.
