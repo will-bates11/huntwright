@@ -1,0 +1,27 @@
+title: Thread started in LSASS by another process
+id: hw-lsass-remote-thread
+description: A process outside the Windows core started a thread inside LSASS, which is how code is injected into it to read cached passwords and hashes.
+status: experimental
+logsource:
+  product: windows
+  service: sysmon
+detection:
+  selection:
+    event.code: "8"
+    target.resource|endswith: '\lsass.exe'
+  core:
+    # The same Windows processes and Defender engine that are left out of hw-lsass-access.
+    process.name|endswith:
+      - '\csrss.exe'
+      - '\wininit.exe'
+      - '\services.exe'
+      - '\smss.exe'
+      - '\lsm.exe'
+      - '\MsMpEng.exe'
+  condition: selection and not core
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1003.001
+  - attack.defense_evasion
+  - attack.t1055

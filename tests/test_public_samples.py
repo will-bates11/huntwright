@@ -37,8 +37,13 @@ SAMPLES: dict[str, tuple[str, str, int, list[str]]] = {
         ["sigma:hw-k8s-pod-exec", "sigma:hw-k8s-secret"],
     ),
     "k8s-audit/benign/k8s_normal_operations.json": ("k8s", "audit", 5, []),
-    # The encoded PowerShell command line and the remote thread in LSASS raise nothing: issue 27.
-    "sysmon/malicious/sysmon_attack.xml": ("windows", "sysmon", 5, ["sigma:hw-lsass-access"]),
+    # The encoded command is cut short in the sample, so it cannot be decoded: a low alert.
+    "sysmon/malicious/sysmon_attack.xml": (
+        "windows",
+        "sysmon",
+        5,
+        ["HW-PS-002", "sigma:hw-lsass-access", "sigma:hw-lsass-remote-thread"],
+    ),
     "sysmon/benign/sysmon_normal.xml": ("windows", "sysmon", 3, []),
 }
 

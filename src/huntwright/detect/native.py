@@ -1753,6 +1753,23 @@ def _internal_only(text: str, internal_domains: frozenset[str]) -> bool:
     )
 
 
+def has_encoded_command(command_line: str) -> bool:
+    """Whether the command line passes -EncodedCommand or a prefix of it, readable or not.
+
+    A payload that does not decode still counts: process logs cut long command lines
+    short, and what is left of the base64 is then unreadable.
+    """
+    return any(
+        "encodedcommand".startswith(match.group(1).lower()) or match.group(1).lower() == "ec"
+        for match in _PS_FLAG.finditer(command_line)
+    )
+
+
+def started_by_management_agent(parent: str | None) -> bool:
+    """Whether the parent is a software deployment agent, which encodes its scripts as routine."""
+    return (parent or "").strip().lower().rsplit("\\", 1)[-1] in _PS_MANAGEMENT_PARENTS
+
+
 def encoded_powershell_reasons(
     command_line: str, parent: str | None, internal_domains: frozenset[str] = frozenset()
 ) -> list[str]:

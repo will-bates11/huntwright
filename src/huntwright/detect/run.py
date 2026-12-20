@@ -39,6 +39,7 @@ from huntwright.detect.native import (
     foreign_access_key_sql,
     graph_enumeration_sql,
     graph_sql,
+    has_encoded_command,
     inline_powershell_reasons,
     interesting_sequence,
     kerberoast_rc4_sql,
@@ -59,6 +60,7 @@ from huntwright.detect.native import (
     service_principal_web_sql,
     slow_spray_sql,
     source_anchor_sql,
+    started_by_management_agent,
     storage_read_sql,
     tireless_session_sql,
     token_reuse_sql,
@@ -1528,6 +1530,8 @@ def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
     """
     found: list[StoredAlert] = []
     group: _PowerShellGroup | None = None
+    # Encoded starts with nothing bad found in them, by host: one low alert for each host.
+    plain: dict[str | None, list[tuple[str, datetime | None, str | None, bool]]] = {}
     domains = _organization_domains(store)
     for event_id, when, host, user, command_line, parent in store.execute(encoded_powershell_rows_sql()).fetchall():
         text = str(command_line)
@@ -1537,6 +1541,8 @@ def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
         else:
             reasons = inline_powershell_reasons(text, parent, domains)
         if not reasons:
+            if has_encoded_command(text) and not started_by_management_agent(parent):
+                plain.setdefault(host, []).append((str(event_id), _as_dt(when), user, encoded))
             continue
         start = _as_dt(when)
         if (
@@ -1556,6 +1562,36 @@ def _encoded_powershell(store: CaseStore) -> list[StoredAlert]:
         group = _PowerShellGroup(host, user, start, start, [str(event_id)], set(reasons), encoded)
     if group is not None:
         found.append(group.alert())
+    for host, starts in plain.items():
+        times = [when for _event_id, when, _user, _read in starts if when is not None]
+        unread = sum(1 for _event_id, _when, _user, read in starts if not read)
+        if unread == len(starts):
+            finding = "None of the commands could be decoded, as happens when the log cut the command line short"
+        elif unread:
+            finding = f"Nothing in the decoded commands matched a known bad pattern; {unread} could not be decoded"
+        else:
+            finding = "Nothing in the decoded commands matched a known bad pattern"
+        found.append(
+            _alert(
+                analytic_id="HW-PS-002",
+                title="PowerShell started with an encoded command",
+                severity="low",
+                start=min(times, default=None),
+                end=max(times, default=None),
+                description=(
+                    f"PowerShell was started with an encoded command {len(starts)} time(s) on this host. "
+                    f"{finding}. No deployment agent started them. Encoding hides a command from anyone "
+                    "reading the process log."
+                ),
+                tactics=["execution", "defense-evasion"],
+                techniques=["T1059.001", "T1027.010"],
+                entities=entities_for(host=host, user=starts[0][2]),
+                evidence_count=len(starts),
+                evidence_ids=[item[0] for item in starts[:50]],
+                source="native",
+                entity_key=str(host),
+            )
+        )
     return found
 
 
