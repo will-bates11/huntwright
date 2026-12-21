@@ -2,7 +2,7 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
-## Unreleased
+## 0.1.4 (2026-12-21)
 
 - `serve --operators FILE` gives each operator of a shared UI their own access token and a role, analyst or viewer (read only). `huntwright operator` makes a token and the entry for the file. Removing an entry ends that person's access without a restart. See ADR 0007.
 - Every status change and note records its time and who made it, shown in the UI, `huntwright triage` and the JSON report (`status_by`, `status_at`). `huntwright triage --author NAME` records a name from the command line.
