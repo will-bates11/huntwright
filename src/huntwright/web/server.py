@@ -326,8 +326,13 @@ def _handler_factory(
             if parsed.path == "/api/alerts":
                 limit, offset = _page_args(query, _ALERT_PAGE)
                 status = (query.get("status") or [""])[0] or None
+                severity = (query.get("severity") or [""])[0] or None
+                search = (query.get("q") or [""])[0] or None
+                sort = (query.get("sort") or [""])[0] or None
                 try:
-                    alerts, total = list_alerts(store, limit=limit, offset=offset, status=status)
+                    alerts, total = list_alerts(
+                        store, limit=limit, offset=offset, status=status, severity=severity, search=search, sort=sort
+                    )
                 except ValueError as exc:
                     self._error(400, str(exc))
                     return

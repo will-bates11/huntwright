@@ -168,6 +168,41 @@ def _status_filter(status: str | None) -> tuple[str, list[Any]]:
     return " WHERE coalesce(t.status, 'new') = ?", [status]
 
 
+ALERT_SEVERITIES = ("critical", "high", "medium", "low", "info")
+SEARCH_LIMIT = 200
+_SEVERITY_RANK = (
+    "CASE lower(a.severity) "
+    + " ".join(f"WHEN '{name}' THEN {rank}" for rank, name in enumerate(ALERT_SEVERITIES))
+    + f" ELSE {len(ALERT_SEVERITIES)} END"
+)
+# Fixed ORDER BY text for each sort a caller may name; nothing from a request reaches the SQL.
+ALERT_SORTS = {
+    "time": "a.event_time, a.severity, a.alert_id",
+    "newest": "a.event_time DESC, a.severity, a.alert_id",
+    "severity": f"{_SEVERITY_RANK}, a.event_time, a.alert_id",
+}
+_SEARCHED = ("a.title", "a.analytic_id", "a.description", "a.entities", "a.techniques")
+
+
+def _alert_filter(status: str | None, severity: str | None, search: str | None) -> tuple[str, list[Any]]:
+    """The WHERE clause for the alert list. Values are bound, never placed in the SQL."""
+    clause, params = _status_filter(status)
+    parts = [clause.removeprefix(" WHERE ")] if clause else []
+    if severity:
+        if severity not in ALERT_SEVERITIES:
+            raise ValueError(f"severity must be one of: {', '.join(ALERT_SEVERITIES)}")
+        parts.append("lower(a.severity) = ?")
+        params.append(severity)
+    text = (search or "").strip().lower()
+    if text:
+        if len(text) > SEARCH_LIMIT:
+            raise ValueError(f"search can be at most {SEARCH_LIMIT} characters")
+        # contains() takes the text as it is, so % and _ in a search have no special meaning.
+        parts.append("(" + " OR ".join(f"contains(lower(coalesce({column}, '')), ?)" for column in _SEARCHED) + ")")
+        params.extend(text for _ in _SEARCHED)
+    return (" WHERE " + " AND ".join(parts) if parts else ""), params
+
+
 def list_alerts(
     store: CaseStore,
     *,
@@ -175,13 +210,24 @@ def list_alerts(
     offset: int = 0,
     evidence: bool = False,
     status: str | None = None,
+    severity: str | None = None,
+    search: str | None = None,
+    sort: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """A page of alerts, optionally of one triage status. ``evidence`` adds the events behind each one."""
-    where, params = _status_filter(status)
+    """A page of alerts, filtered and sorted across the whole case.
+
+    ``status`` is a triage status or "open", ``severity`` one severity, ``search`` text
+    looked for in the title, analytic, description, entities and techniques, and ``sort``
+    one of ALERT_SORTS. ``evidence`` adds the events behind each alert.
+    """
+    order = ALERT_SORTS.get(sort or "time")
+    if order is None:
+        raise ValueError(f"sort must be one of: {', '.join(ALERT_SORTS)}")
+    where, params = _alert_filter(status, severity, search)
     counted = store.execute(f"SELECT count(*) FROM {_ALERT_FROM}{where}", params).fetchone()
     total = 0 if counted is None else int(counted[0])
     limit, offset = _clamp_page(limit, offset)
-    sql = f"SELECT {_ALERT_COLUMNS} FROM {_ALERT_FROM}{where} ORDER BY a.event_time, a.severity, a.alert_id"
+    sql = f"SELECT {_ALERT_COLUMNS} FROM {_ALERT_FROM}{where} ORDER BY {order}"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params = [*params, limit, offset]

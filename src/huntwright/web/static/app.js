@@ -4,7 +4,6 @@ const titleEl = document.querySelector("#chain-title");
 const summaryEl = document.querySelector("#chain-summary");
 const statsEl = document.querySelector("#stats");
 const alertsEl = document.querySelector("#alerts");
-const canvas = document.querySelector("#graph");
 const entityList = document.querySelector("#entity-list");
 const huntError = document.querySelector("#hunt-error");
 const huntTable = document.querySelector("#hunt-table");
@@ -96,6 +95,12 @@ function statusSelect(current) {
   return `<select class="status" aria-label="Triage status" data-saved="${esc(chosen)}">${options}</select>`;
 }
 
+// A viewer cannot change a status, so they are shown it as text, not as a control that is off.
+function statusText(current) {
+  const chosen = Object.hasOwn(STATUS_LABELS, current) ? current : "new";
+  return `<span class="status-text">${esc(STATUS_LABELS[chosen])}</span>`;
+}
+
 function severity(value) {
   const level = SEVERITIES.has(value) ? value : "low";
   return `<span class="sev ${level}">${esc(value)}</span>`;
@@ -127,17 +132,19 @@ function renderAlerts(alerts) {
   alertsEl.innerHTML = (alerts || [])
     .map(
       (alert) =>
-        `<tr class="alert-row" data-id="${esc(alert.alert_id)}" tabindex="0" title="Show the events behind this alert">` +
-        `<td>${esc(alert.start)}</td><td>${severity(alert.severity)}</td><td>${esc(alert.analytic_id)}</td><td>${esc(alert.title)}</td>` +
-        `<td>${statusSelect(alert.status)}</td></tr>`,
+        `<tr class="alert-row" data-id="${esc(alert.alert_id)}" tabindex="0" role="button" aria-expanded="false" title="Show the events behind this alert">` +
+        `<td class="nowrap">${esc(alert.start)}</td><td>${severity(alert.severity)}</td><td>${esc(alert.analytic_id)}</td><td>${esc(alert.title)}</td>` +
+        `<td>${canWrite ? statusSelect(alert.status) : statusText(alert.status)}</td></tr>`,
     )
     .join("");
+  document.querySelector("#alerts-empty").hidden = Boolean(alerts && alerts.length);
   alertsEl.querySelectorAll("tr.alert-row").forEach((row) => {
     const select = row.querySelector("select.status");
-    select.disabled = !canWrite;
-    select.addEventListener("click", (event) => event.stopPropagation());
-    select.addEventListener("keydown", (event) => event.stopPropagation());
-    select.addEventListener("change", () => changeStatus(row, select));
+    if (select) {
+      select.addEventListener("click", (event) => event.stopPropagation());
+      select.addEventListener("keydown", (event) => event.stopPropagation());
+      select.addEventListener("change", () => changeStatus(row, select));
+    }
     row.addEventListener("click", () => toggleEvidence(row));
     row.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -154,7 +161,9 @@ async function changeStatus(row, select) {
   try {
     const saved = await postJson("/api/triage", { alert_id: row.dataset.id, status: select.value });
     select.dataset.saved = saved.status;
-    await refreshSummary();
+    const summary = await refreshSummary();
+    // The case list shows open counts, which this change has just moved.
+    if (summary.can_switch) await loadCases(summary.case);
     if (alertState.status) await loadAlerts();
   } catch (error) {
     select.value = previous;
@@ -169,15 +178,41 @@ const EVIDENCE_HEADINGS = {
   window: "Events in the alert window with the same entities",
 };
 
-function evidenceText(line) {
-  const parts = [line.time || ""];
-  for (const key of ["action", "outcome", "user", "target_user", "source_ip", "host", "target", "url_path", "http_status"]) {
-    if (line[key] !== undefined && line[key] !== "") parts.push(`${key}=${line[key]}`);
+const EVIDENCE_FIELDS = [
+  ["action", "Action"],
+  ["outcome", "Outcome"],
+  ["user", "User"],
+  ["target_user", "Target user"],
+  ["source_ip", "Source address"],
+  ["host", "Host"],
+  ["target", "Target"],
+  ["url_path", "Path"],
+  ["http_status", "HTTP status"],
+];
+
+// One event as its time, then a label and a value for each field it has.
+function evidenceItem(line) {
+  const item = document.createElement("li");
+  const when = document.createElement("div");
+  when.className = "event-time";
+  when.textContent = line.time || "";
+  const fields = document.createElement("dl");
+  fields.className = "fields";
+  const add = (label, value) => {
+    const name = document.createElement("dt");
+    name.textContent = label;
+    const shown = document.createElement("dd");
+    shown.textContent = String(value);
+    fields.append(name, shown);
+  };
+  for (const [key, label] of EVIDENCE_FIELDS) {
+    if (line[key] !== undefined && line[key] !== null && line[key] !== "") add(label, line[key]);
   }
-  if (line.command_line) parts.push(`command=${line.command_line}`);
-  else if (line.process) parts.push(`process=${line.process}`);
-  if (line.file) parts.push(`from ${line.file}${line.line ? `:${line.line}` : ""}`);
-  return parts.join(" ");
+  if (line.command_line) add("Command", line.command_line);
+  else if (line.process) add("Process", line.process);
+  if (line.file) add("Source file", `${line.file}${line.line ? `, line ${line.line}` : ""}`);
+  item.append(when, fields);
+  return item;
 }
 
 function noteItem(note) {
@@ -266,13 +301,7 @@ function renderEvidence(cell, evidence) {
   heading.textContent = shown < found.total ? `${label}, ${shown} of ${found.total}:` : `${label}:`;
   const list = document.createElement("ul");
   list.className = "evidence";
-  for (const line of found.events) {
-    const item = document.createElement("li");
-    const code = document.createElement("code");
-    code.textContent = evidenceText(line);
-    item.append(code);
-    list.append(item);
-  }
+  for (const line of found.events) list.append(evidenceItem(line));
   cell.append(heading, list);
 }
 
@@ -281,23 +310,28 @@ async function toggleEvidence(row) {
   if (next && next.classList.contains("evidence-row")) {
     next.remove();
     row.classList.remove("open");
+    row.setAttribute("aria-expanded", "false");
     return;
   }
   const detail = document.createElement("tr");
   detail.className = "evidence-row";
   const cell = document.createElement("td");
   cell.colSpan = 5;
-  cell.textContent = "Loading events...";
+  const box = document.createElement("div");
+  box.className = "detail";
+  box.textContent = "Loading events...";
+  cell.append(box);
   detail.append(cell);
   row.after(detail);
   row.classList.add("open");
+  row.setAttribute("aria-expanded", "true");
   try {
     const alert = await getJson(`/api/alerts/${encodeURIComponent(row.dataset.id)}`);
-    renderEvidence(cell, alert.evidence);
-    renderHistory(cell, alert.history);
-    renderNotes(cell, row.dataset.id, alert.notes);
+    renderEvidence(box, alert.evidence);
+    renderHistory(box, alert.history);
+    renderNotes(box, row.dataset.id, alert.notes);
   } catch {
-    cell.textContent = "Could not load the events for this alert.";
+    box.textContent = "Could not load the events for this alert.";
   }
 }
 
@@ -312,51 +346,37 @@ function renderTimeline(chain) {
     .join("");
 }
 
+const ENTITY_LABELS = { user: "Accounts", ip: "Addresses", host: "Hosts", resource: "Resources", process: "Processes" };
+
+// The entities a chain's alerts share, grouped by kind. The server sends no real links
+// between them, so they are listed, not drawn as a graph.
 function renderGraph(graph) {
-  const ctx = canvas.getContext("2d");
-  const source = graph.nodes || [];
-  const row = 28;
-  const placed = source
-    .filter((node) => Number.isFinite(node.y))
-    .map((node) => ({
-      ...node,
-      x: Number.isFinite(node.x) ? node.x : 28,
-      y: node.y,
-    }));
-  const height = Math.max(280, 36 + placed.length * row);
-  canvas.width = 880;
-  canvas.height = height;
-  const width = canvas.width;
-  ctx.clearRect(0, 0, width, height);
-  const nodes = placed;
-  const byId = Object.fromEntries(nodes.map((node) => [node.id, node]));
-  ctx.strokeStyle = "#3d516b";
-  ctx.lineWidth = 2;
-  for (const edge of graph.edges || []) {
-    const left = byId[edge.source];
-    const right = byId[edge.target];
-    if (!left || !right) continue;
-    ctx.beginPath();
-    ctx.moveTo(left.x, left.y);
-    ctx.lineTo(right.x, right.y);
-    ctx.stroke();
+  const groups = new Map();
+  for (const node of graph.nodes || []) {
+    const kind = String(node.type || "other");
+    if (!groups.has(kind)) groups.set(kind, []);
+    groups.get(kind).push(node);
   }
-  for (const node of nodes) {
-    ctx.fillStyle = "#e0a45a";
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#e8eef6";
-    ctx.font = "13px sans-serif";
-    const marker = node.privileged ? " (privileged)" : "";
-    ctx.fillText(`${node.type}: ${node.label}${marker}`, node.x + 12, node.y + 4);
+  entityList.replaceChildren();
+  if (!groups.size) {
+    const none = document.createElement("dd");
+    none.className = "muted";
+    none.textContent = "None.";
+    entityList.append(none);
+    return;
   }
-  entityList.innerHTML = source
-    .map((node) => {
-      const marker = node.privileged ? " (privileged in snapshot)" : "";
-      return `<li>${esc(node.type)}: ${esc(node.label)}${marker}</li>`;
-    })
-    .join("");
+  for (const [kind, nodes] of groups) {
+    const name = document.createElement("dt");
+    name.textContent = ENTITY_LABELS[kind] || kind;
+    const values = document.createElement("dd");
+    for (const node of nodes) {
+      const chip = document.createElement("span");
+      chip.className = node.privileged ? "chip privileged" : "chip";
+      chip.textContent = node.privileged ? `${node.label} (privileged in snapshot)` : String(node.label ?? "");
+      values.append(chip);
+    }
+    entityList.append(name, values);
+  }
 }
 
 async function selectChain(chainId, button) {
@@ -384,7 +404,7 @@ function fillChains(chains) {
 }
 
 const chainState = { offset: 0, limit: 50, total: 0 };
-const alertState = { offset: 0, limit: 50, total: 0, status: "" };
+const alertState = { offset: 0, limit: 50, total: 0, status: "", severity: "", search: "", sort: "time" };
 
 function pageText(state) {
   if (!state.total) return "0";
@@ -403,8 +423,11 @@ async function loadChains() {
 }
 
 async function loadAlerts() {
-  const filter = alertState.status ? `&status=${encodeURIComponent(alertState.status)}` : "";
-  const payload = await getJson(`/api/alerts?limit=${alertState.limit}&offset=${alertState.offset}${filter}`);
+  const query = new URLSearchParams({ limit: alertState.limit, offset: alertState.offset, sort: alertState.sort });
+  if (alertState.status) query.set("status", alertState.status);
+  if (alertState.severity) query.set("severity", alertState.severity);
+  if (alertState.search) query.set("q", alertState.search);
+  const payload = await getJson(`/api/alerts?${query}`);
   alertState.total = payload.total || 0;
   renderAlerts(payload.alerts || []);
   document.querySelector("#alerts-page").textContent = pageText(alertState);
@@ -481,10 +504,23 @@ document.querySelector("#alerts-next").addEventListener("click", () => {
   }
 });
 
-document.querySelector("#alert-status").addEventListener("change", (event) => {
-  alertState.status = event.target.value;
-  alertState.offset = 0;
-  loadAlerts();
+for (const [id, key] of [["#alert-status", "status"], ["#alert-severity", "severity"], ["#alert-sort", "sort"]]) {
+  document.querySelector(id).addEventListener("change", (event) => {
+    alertState[key] = event.target.value;
+    alertState.offset = 0;
+    loadAlerts();
+  });
+}
+
+// Search as the analyst types, once they pause, so each key press is not a request.
+let searchTimer = 0;
+document.querySelector("#alert-search").addEventListener("input", (event) => {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    alertState.search = event.target.value.trim();
+    alertState.offset = 0;
+    loadAlerts();
+  }, 250);
 });
 
 document.querySelector("#case-pick").addEventListener("change", async (event) => {

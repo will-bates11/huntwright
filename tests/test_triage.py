@@ -26,6 +26,7 @@ from huntwright.triage import (
     NOTES_PER_ALERT,
     TriageError,
     add_note,
+    history_for,
     list_cases,
     notes_for,
     set_status,
@@ -134,6 +135,68 @@ def test_alert_list_filters_by_status(cases: Path) -> None:
             list_alerts(store, limit=10, offset=0, status="closed")
         report = build_report(store)
         assert {item["alert_id"]: item["status"] for item in report["alert_list"]}[alert] == "resolved"
+
+
+def test_alert_list_filters_by_severity_and_text_and_sorts(cases: Path) -> None:
+    with CaseStore(cases / "alpha" / "case.duckdb") as store:
+        everything, total = list_alerts(store, limit=100, offset=0)
+        critical, critical_total = list_alerts(store, limit=100, offset=0, severity="critical")
+        assert 0 < critical_total < total and {item["severity"] for item in critical} == {"critical"}
+        wanted = sum(1 for item in everything if item["severity"] == "high")
+        assert list_alerts(store, limit=100, offset=0, severity="high")[1] == wanted
+
+        # Text is matched in the title, analytic, entities and techniques, in any case.
+        assert {item["title"] for item in list_alerts(store, limit=100, search="PASSWORD SPRAY")[0]} == {
+            "Password spray against many accounts"
+        }
+        assert list_alerts(store, limit=100, search="hw-cadence")[1] == sum(
+            1 for item in everything if item["analytic_id"] == "HW-CADENCE-001"
+        )
+        assert list_alerts(store, limit=100, search="203.0.113.50")[1] >= 1
+        assert list_alerts(store, limit=100, search="   ")[1] == total
+        # % is an ordinary character, not a wildcard, and a quote cannot end the text.
+        for odd in ("%", "pass%spray", "' OR 1=1 --"):
+            assert list_alerts(store, limit=100, search=odd)[1] == 0
+
+        # Filters combine, and the total counts the whole case, not the page.
+        set_status(store, critical[0]["alert_id"], "resolved")
+        assert list_alerts(store, limit=100, severity="critical", status="open")[1] == critical_total - 1
+        page, paged_total = list_alerts(store, limit=1, offset=1, severity="high")
+        assert paged_total == wanted and len(page) == 1
+
+        ranks = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+        by_severity = [ranks[item["severity"]] for item in list_alerts(store, limit=100, sort="severity")[0]]
+        assert by_severity == sorted(by_severity) and len(by_severity) == total
+        oldest = [item["start"] for item in list_alerts(store, limit=100, sort="time")[0]]
+        newest = [item["start"] for item in list_alerts(store, limit=100, sort="newest")[0]]
+        assert oldest == sorted(oldest) and newest == sorted(newest, reverse=True)
+        assert [item["alert_id"] for item in list_alerts(store, limit=100)[0]] == [
+            item["alert_id"] for item in list_alerts(store, limit=100, sort="time")[0]
+        ]
+
+        for bad in ({"severity": "urgent"}, {"sort": "a.title; DROP TABLE alerts"}, {"search": "x" * 201}):
+            with pytest.raises(ValueError):
+                list_alerts(store, limit=10, **bad)
+
+        with _server(store, "alpha", None) as port:
+            status, listed = _call(port, "GET", "/api/alerts?severity=critical&sort=newest&q=entra")
+            assert status == 200 and listed["total"] >= 1
+            assert {item["severity"] for item in listed["alerts"]} == {"critical"}
+            assert all("entra" in (item["title"] + item["analytic_id"]).lower() for item in listed["alerts"])
+            for query in ("severity=urgent", "sort=title", "q=" + "x" * 201):
+                assert _call(port, "GET", f"/api/alerts?{query}")[0] == 400
+
+
+def test_triage_times_are_marked_as_utc(cases: Path) -> None:
+    with CaseStore(cases / "alpha" / "case.duckdb") as store:
+        alert = _first_alert(store)
+        times = [
+            set_status(store, alert, "investigating")["updated_at"],
+            add_note(store, alert, "looking")["created_at"],
+            history_for(store, alert)[0]["changed_at"],
+            notes_for(store, alert)[0]["created_at"],
+        ]
+        assert all(len(when) == 20 and when.endswith("Z") for when in times)
 
 
 def test_case_list_counts_open_alerts(cases: Path) -> None:

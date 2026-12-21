@@ -36,6 +36,11 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
+def _stamp(when: datetime | None) -> str:
+    """A stored time as text. Times are kept in UTC, and the Z says so, as event times do."""
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ") if when else ""
+
+
 def _alert_exists(store: CaseStore, alert_id: str) -> bool:
     if not alert_id or len(alert_id) > 200:
         return False
@@ -83,7 +88,7 @@ def set_status(store: CaseStore, alert_id: str, status: str, author: str | None 
         """,
         [alert_id, alert_id, HISTORY_PER_ALERT],
     )
-    return {"alert_id": alert_id, "status": status, "updated_at": when.isoformat(), "updated_by": who or ""}
+    return {"alert_id": alert_id, "status": status, "updated_at": _stamp(when), "updated_by": who or ""}
 
 
 def history_for(store: CaseStore, alert_id: str) -> list[dict[str, Any]]:
@@ -92,9 +97,7 @@ def history_for(store: CaseStore, alert_id: str) -> list[dict[str, Any]]:
         "SELECT status, changed_at, author FROM alert_triage_log WHERE alert_id = ? ORDER BY changed_at, rowid",
         [alert_id],
     ).fetchall()
-    return [
-        {"status": row[0], "changed_at": row[1].isoformat() if row[1] else "", "author": row[2] or ""} for row in rows
-    ]
+    return [{"status": row[0], "changed_at": _stamp(row[1]), "author": row[2] or ""} for row in rows]
 
 
 def clean_note(text: str) -> str:
@@ -126,7 +129,7 @@ def add_note(store: CaseStore, alert_id: str, text: str, author: str | None = No
     return {
         "note_id": note_id,
         "alert_id": alert_id,
-        "created_at": created.isoformat(),
+        "created_at": _stamp(created),
         "text": body,
         "author": who or "",
     }
@@ -137,10 +140,7 @@ def notes_for(store: CaseStore, alert_id: str) -> list[dict[str, Any]]:
         "SELECT note_id, created_at, text, author FROM alert_notes WHERE alert_id = ? ORDER BY created_at, note_id",
         [alert_id],
     ).fetchall()
-    return [
-        {"note_id": row[0], "created_at": row[1].isoformat() if row[1] else "", "text": row[2], "author": row[3] or ""}
-        for row in rows
-    ]
+    return [{"note_id": row[0], "created_at": _stamp(row[1]), "text": row[2], "author": row[3] or ""} for row in rows]
 
 
 def status_counts(store: CaseStore) -> dict[str, int]:

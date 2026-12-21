@@ -448,7 +448,7 @@ def test_a_case_from_before_authors_were_recorded_still_opens(tmp_path: Path) ->
         assert shown is not None
         assert (shown["status"], shown["status_by"], shown["status_at"]) == ("benign", "", "2026-12-01T10:00:00Z")
         assert notes_for(store, "a1") == [
-            {"note_id": "n1", "created_at": "2026-12-01T10:00:00", "text": "kept", "author": ""}
+            {"note_id": "n1", "created_at": "2026-12-01T10:00:00Z", "text": "kept", "author": ""}
         ]
         assert history_for(store, "a1") == []
         assert set_status(store, "a1", "resolved", "dana")["updated_by"] == "dana"

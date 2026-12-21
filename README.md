@@ -105,9 +105,9 @@ The alert table shows each alert's severity, analytic and triage status. Open a 
 
 ![The alert table with one alert opened, showing the matched event, who changed its status, and a triage note](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts.png)
 
-The filter above the table narrows it to the alerts still open, so the ones closed as benign drop out of the way:
+The controls above the table search the whole case by title, analytic, account or address, filter by status and severity, and sort by time or severity. Here it shows the alerts still open, most severe first:
 
-![The alert table filtered to open alerts, ten of eleven](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts-open.png)
+![The alert table filtered to open alerts and sorted with the most severe first](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts-open.png)
 
 The hunt box runs one read-only `SELECT` over the case. The same query works from the command line with `huntwright hunt`.
 
@@ -158,9 +158,9 @@ Each person signs in with their own token, and the header shows who is signed in
 
 An `analyst` can triage and hunt; a `viewer` can only read. Each status change and note records who made it. Removing a person's entry ends their access at once, without a restart and without affecting anyone else. The file holds digests, not tokens, and must only hold digests of tokens the `operator` command made.
 
-A viewer sees the same alerts, status changes and notes, with the status controls disabled and no note box or hunt panel:
+A viewer sees the same alerts, status changes and notes, with each status shown as text and no note box or hunt panel:
 
-![The alert table as a viewer sees it, with status controls disabled and no note box](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-viewer.png)
+![The alert table as a viewer sees it, with each status as text and no note box](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-viewer.png)
 
 Huntwright reads exports rather than connecting to a live SIEM. That is tracked in the [open issues](https://github.com/will-bates11/huntwright/issues).
 

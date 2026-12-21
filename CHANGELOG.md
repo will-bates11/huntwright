@@ -4,6 +4,10 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 
 ## Unreleased
 
+- The alert table in the UI can be searched by text, filtered by severity as well as status, and sorted by time or severity, across the whole case. `/api/alerts` takes `q`, `severity` and `sort`.
+- The events behind an alert are shown as labelled fields. The entities a chain's alerts share are listed by kind in place of the drawing, which implied links the data does not hold.
+- A viewer sees each status as text. Alert rows report whether they are open to screen readers, every control shows keyboard focus, severity labels have more contrast, and the page works at phone width.
+- Status change and note times end in `Z`, as event times do. This changes `created_at`, `changed_at` and `updated_at` in the API and in `triage` output.
 - A guide to pulling CloudTrail from S3 and Azure diagnostic exports from a storage account with the cloud's own tools, `docs/cloud-storage.md`, with each recipe run against a local stand-in.
 
 ## 0.1.4 (2026-12-21)

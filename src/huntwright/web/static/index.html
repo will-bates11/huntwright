@@ -30,7 +30,7 @@
       <h2>Chains</h2>
       <div class="pager">
         <button type="button" id="chains-prev">Previous</button>
-        <span id="chains-page" class="muted"></span>
+        <span id="chains-page" class="muted" role="status"></span>
         <button type="button" id="chains-next">Next</button>
       </div>
       <ul id="chains"></ul>
@@ -39,15 +39,16 @@
       <h2 id="chain-title">Select a chain</h2>
       <p id="chain-summary" class="muted"></p>
       <ol id="timeline"></ol>
-      <h2>Entities</h2>
-      <canvas id="graph" width="880" height="280"></canvas>
-      <ul id="entity-list"></ul>
+      <h2>Entities these alerts share</h2>
+      <dl id="entity-list" class="entities"></dl>
     </section>
   </main>
   <section class="panel">
     <h2>Alerts</h2>
-    <div class="pager">
-      <label for="alert-status">Show</label>
+    <div class="pager filters">
+      <span class="filter grow"><label for="alert-search">Search</label>
+      <input type="search" id="alert-search" maxlength="200" placeholder="Title, analytic, account, address" autocomplete="off"></span>
+      <span class="filter"><label for="alert-status">Status</label>
       <select id="alert-status">
         <option value="">All alerts</option>
         <option value="open">Open (new, investigating, escalated)</option>
@@ -57,17 +58,37 @@
         <option value="false_positive">False positive</option>
         <option value="benign">Benign</option>
         <option value="resolved">Resolved</option>
-      </select>
-      <button type="button" id="alerts-prev">Previous</button>
-      <span id="alerts-page" class="muted"></span>
-      <button type="button" id="alerts-next">Next</button>
+      </select></span>
+      <span class="filter"><label for="alert-severity">Severity</label>
+      <select id="alert-severity">
+        <option value="">Any</option>
+        <option value="critical">Critical</option>
+        <option value="high">High</option>
+        <option value="medium">Medium</option>
+        <option value="low">Low</option>
+        <option value="info">Info</option>
+      </select></span>
+      <span class="filter"><label for="alert-sort">Sort</label>
+      <select id="alert-sort">
+        <option value="time">Oldest first</option>
+        <option value="newest">Newest first</option>
+        <option value="severity">Most severe first</option>
+      </select></span>
+      <span class="pager-end">
+        <button type="button" id="alerts-prev">Previous</button>
+        <span id="alerts-page" class="muted" role="status"></span>
+        <button type="button" id="alerts-next">Next</button>
+      </span>
     </div>
-    <table>
-      <thead>
-        <tr><th>Time</th><th>Severity</th><th>Analytic</th><th>Title</th><th>Status</th></tr>
-      </thead>
-      <tbody id="alerts"></tbody>
-    </table>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Time</th><th scope="col">Severity</th><th scope="col">Analytic</th><th scope="col">Title</th><th scope="col">Status</th></tr>
+        </thead>
+        <tbody id="alerts"></tbody>
+      </table>
+    </div>
+    <p id="alerts-empty" class="muted" hidden>No alerts match.</p>
   </section>
   <section class="panel" id="hunt-panel">
     <h2>Hunt</h2>
@@ -77,7 +98,7 @@
       <button type="submit">Run query</button>
     </form>
     <p id="hunt-error" class="error"></p>
-    <div id="hunt-table"></div>
+    <div id="hunt-table" class="table-wrap"></div>
   </section>
   <script src="/app.js"></script>
 </body>
