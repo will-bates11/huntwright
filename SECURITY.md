@@ -8,7 +8,7 @@ Report vulnerabilities privately, either with GitHub's [private report form](htt
 
 Huntwright is a local investigation tool. The person who can read the case file and the process can see the investigation.
 
-- The UI binds to loopback, with no sign-in, unless `--allow-remote` is passed. A remote bind needs one access token, which every operator shares, and sends it in the clear unless `--tls-cert` and `--tls-key` are given. It is not built to face the internet; keep it on a trusted network.
+- The UI binds to loopback, with no sign-in, unless `--allow-remote` is passed. A remote bind needs an access token: one that every operator shares, or with `--operators` one for each named operator, who is an analyst or a read-only viewer ([ADR 0007](docs/adr/0007-named-operators.md)). The operators file holds SHA-256 digests of random tokens made by `huntwright operator`; keep it readable only by the account that runs the server, and never put the digest of a chosen password in it. Tokens cross the network in the clear unless `--tls-cert` and `--tls-key` are given. It is not built to face the internet; keep it on a trusted network.
 - Hunt accepts one `SELECT` or `WITH` statement. Every case database is opened with DuckDB's external access switched off, so a query cannot read or write another file, attach another database or load an extension, however it is written.
 - Ingest refuses paths whose components are memory dumps, disk images, triage collections, or packet captures.
 - Secret-shaped values (JWTs, bearer tokens, password assignments, cookies, SAS signatures, private key banners, cloud access keys) are replaced before they are written to DuckDB. Reports and API responses are redacted again.

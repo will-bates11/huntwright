@@ -18,6 +18,7 @@
         <label class="case-pick" id="case-pick-label" hidden>Case
           <select id="case-pick"></select>
         </label>
+        <span class="muted" id="operator"></span>
         <button type="button" id="sign-out" hidden>Sign out</button>
       </div>
       <p class="error" id="case-error"></p>
@@ -68,7 +69,7 @@
       <tbody id="alerts"></tbody>
     </table>
   </section>
-  <section class="panel">
+  <section class="panel" id="hunt-panel">
     <h2>Hunt</h2>
     <form id="hunt-form">
       <label for="hunt-sql">Read-only SQL against events_deduped</label>

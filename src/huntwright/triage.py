@@ -24,6 +24,8 @@ STATUSES = ("new", "investigating", "escalated", "false_positive", "benign", "re
 OPEN_STATUSES = ("new", "investigating", "escalated")
 NOTE_LIMIT = 2000
 NOTES_PER_ALERT = 200
+HISTORY_PER_ALERT = 500
+AUTHOR_LIMIT = 64
 
 
 class TriageError(ValueError):
@@ -40,20 +42,59 @@ def _alert_exists(store: CaseStore, alert_id: str) -> bool:
     return store.execute("SELECT 1 FROM alerts WHERE alert_id = ?", [alert_id]).fetchone() is not None
 
 
-def set_status(store: CaseStore, alert_id: str, status: str) -> dict[str, Any]:
+def clean_author(author: str | None) -> str | None:
+    """Who made a change, or None when nobody was named. The name is the caller's claim
+    unless it comes from a signed-in operator."""
+    if author is None:
+        return None
+    kept = "".join(ch for ch in author if ch.isprintable()).strip()
+    if not kept:
+        return None
+    if len(kept) > AUTHOR_LIMIT:
+        raise TriageError(f"an author name can be at most {AUTHOR_LIMIT} characters")
+    return kept
+
+
+def set_status(store: CaseStore, alert_id: str, status: str, author: str | None = None) -> dict[str, Any]:
     if status not in STATUSES:
         raise TriageError(f"status must be one of: {', '.join(STATUSES)}")
     if not _alert_exists(store, alert_id):
         raise TriageError("no alert with that id in this case")
+    who = clean_author(author)
     when = _now()
     store.execute(
         """
-        INSERT INTO alert_triage (alert_id, status, updated_at) VALUES (?, ?, ?)
-        ON CONFLICT (alert_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
+        INSERT INTO alert_triage (alert_id, status, updated_at, updated_by) VALUES (?, ?, ?, ?)
+        ON CONFLICT (alert_id) DO UPDATE
+        SET status = excluded.status, updated_at = excluded.updated_at, updated_by = excluded.updated_by
         """,
-        [alert_id, status, when],
+        [alert_id, status, when, who],
     )
-    return {"alert_id": alert_id, "status": status, "updated_at": when.isoformat()}
+    store.execute(
+        "INSERT INTO alert_triage_log (alert_id, status, changed_at, author) VALUES (?, ?, ?, ?)",
+        [alert_id, status, when, who],
+    )
+    # The history is a record, not a queue: past the cap the oldest changes go first.
+    store.execute(
+        """
+        DELETE FROM alert_triage_log WHERE alert_id = ? AND rowid NOT IN (
+            SELECT rowid FROM alert_triage_log WHERE alert_id = ? ORDER BY changed_at DESC, rowid DESC LIMIT ?
+        )
+        """,
+        [alert_id, alert_id, HISTORY_PER_ALERT],
+    )
+    return {"alert_id": alert_id, "status": status, "updated_at": when.isoformat(), "updated_by": who or ""}
+
+
+def history_for(store: CaseStore, alert_id: str) -> list[dict[str, Any]]:
+    """An alert's status changes, oldest first."""
+    rows = store.execute(
+        "SELECT status, changed_at, author FROM alert_triage_log WHERE alert_id = ? ORDER BY changed_at, rowid",
+        [alert_id],
+    ).fetchall()
+    return [
+        {"status": row[0], "changed_at": row[1].isoformat() if row[1] else "", "author": row[2] or ""} for row in rows
+    ]
 
 
 def clean_note(text: str) -> str:
@@ -68,28 +109,38 @@ def clean_note(text: str) -> str:
     return redact_text(kept).text
 
 
-def add_note(store: CaseStore, alert_id: str, text: str) -> dict[str, Any]:
+def add_note(store: CaseStore, alert_id: str, text: str, author: str | None = None) -> dict[str, Any]:
     if not _alert_exists(store, alert_id):
         raise TriageError("no alert with that id in this case")
     body = clean_note(text)
+    who = clean_author(author)
     counted = store.execute("SELECT count(*) FROM alert_notes WHERE alert_id = ?", [alert_id]).fetchone()
     if counted is not None and int(counted[0]) >= NOTES_PER_ALERT:
         raise TriageError(f"an alert can hold at most {NOTES_PER_ALERT} notes")
     note_id = uuid.uuid4().hex
     created = _now()
     store.execute(
-        "INSERT INTO alert_notes (note_id, alert_id, created_at, text) VALUES (?, ?, ?, ?)",
-        [note_id, alert_id, created, body],
+        "INSERT INTO alert_notes (note_id, alert_id, created_at, text, author) VALUES (?, ?, ?, ?, ?)",
+        [note_id, alert_id, created, body, who],
     )
-    return {"note_id": note_id, "alert_id": alert_id, "created_at": created.isoformat(), "text": body}
+    return {
+        "note_id": note_id,
+        "alert_id": alert_id,
+        "created_at": created.isoformat(),
+        "text": body,
+        "author": who or "",
+    }
 
 
 def notes_for(store: CaseStore, alert_id: str) -> list[dict[str, Any]]:
     rows = store.execute(
-        "SELECT note_id, created_at, text FROM alert_notes WHERE alert_id = ? ORDER BY created_at, note_id",
+        "SELECT note_id, created_at, text, author FROM alert_notes WHERE alert_id = ? ORDER BY created_at, note_id",
         [alert_id],
     ).fetchall()
-    return [{"note_id": row[0], "created_at": row[1].isoformat() if row[1] else "", "text": row[2]} for row in rows]
+    return [
+        {"note_id": row[0], "created_at": row[1].isoformat() if row[1] else "", "text": row[2], "author": row[3] or ""}
+        for row in rows
+    ]
 
 
 def status_counts(store: CaseStore) -> dict[str, int]:
@@ -114,6 +165,7 @@ def stale_count(store: CaseStore) -> int:
         """
         SELECT count(*) FROM (
             SELECT alert_id FROM alert_triage UNION SELECT alert_id FROM alert_notes
+            UNION SELECT alert_id FROM alert_triage_log
         ) kept
         WHERE alert_id NOT IN (SELECT alert_id FROM alerts)
         """

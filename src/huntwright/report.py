@@ -152,7 +152,7 @@ def chain_by_id(store: CaseStore, chain_id: str) -> dict[str, Any] | None:
 _ALERT_COLUMNS = """
     a.alert_id, a.analytic_id, a.title, a.severity, a.event_time, a.end_time, a.description,
     a.tactics, a.techniques, a.entities, a.evidence_count, a.source, a.evidence_ids,
-    coalesce(t.status, 'new')
+    coalesce(t.status, 'new'), t.updated_by, t.updated_at
 """
 _ALERT_FROM = "alerts a LEFT JOIN alert_triage t ON t.alert_id = a.alert_id"
 
@@ -222,6 +222,9 @@ def _alert_item(store: CaseStore, row: tuple[Any, ...], evidence: bool) -> dict[
         "evidence_count": row[10],
         "source": row[11],
         "status": row[13],
+        # Who last set the status and when; both empty for an alert nobody has triaged.
+        "status_by": row[14] or "",
+        "status_at": _iso(row[15]) if row[15] else "",
     }
     if evidence:
         item["evidence"] = evidence_for_row(

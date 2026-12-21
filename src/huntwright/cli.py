@@ -23,8 +23,18 @@ from huntwright.ingest.run import MAX_WORKERS_ALLOWED, ingest_paths
 from huntwright.report import alert_by_id, build_navigator_layer, build_report, render_markdown
 from huntwright.store import CaseStore
 from huntwright.timeutil import parse_time, parse_zone
-from huntwright.triage import STATUSES, add_note, clean_note, list_cases, notes_for, set_status
+from huntwright.triage import (
+    STATUSES,
+    add_note,
+    clean_author,
+    clean_note,
+    history_for,
+    list_cases,
+    notes_for,
+    set_status,
+)
 from huntwright.tuning import load_tuning
+from huntwright.web.access import ROLES, new_token, parse_operators, token_digest
 from huntwright.web.server import serve
 
 
@@ -117,6 +127,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="read the access token for a remote bind from this file (otherwise one is made and printed)",
     )
+    serve_parser.add_argument(
+        "--operators",
+        type=Path,
+        help="sign operators in with their own tokens from this file, made with the operator command; "
+        "sign-in is then asked for on any bind",
+    )
     serve_parser.add_argument("--tls-cert", type=Path, help="PEM certificate to serve the UI over TLS")
     serve_parser.add_argument("--tls-key", type=Path, help="PEM private key for --tls-cert")
 
@@ -141,6 +157,16 @@ def main(argv: list[str] | None = None) -> int:
     triage.add_argument("--alert", required=True, help="alert id, as shown by report or the UI")
     triage.add_argument("--status", choices=STATUSES)
     triage.add_argument("--note", help="note text; secrets in it are redacted before it is stored")
+    triage.add_argument("--author", help="name to record with the status change or note")
+
+    operator = sub.add_parser(
+        "operator",
+        parents=[pre],
+        allow_abbrev=False,
+        help="make an access token for one operator and print the entry for an operators file",
+    )
+    operator.add_argument("--name", required=True, help="the operator's name, recorded with what they triage")
+    operator.add_argument("--role", choices=ROLES, default="analyst", help="viewer can read but not triage or hunt")
 
     args = parser.parse_args(remaining)
     args.case_dir = pre_args.case_dir
@@ -164,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cases(args)
         if args.command == "triage":
             return _triage(args)
+        if args.command == "operator":
+            return _operator(args)
     except (HuntError, PathRefusal, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -289,6 +317,7 @@ def _serve(args: argparse.Namespace) -> int:
             args.port,
             allow_remote=args.allow_remote,
             token_file=args.token_file,
+            operators_file=args.operators,
             tls_cert=args.tls_cert,
             tls_key=args.tls_key,
             case_root=Path(args.case_dir),
@@ -305,16 +334,36 @@ def _triage(args: argparse.Namespace) -> int:
     if args.note is not None:
         # Check the note before changing anything, so a bad note leaves the status as it was.
         clean_note(args.note)
+    clean_author(args.author)
     with _open(args) as store:
         if args.status:
-            set_status(store, args.alert, args.status)
+            set_status(store, args.alert, args.status, args.author)
         if args.note is not None:
-            add_note(store, args.alert, args.note)
+            add_note(store, args.alert, args.note, args.author)
         alert = alert_by_id(store, args.alert, evidence=False)
         if alert is None:
             raise ValueError("no alert with that id in this case")
-        shown = {"alert_id": args.alert, "title": alert["title"], "status": alert["status"]}
-        print(json.dumps({**shown, "notes": notes_for(store, args.alert)}, indent=2))
+        shown = {
+            "alert_id": args.alert,
+            "title": alert["title"],
+            "status": alert["status"],
+            "status_by": alert["status_by"],
+            "status_at": alert["status_at"],
+        }
+        extra = {"notes": notes_for(store, args.alert), "history": history_for(store, args.alert)}
+        print(json.dumps({**shown, **extra}, indent=2))
+    return 0
+
+
+def _operator(args: argparse.Namespace) -> int:
+    token = new_token()
+    entry = f'  - name: {args.name}\n    role: {args.role}\n    token_sha256: "{token_digest(token)}"\n'
+    # Checked the way serve will read it, so a name it would refuse is refused here.
+    parse_operators(("operators:\n" + entry).encode())
+    print(f"Access token for {args.name}. It is shown once and stored nowhere; pass it on privately.")
+    print(token)
+    print("\nAdd this entry under 'operators:' in the file given to serve --operators:")
+    print(entry, end="")
     return 0
 
 

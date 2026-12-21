@@ -12,6 +12,7 @@ cases/
 *.duckdb
 *.duckdb.wal
 .coverage
+.coverage.*
 htmlcov/
 .env
 *.log

@@ -76,6 +76,7 @@ Cases are stored under `./cases/`, which is gitignored. Only `ingest` creates a 
 | `hunt --query SQL` | Run a read-only query over the events |
 | `report --format md\|json\|navigator\|ecs\|ocsf` | Write a report, an ATT&CK Navigator layer, or alerts for a SIEM |
 | `triage --alert ID --status ... --note ...` | Set an alert's status or add a note |
+| `operator --name NAME --role analyst` | Make an access token for one operator of a shared UI |
 | `cases` | List cases with their open alert counts |
 | `eval --labels FILE` | Score the alerts against a label file |
 
@@ -98,7 +99,7 @@ The exact formats, file names and fields are in [What is implemented](https://gi
 
 ## Investigate
 
-The alert table shows each alert's severity, analytic and triage status. Open a row for the events behind it and its notes.
+The alert table shows each alert's severity, analytic and triage status. Open a row for the events behind it, its status changes and its notes.
 
 ![The alert table with one alert opened, showing the matched event and a triage note](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts.png)
 
@@ -124,7 +125,28 @@ The UI binds to `127.0.0.1` with no sign-in. To share a case with colleagues, ru
 huntwright serve --case lab --allow-remote --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
 ```
 
-A remote bind requires an access token, printed at start or read from `--token-file`. There is one shared token and no per-user accounts, and Huntwright reads exports rather than connecting to a live SIEM. Both are tracked: see the [open issues](https://github.com/will-bates11/huntwright/issues).
+A remote bind requires an access token, printed at start or read from `--token-file`. That one token is shared by everyone who uses the UI.
+
+For a team, give each person their own token. `huntwright operator` prints a new token once, and the entry to add to an operators file:
+
+```bash
+huntwright operator --name dana --role analyst
+huntwright serve --case lab --allow-remote --host 0.0.0.0 --operators operators.yml --tls-cert cert.pem --tls-key key.pem
+```
+
+```yaml
+operators:
+  - name: dana
+    role: analyst
+    token_sha256: "3f0c..."
+  - name: eli
+    role: viewer
+    token_sha256: "9a41..."
+```
+
+An `analyst` can triage and hunt; a `viewer` can only read. Each status change and note records who made it. Removing a person's entry ends their access at once, without a restart and without affecting anyone else. The file holds digests, not tokens, and must only hold digests of tokens the `operator` command made.
+
+Huntwright reads exports rather than connecting to a live SIEM. That is tracked in the [open issues](https://github.com/will-bates11/huntwright/issues).
 
 ## Tuning
 

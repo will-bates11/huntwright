@@ -4,6 +4,9 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 
 ## Unreleased
 
+- `serve --operators FILE` gives each operator of a shared UI their own access token and a role, analyst or viewer (read only). `huntwright operator` makes a token and the entry for the file. Removing an entry ends that person's access without a restart. See ADR 0007.
+- Every status change and note records its time and who made it, shown in the UI, `huntwright triage` and the JSON report (`status_by`, `status_at`). `huntwright triage --author NAME` records a name from the command line.
+- Wrong access tokens are counted for each source address, so one sender can no longer lock every operator out.
 - `scripts/agent_lab.py` runs on Windows: each run gets its own profile folders, and the lab no longer sets `OTEL_METRICS_EXPORTER=none`, which made Claude Code 2.1.81 send no telemetry. All 13 scenarios pass there with Claude Code 2.1.353; the result is in `docs/evaluation/agent-lab.md`.
 
 ## 0.1.3 (2026-12-20)

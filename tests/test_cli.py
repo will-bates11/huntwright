@@ -95,6 +95,7 @@ def test_serve_passes_its_options_to_the_server(cases: Path, monkeypatch: pytest
         "rows": (516,),
         "allow_remote": True,
         "token_file": token,
+        "operators_file": None,
         "tls_cert": None,
         "tls_key": None,
         "case_root": cases,

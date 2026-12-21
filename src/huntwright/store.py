@@ -162,6 +162,20 @@ class CaseStore:
             )
             """
         )
+        # Every status change, with who made it. alert_triage keeps only the latest.
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_triage_log (
+                alert_id VARCHAR,
+                status VARCHAR,
+                changed_at TIMESTAMP,
+                author VARCHAR
+            )
+            """
+        )
+        # Cases made before authors were recorded get the columns; their rows have none.
+        self.con.execute("ALTER TABLE alert_triage ADD COLUMN IF NOT EXISTS updated_by VARCHAR")
+        self.con.execute("ALTER TABLE alert_notes ADD COLUMN IF NOT EXISTS author VARCHAR")
         # Snapshots are not events. They are replaced per source file on ingest.
         self.con.execute(
             """

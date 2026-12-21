@@ -119,6 +119,10 @@ function renderStats(summary) {
     .join("");
 }
 
+// False for an operator whose role is viewer. The server refuses their changes whatever
+// the page shows; this only keeps controls that cannot work off the screen.
+let canWrite = true;
+
 function renderAlerts(alerts) {
   alertsEl.innerHTML = (alerts || [])
     .map(
@@ -130,6 +134,7 @@ function renderAlerts(alerts) {
     .join("");
   alertsEl.querySelectorAll("tr.alert-row").forEach((row) => {
     const select = row.querySelector("select.status");
+    select.disabled = !canWrite;
     select.addEventListener("click", (event) => event.stopPropagation());
     select.addEventListener("keydown", (event) => event.stopPropagation());
     select.addEventListener("change", () => changeStatus(row, select));
@@ -179,12 +184,30 @@ function noteItem(note) {
   const item = document.createElement("li");
   const when = document.createElement("span");
   when.className = "muted";
-  when.textContent = `${note.created_at || ""} `;
+  when.textContent = `${note.created_at || ""}${note.author ? ` ${note.author}` : ""} `;
   const text = document.createElement("span");
   text.className = "note-text";
   text.textContent = note.text || "";
   item.append(when, text);
   return item;
+}
+
+function renderHistory(cell, history) {
+  if (!history || !history.length) return;
+  const box = document.createElement("div");
+  box.className = "notes";
+  const heading = document.createElement("div");
+  heading.className = "muted";
+  heading.textContent = "Status changes:";
+  const list = document.createElement("ul");
+  for (const change of history) {
+    const item = document.createElement("li");
+    const who = change.author ? ` by ${change.author}` : "";
+    item.textContent = `${change.changed_at || ""} ${change.status || ""}${who}`;
+    list.append(item);
+  }
+  box.append(heading, list);
+  cell.append(box);
 }
 
 function renderNotes(cell, alertId, notes) {
@@ -223,7 +246,8 @@ function renderNotes(cell, alertId, notes) {
   });
   // Keys typed in the note box must not reach the row's open and close handler.
   form.addEventListener("keydown", (event) => event.stopPropagation());
-  box.append(heading, list, form);
+  box.append(heading, list);
+  if (canWrite) box.append(form);
   cell.append(box);
 }
 
@@ -270,6 +294,7 @@ async function toggleEvidence(row) {
   try {
     const alert = await getJson(`/api/alerts/${encodeURIComponent(row.dataset.id)}`);
     renderEvidence(cell, alert.evidence);
+    renderHistory(cell, alert.history);
     renderNotes(cell, row.dataset.id, alert.notes);
   } catch {
     cell.textContent = "Could not load the events for this alert.";
@@ -418,6 +443,10 @@ async function init() {
     return;
   }
   document.querySelector("#sign-out").hidden = !summary.sign_in;
+  canWrite = summary.can_write !== false;
+  const role = canWrite ? "" : " (view only)";
+  document.querySelector("#operator").textContent = summary.operator ? `${summary.operator}${role}` : role.trim();
+  document.querySelector("#hunt-panel").hidden = !canWrite;
   if (summary.can_switch) await loadCases(summary.case);
   if (summary.selected) {
     renderTimeline(summary.selected);

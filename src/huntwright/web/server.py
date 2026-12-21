@@ -29,8 +29,18 @@ from huntwright.report import (
     load_ingest,
 )
 from huntwright.store import CaseStore
-from huntwright.triage import add_note, list_cases, notes_for, set_status, stale_count, status_counts
-from huntwright.web.access import Access, AccessError, bearer_from, new_token, read_token, session_from
+from huntwright.triage import add_note, history_for, list_cases, notes_for, set_status, stale_count, status_counts
+from huntwright.web.access import (
+    UNNAMED,
+    Access,
+    AccessError,
+    Operator,
+    Operators,
+    bearer_from,
+    new_token,
+    read_token,
+    session_from,
+)
 
 _CHAIN_PAGE = 50
 _ALERT_PAGE = 50
@@ -46,6 +56,8 @@ _FILES = {
 }
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _POSTS = {"/api/hunt", "/api/triage", "/api/notes", "/api/case", "/logout"}
+# What a viewer may not do: change triage, or run a query of their own.
+_ANALYST_ONLY = {"/api/hunt", "/api/triage", "/api/notes"}
 _LOGIN_BODY = 4096
 # The case a request is for. A browser tab sends the case it shows with every request, so
 # two operators, or two tabs, can work different cases on one server.
@@ -102,6 +114,7 @@ def serve(
     *,
     allow_remote: bool = False,
     token_file: Path | None = None,
+    operators_file: Path | None = None,
     tls_cert: Path | None = None,
     tls_key: Path | None = None,
     case_root: Path | None = None,
@@ -112,9 +125,18 @@ def serve(
     if (tls_cert is None) != (tls_key is None):
         raise RemoteBindError("--tls-cert and --tls-key go together")
     tls = tls_context(tls_cert, tls_key) if tls_cert is not None and tls_key is not None else None
+    if operators_file is not None and token_file is not None:
+        raise RemoteBindError("--operators and --token-file cannot be used together")
     access = None
     token_printed = None
-    if remote:
+    if operators_file is not None:
+        # Named operators sign in on any bind, loopback included: the file says who may
+        # use this UI, and a proxy in front of a loopback bind is the usual way to share it.
+        try:
+            access = Access(operators=Operators(operators_file), secure_cookie=tls is not None)
+        except AccessError as exc:
+            raise RemoteBindError(str(exc)) from None
+    elif remote:
         try:
             token = read_token(token_file) if token_file is not None else new_token()
         except AccessError as exc:
@@ -122,12 +144,12 @@ def serve(
         access = Access(token, secure_cookie=tls is not None)
         if token_file is None:
             token_printed = token
-        if tls is None:
-            print(
-                "warning: the UI is served without TLS, so the access token and session cookie cross the "
-                "network in the clear; use --tls-cert and --tls-key or a TLS proxy",
-                flush=True,
-            )
+    if remote and tls is None:
+        print(
+            "warning: the UI is served without TLS, so the access token and session cookie cross the "
+            "network in the clear; use --tls-cert and --tls-key or a TLS proxy",
+            flush=True,
+        )
     cases = Cases(store, case, case_root)
     handler = _handler_factory(store, case, access=access, tls=tls is not None, cases=cases)
     server = ThreadingHTTPServer((host, port), handler)
@@ -245,6 +267,9 @@ def _handler_factory(
             # Avoid writing request lines that might echo a hunt query.
             return
 
+        # Who the request is from; set once sign-in has been checked.
+        _who: Operator = UNNAMED
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             if access is not None:
@@ -274,6 +299,8 @@ def _handler_factory(
                     {
                         "case": name,
                         "sign_in": access is not None,
+                        "operator": self._who.name,
+                        "can_write": self._who.can_write,
                         "can_switch": shown.root is not None,
                         **_summary(store),
                     }
@@ -312,7 +339,7 @@ def _handler_factory(
                 if alert is None:
                     self._error(404, "alert not found")
                     return
-                self._json({**alert, "notes": notes_for(store, alert_id)})
+                self._json({**alert, "notes": notes_for(store, alert_id), "history": history_for(store, alert_id)})
                 return
             if parsed.path == "/api/graph":
                 chain_id = (query.get("chain") or [""])[0]
@@ -347,6 +374,9 @@ def _handler_factory(
             # A cross-site form cannot set this header, so it also stops request forgery.
             if self.headers.get("X-Huntwright-Client") != "local":
                 self._error(403, "missing local client header")
+                return
+            if self.path in _ANALYST_ONLY and not self._who.can_write:
+                self._error(403, "this account can only view")
                 return
             if self.path == "/logout":
                 if access is not None:
@@ -391,27 +421,33 @@ def _handler_factory(
                     return
                 self._json(result)
                 return
+            # The signed-in operator, never a name from the request.
+            author = self._who.name or None
             try:
                 if self.path == "/api/triage":
-                    self._json(set_status(store, _field(payload, "alert_id"), _field(payload, "status")))
+                    self._json(set_status(store, _field(payload, "alert_id"), _field(payload, "status"), author))
                 else:
-                    self._json(add_note(store, _field(payload, "alert_id"), _field(payload, "text")))
+                    self._json(add_note(store, _field(payload, "alert_id"), _field(payload, "text"), author))
             except ValueError as exc:
                 # TriageError carries its own message.
                 self._error(400, str(exc))
 
         def _signed_in(self) -> bool:
+            """Check sign-in once for a request and remember who it is from."""
             if access is None:
                 return True
-            if access.valid(session_from(self.headers.get("Cookie"))):
-                return True
-            token = bearer_from(self.headers.get("Authorization"))
-            if token is None or access.throttled():
-                return False
-            if access.token_matches(token):
-                return True
-            access.failed()
-            return False
+            who = access.who(session_from(self.headers.get("Cookie")))
+            if who is None:
+                token = bearer_from(self.headers.get("Authorization"))
+                sender = self.client_address[0]
+                if token is None or access.throttled(sender):
+                    return False
+                who = access.operator_for(token)
+                if who is None:
+                    access.failed(sender)
+                    return False
+            self._who = who
+            return True
 
         def _login(self, access: Access, raw: bytes) -> None:
             origin = self.headers.get("Origin")
@@ -422,7 +458,8 @@ def _handler_factory(
                 if parts.scheme != expected or parts.netloc != (self.headers.get("Host") or ""):
                     self._error(403, "sign-in from another site")
                     return
-            if access.throttled():
+            sender = self.client_address[0]
+            if access.throttled(sender):
                 self._login_page(429, "Too many failed sign-ins. Wait a minute and try again.")
                 return
             try:
@@ -430,11 +467,12 @@ def _handler_factory(
             except ValueError:
                 form = {}
             token = (form.get("token") or [""])[0]
-            if not token or not access.token_matches(token):
-                access.failed()
+            who = access.operator_for(token) if token else None
+            if who is None:
+                access.failed(sender)
                 self._login_page(401, "That token is not right.")
                 return
-            session = access.start()
+            session = access.start(who)
             self._bytes(303, b"", "text/plain; charset=utf-8", {"Location": "/", "Set-Cookie": access.cookie(session)})
 
         def _login_page(self, status: int, message: str) -> None:
