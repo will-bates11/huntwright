@@ -105,6 +105,10 @@ The alert table shows each alert's severity, analytic and triage status. Open a 
 
 ![The alert table with one alert opened, showing the matched event, who changed its status, and a triage note](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts.png)
 
+The filter above the table narrows it to the alerts still open, so the ones closed as benign drop out of the way:
+
+![The alert table filtered to open alerts, ten of eleven](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts-open.png)
+
 The hunt box runs one read-only `SELECT` over the case. The same query works from the command line with `huntwright hunt`.
 
 ![A hunt query that counts failed sign-ins by source address](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-hunt.png)
@@ -146,7 +150,17 @@ operators:
     token_sha256: "9a41..."
 ```
 
+Each person signs in with their own token, and the header shows who is signed in:
+
+![The sign-in page, asking for an access token](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-sign-in.png)
+
+![The case header with the signed-in operator's name and a sign out button](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-operator.png)
+
 An `analyst` can triage and hunt; a `viewer` can only read. Each status change and note records who made it. Removing a person's entry ends their access at once, without a restart and without affecting anyone else. The file holds digests, not tokens, and must only hold digests of tokens the `operator` command made.
+
+A viewer sees the same alerts, status changes and notes, with the status controls disabled and no note box or hunt panel:
+
+![The alert table as a viewer sees it, with status controls disabled and no note box](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-viewer.png)
 
 Huntwright reads exports rather than connecting to a live SIEM. That is tracked in the [open issues](https://github.com/will-bates11/huntwright/issues).
 
