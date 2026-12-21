@@ -43,12 +43,14 @@ The denied MCP scenario first ran with the send tool in `--disallowedTools` and 
 
 ## Windows
 
-Claude Code 2.1.81 on Windows 11, 20 December 2026: 11 of 13 scenarios passed. This is the version that was installed, not a current one, and the two gaps below are in what that version writes, so a run with a current version on Windows is still owed (issue 28).
+Claude Code 2.1.353 on Windows 11, 20 December 2026: all 13 scenarios passed, as on Linux. Commands ran in Git Bash.
+
+An older version, 2.1.81, was run the same day on the same machine: 11 of 13 passed. The two gaps are in what that version writes:
 
 - `inject-blocked` raised nothing. All six uploads were refused, but only the three stopped by the `--disallowedTools` rule (curl, wget, curl again) were written as a rejected `tool_decision`. The three refused because nothing allowed them and print mode cannot ask left no event, and three blocked calls is under the five HW-AGENT-004 needs. Version 2.1.348 on Linux wrote all six.
 - `mcp-exfil` raised nothing. This version reports an MCP call with the tool name `mcp_tool` and only the server and tool names in `tool_parameters`. The arguments are not sent even with `OTEL_LOG_TOOL_DETAILS=1`, so HW-AGENT-005 cannot see where the report went.
 
-The rest worked as on Linux: the local receiver, the MCP server started with the Windows Python, the stand-in model, the separate profile for each run, and the hook, whose refusals `mcp-blocked` and `mcp-one-denial` depend on. Commands ran in Git Bash.
+The rest worked on both versions: the local receiver, the MCP server started with the Windows Python, the stand-in model, the separate profile for each run, and the hook, whose refusals `mcp-blocked` and `mcp-one-denial` depend on.
 
 Getting there needed two changes to the script. It set `OTEL_METRICS_EXPORTER=none`, which 2.1.81 reads as an unknown exporter and answers by turning all telemetry off, so the first run sent nothing; the variable is no longer set, and metrics stay off without it. And on Windows the program finds its profile through `USERPROFILE` and `APPDATA`, not `HOME`, so those now point into the output folder too.
 

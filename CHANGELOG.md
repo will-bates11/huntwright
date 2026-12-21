@@ -4,7 +4,7 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 
 ## Unreleased
 
-- `scripts/agent_lab.py` runs on Windows: each run gets its own profile folders, and the lab no longer sets `OTEL_METRICS_EXPORTER=none`, which made Claude Code 2.1.81 send no telemetry. The Windows result is in `docs/evaluation/agent-lab.md`.
+- `scripts/agent_lab.py` runs on Windows: each run gets its own profile folders, and the lab no longer sets `OTEL_METRICS_EXPORTER=none`, which made Claude Code 2.1.81 send no telemetry. All 13 scenarios pass there with Claude Code 2.1.353; the result is in `docs/evaluation/agent-lab.md`.
 
 ## 0.1.3 (2026-12-20)
 
