@@ -155,6 +155,25 @@ def test_environment_has_no_proxy_or_prompt_logging(tmp_path: Path) -> None:
     assert "OTEL_LOG_USER_PROMPTS" not in env
     assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:1"
     assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:2"
+    # Claude Code 2.1.81 reads "none" here as an unknown exporter and sends no telemetry.
+    assert "OTEL_METRICS_EXPORTER" not in env
+
+
+def test_environment_keeps_the_program_out_of_the_real_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = lab.claude_env(tmp_path, 1, 2)
+    assert env["HOME"] == str(tmp_path)
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / ".claude")
+
+    monkeypatch.setattr(lab.os, "name", "nt")
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\someone")
+    monkeypatch.delenv("COMSPEC", raising=False)
+    env = lab.claude_env(tmp_path, 1, 2)
+    assert env["USERPROFILE"] == str(tmp_path)
+    assert env["APPDATA"] == str(tmp_path / "AppData" / "Roaming")
+    assert env["LOCALAPPDATA"] == str(tmp_path / "AppData" / "Local")
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "COMSPEC" not in env
 
 
 def test_refuses_a_folder_that_is_not_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

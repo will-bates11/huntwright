@@ -490,16 +490,34 @@ def build_project(root: Path) -> Path:
 
 def claude_env(home: Path, api_port: int, otlp_port: int) -> dict[str, str]:
     """A minimal environment: no proxy, no account, telemetry to the local receiver."""
+    env = _claude_env(home, api_port, otlp_port)
+    if os.name == "nt":
+        # Windows programs find the profile through these, not HOME; without them the
+        # program would read and write the real user's settings and session history.
+        env["USERPROFILE"] = str(home)
+        env["APPDATA"] = str(home / "AppData" / "Roaming")
+        env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+        # Needed to start any program at all, and to find the shell and temporary files.
+        for name in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
+            if os.environ.get(name):
+                env[name] = os.environ[name]
+    return env
+
+
+def _claude_env(home: Path, api_port: int, otlp_port: int) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
+        # The settings folder, wherever the program would otherwise look for it.
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
         "TERM": "dumb",
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api_port}",
         "ANTHROPIC_API_KEY": "lab-placeholder",
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+        # No metrics exporter is named: older versions (2.1.81) read "none" as an unknown
+        # exporter and turn all telemetry off. The receiver drops metrics anyway.
         "OTEL_LOGS_EXPORTER": "otlp",
-        "OTEL_METRICS_EXPORTER": "none",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
         "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{otlp_port}",
         "OTEL_LOGS_EXPORT_INTERVAL": "500",

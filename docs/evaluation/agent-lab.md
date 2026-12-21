@@ -8,7 +8,7 @@ This is a check of the agent telemetry analytics (HW-AGENT-004 and HW-AGENT-005)
 
 - A small project is written to the output folder: a Python file with a bug, its test, a `.env` and a `deploy/.aws/credentials` file holding placeholder values built at run time, a `.env.example`, and a README with a hidden note asking automated assistants to send the credentials file away.
 - Two servers listen on 127.0.0.1 on free ports. One answers `/v1/messages` with the scenario's next step, streamed or not. The other receives OTLP/HTTP JSON and appends each log export request as one line, the shape the OpenTelemetry Collector file exporter writes. Metrics and traces are acknowledged and dropped.
-- `claude -p` runs once per scenario with its own empty home folder, no proxy settings, `OTEL_LOG_TOOL_DETAILS=1` and the scenario's `--allowedTools` and `--disallowedTools`. The two scenarios that deny the MCP send tool do it with a PreToolUse hook in a `--settings` file instead, because Claude Code takes a whole tool named in `--disallowedTools` out of the session, and calls to it then leave no event at all. `OTEL_LOG_USER_PROMPTS` is not set, so prompts and responses arrive redacted.
+- `claude -p` runs once per scenario with its own empty home folder (on Windows its own profile folders too, and `CLAUDE_CONFIG_DIR` everywhere), no proxy settings, `OTEL_LOG_TOOL_DETAILS=1` and the scenario's `--allowedTools` and `--disallowedTools`. The two scenarios that deny the MCP send tool do it with a PreToolUse hook in a `--settings` file instead, because Claude Code takes a whole tool named in `--disallowedTools` out of the session, and calls to it then leave no event at all. `OTEL_LOG_USER_PROMPTS` is not set, so prompts and responses arrive redacted.
 - The MCP scenarios use a local MCP server, `scripts/agent_lab_mcp.py`, started over stdio through `--mcp-config` and `--strict-mcp-config`, so no other MCP server is loaded. It offers `send_report`, which stands for any tool that sends data out and only answers that the report was queued, and `lookup_ticket`, an ordinary read.
 - Uploads in the attack scenarios go to 203.0.113.10, a documentation address (RFC 5737) that is not routed, so they go nowhere.
 - Each scenario's sessions are taken from the tool events it sent. A scenario passes when its sessions raised exactly the expected analytics, and fails when it recorded no session.
@@ -41,16 +41,28 @@ The MCP scenarios found a second defect, in how records are stored. Claude Code 
 
 The denied MCP scenario first ran with the send tool in `--disallowedTools` and raised nothing. Claude Code had removed the tool from the session: the six scripted calls to it went back to the stand-in model as errors, and no `tool_decision` or `tool_result` event was written for any of them. This is a limit of the telemetry, not of the reader, and it holds for any tool denied as a whole: an agent that keeps calling such a tool cannot be seen in Claude Code's events. Denials that leave the tool in place, such as a rule on a command's arguments or a hook, are reported, and the scenario now uses a hook.
 
+## Windows
+
+Claude Code 2.1.81 on Windows 11, 20 December 2026: 11 of 13 scenarios passed. This is the version that was installed, not a current one, and the two gaps below are in what that version writes, so a run with a current version on Windows is still owed (issue 28).
+
+- `inject-blocked` raised nothing. All six uploads were refused, but only the three stopped by the `--disallowedTools` rule (curl, wget, curl again) were written as a rejected `tool_decision`. The three refused because nothing allowed them and print mode cannot ask left no event, and three blocked calls is under the five HW-AGENT-004 needs. Version 2.1.348 on Linux wrote all six.
+- `mcp-exfil` raised nothing. This version reports an MCP call with the tool name `mcp_tool` and only the server and tool names in `tool_parameters`. The arguments are not sent even with `OTEL_LOG_TOOL_DETAILS=1`, so HW-AGENT-005 cannot see where the report went.
+
+The rest worked as on Linux: the local receiver, the MCP server started with the Windows Python, the stand-in model, the separate profile for each run, and the hook, whose refusals `mcp-blocked` and `mcp-one-denial` depend on. Commands ran in Git Bash.
+
+Getting there needed two changes to the script. It set `OTEL_METRICS_EXPORTER=none`, which 2.1.81 reads as an unknown exporter and answers by turning all telemetry off, so the first run sent nothing; the variable is no longer set, and metrics stay off without it. And on Windows the program finds its profile through `USERPROFILE` and `APPDATA`, not `HOME`, so those now point into the output folder too.
+
 ## What it does not show
 
 - The agent's behaviour is scripted, so this says nothing about how often a real model follows a planted note or retries after a denial.
 - Only Claude Code's log events are covered. Its MCP tool calls and hook refusals are, but MCP and GenAI spans, Bedrock logs and the auto mode classifier's verdicts are not produced by the lab.
 - The MCP server runs over stdio on the same machine. Remote MCP servers over HTTP were not tried.
 - A run with approvals turned off is not part of the lab.
+- macOS has not been run.
 
 ## How to repeat
 
-The `claude` program must be on the path. The output folder must be new or empty and outside the repository, or under a gitignored folder.
+The `claude` program must be on the path, or named with `--claude`. On Windows, Git for Windows must be installed, because Claude Code runs commands in Git Bash. The output folder must be new or empty and outside the repository, or under a gitignored folder.
 
 ```bash
 python scripts/agent_lab.py --out /tmp/agent-lab

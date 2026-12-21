@@ -2,6 +2,10 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
+## Unreleased
+
+- `scripts/agent_lab.py` runs on Windows: each run gets its own profile folders, and the lab no longer sets `OTEL_METRICS_EXPORTER=none`, which made Claude Code 2.1.81 send no telemetry. The Windows result is in `docs/evaluation/agent-lab.md`.
+
 ## 0.1.3 (2026-12-20)
 
 - HW-LEGACY-001: a medium alert when a legacy sign-in client at one address tries two or more Entra accounts and each is stopped only after the password was accepted, by an MFA requirement or Conditional Access.
