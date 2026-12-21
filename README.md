@@ -67,6 +67,8 @@ huntwright detect --case lab                       # run the rules and analytics
 huntwright serve --case lab                        # open the UI
 ```
 
+Logs that sit in an S3 bucket or an Azure storage account need no export step: copy the days you want with `aws s3 sync` or `az storage blob download-batch` and ingest the folder. See [Pulling logs from cloud storage](https://github.com/will-bates11/huntwright/blob/main/docs/cloud-storage.md).
+
 Cases are stored under `./cases/`, which is gitignored. Only `ingest` creates a case. The other commands:
 
 | Command | What it does |
@@ -101,7 +103,7 @@ The exact formats, file names and fields are in [What is implemented](https://gi
 
 The alert table shows each alert's severity, analytic and triage status. Open a row for the events behind it, its status changes and its notes.
 
-![The alert table with one alert opened, showing the matched event and a triage note](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts.png)
+![The alert table with one alert opened, showing the matched event, who changed its status, and a triage note](https://raw.githubusercontent.com/will-bates11/huntwright/main/docs/images/ui-alerts.png)
 
 The hunt box runs one read-only `SELECT` over the case. The same query works from the command line with `huntwright hunt`.
 
@@ -229,6 +231,7 @@ Two further checks measure the detections rather than the code, and are describe
 - [Detections](https://github.com/will-bates11/huntwright/blob/main/docs/detections.md) and [Tuning](https://github.com/will-bates11/huntwright/blob/main/docs/tuning.md)
 - [Architecture](https://github.com/will-bates11/huntwright/blob/main/docs/architecture.md) and [Event schema](https://github.com/will-bates11/huntwright/blob/main/docs/schema.md)
 - [Alert export](https://github.com/will-bates11/huntwright/blob/main/docs/export.md)
+- [Pulling logs from cloud storage](https://github.com/will-bates11/huntwright/blob/main/docs/cloud-storage.md): CloudTrail in S3 and Azure diagnostic exports
 - [Evaluation](https://github.com/will-bates11/huntwright/blob/main/docs/evaluation/README.md): benchmarks, the agent lab and past measurements
 - [Decision records](https://github.com/will-bates11/huntwright/tree/main/docs/adr/)
 - [Changelog](https://github.com/will-bates11/huntwright/blob/main/CHANGELOG.md), [Contributing](https://github.com/will-bates11/huntwright/blob/main/CONTRIBUTING.md), [Security](https://github.com/will-bates11/huntwright/blob/main/SECURITY.md)

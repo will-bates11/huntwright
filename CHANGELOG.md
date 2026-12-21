@@ -2,6 +2,10 @@
 
 Notable changes to Huntwright, newest first. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the case file layout, rule ids or command options.
 
+## Unreleased
+
+- A guide to pulling CloudTrail from S3 and Azure diagnostic exports from a storage account with the cloud's own tools, `docs/cloud-storage.md`, with each recipe run against a local stand-in.
+
 ## 0.1.4 (2026-12-21)
 
 - `serve --operators FILE` gives each operator of a shared UI their own access token and a role, analyst or viewer (read only). `huntwright operator` makes a token and the entry for the file. Removing an entry ends that person's access without a restart. See ADR 0007.
