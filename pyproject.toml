@@ -35,11 +35,11 @@ dependencies = [
 [project.optional-dependencies]
 # Reads Windows .evtx files. Without it, .evtx inputs are reported as unreadable.
 evtx = [
-  "evtx==0.18.0",
+  "evtx==0.19.0",
 ]
 dev = [
   "coverage==7.18.0",
-  "evtx==0.18.0",
+  "evtx==0.19.0",
   "mypy==2.5.0",
   "pip-audit==2.10.1",
   "pytest==9.2.0",
