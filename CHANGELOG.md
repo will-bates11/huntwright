@@ -4,6 +4,7 @@ Notable changes to Huntwright, newest first. Versions follow [Semantic Versionin
 
 ## Unreleased
 
+- The AIR-DS-2026-001 evaluation notes were removed from the documentation.
 - The alert table in the UI can be searched by text, filtered by severity as well as status, and sorted by time or severity, across the whole case. `/api/alerts` takes `q`, `severity` and `sort`.
 - The events behind an alert are shown as labelled fields. The entities a chain's alerts share are listed by kind in place of the drawing, which implied links the data does not hold.
 - A viewer sees each status as text. Alert rows report whether they are open to screen readers, every control shows keyboard focus, severity labels have more contrast, and the page works at phone width.
